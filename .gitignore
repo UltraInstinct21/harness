@@ -14,3 +14,7 @@ wheels/
 .env.*
 !.env.example
 
+# Local planning notes
+ROADMAP.md
+
+
