@@ -1,10 +1,11 @@
 import asyncio
 import os
+from contextlib import aclosing
 
 import httpx
 from dotenv import load_dotenv
 
-from harness.client import LLMClient
+from harness.client import LLMClient, StreamError
 
     
 async def _run() -> None:
@@ -35,10 +36,18 @@ async def _run() -> None:
             chunks: list[str] = []
             try:
                 print("\nModel response: ", end="", flush=True)
-                async for chunk in client.stream(messages):
-                    chunks.append(chunk)
-                    print(chunk, end="", flush=True)
+                async with aclosing(client.stream(messages)) as stream:
+                    async for chunk in stream:
+                        chunks.append(chunk)
+                        print(chunk, end="", flush=True)
                 print()
+            except asyncio.CancelledError:
+                print("\n[Stream cancelled]")
+                if chunks:
+                    messages.append({"role": "assistant", "content": "".join(chunks)})
+                else:
+                    messages.pop()
+                raise
             except httpx.TimeoutException:
                 print("\nRequest timed out. Try again.")
                 messages.pop()  # undo the failed user message
@@ -48,6 +57,9 @@ async def _run() -> None:
                 messages.pop()
             except httpx.RequestError as e:
                 print(f"\nNetwork error: {e}")
+                messages.pop()
+            except StreamError as e:
+                print(f"\nStream error: {e}")
                 messages.pop()
             else:
                 # Runs ONLY if no exception occurred in the try block
