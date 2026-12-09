@@ -4,6 +4,19 @@ import asyncio
 import json
 from dotenv import load_dotenv
 
+
+def parse_sse_line(line: str) -> str | None:
+    if not line.startswith("data: "):
+        return None
+    data = line[6:]
+    if data == "[DONE]":
+        return None
+    try:
+        payload = json.loads(data)
+        return payload["choices"][0]["delta"].get("content")
+    except (json.JSONDecodeError, KeyError, IndexError):
+        return None
+
 load_dotenv()
     
 async def main():
@@ -44,20 +57,11 @@ async def main():
                 ) as response:
                     response.raise_for_status()
                     async for line in response.aiter_lines():
-                        if not line.startswith("data: "):
-                            continue
-                        data = line[6:]
-                        if data == "[DONE]":
-                            break
-                        try:
-                            payload = json.loads(data)
-                            delta = payload["choices"][0]["delta"].get("content")
-                        except (json.JSONDecodeError, KeyError, IndexError):
-                            continue  # skip malformed or non-content chunks
+                        parse_result = parse_sse_line(line)
 
-                        if delta:
-                            chunks.append(delta)
-                            print(delta, end="", flush=True)
+                        if parse_result:
+                            chunks.append(parse_result)
+                            print(parse_result, end="", flush=True)
         
         except httpx.TimeoutException:
             print("\nRequest timed out. Try again.")
