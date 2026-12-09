@@ -1,8 +1,5 @@
-import pytest
-import httpx
-import asyncio
-from harness.client import parse_sse_line
 
+from harness.client import parse_sse_line
 
 
 def test_parse_valid_content_chunk():
