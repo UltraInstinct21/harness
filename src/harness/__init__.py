@@ -1,4 +1,4 @@
-from harness.client import LLMClient
+from harness.client import LLMClient, StreamError
 
-__all__ = ["LLMClient"]
+__all__ = ["LLMClient", "StreamError"]
 
