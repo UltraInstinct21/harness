@@ -1,0 +1,206 @@
+import { ArrowRight, ExternalLink } from "lucide-react";
+import { DEEP_DIVES } from "../data/deepDives";
+import { BUILD_CHAPTERS, REPO_URL } from "../data/stages";
+import { ArchitectureDiagram } from "./ArchitectureDiagram";
+import { CodeBlock } from "./CodeBlock";
+
+interface OverviewPageProps {
+  theme: "light" | "dark";
+  onNavigate: (hash: string) => void;
+}
+
+const LIBRARY_USAGE_SNIPPET = `import asyncio
+from contextlib import aclosing
+from harness import LLMClient, StreamError
+
+async def main() -> None:
+    messages = [{"role": "user", "content": "Explain SSE chunk framing."}]
+    async with LLMClient(api_key="...", model_id="openai/gpt-4o-mini") as client:
+        try:
+            async with aclosing(client.stream(messages)) as stream:
+                async for delta in stream:
+                    print(delta, end="", flush=True)
+        except StreamError as exc:
+            print(f"\\nStream failed cleanly: {exc}")
+
+asyncio.run(main())`;
+
+const DEEP_DIVE_HOOKS: Record<string, string> = {
+  "four-granularities":
+    "Step through an interactive 6-frame trace from raw TCP packets to stdout tokens, including keep-alives, empty role frames, and dual completion signals.",
+  "sse-state-machine":
+    "How a single trailing '\\r' split across TCP chunks can corrupt an event stream, and the exact WHATWG rules and edge cases inside SSEParser.",
+  "async-generators-aclosing":
+    "Why breaking out of an async for loop leaks open HTTP sockets in Python, how nested contextlib.aclosing() unwinds them, and local vs server cancellation.",
+  "errors-and-real-bugs":
+    "Transport errors, HTTP-200 mid-stream failures, atomic history rollback, and a real httpx.StreamClosed crash path uncovered during code review.",
+  "deterministic-testing":
+    "How constructor-injected httpx.MockTransport and asyncio.Event gates test mid-stream cancellation and stream closure in milliseconds with zero live API calls.",
+};
+
+export function OverviewPage({ theme, onNavigate }: OverviewPageProps) {
+  return (
+    <article className="prose">
+      <h1 className="page-title">Building an LLM agent harness from scratch</h1>
+      <p className="page-lead">
+        Most agent libraries hide the most interesting engineering behind a single
+        method call. <code>harness</code> strips that abstraction away: built in
+        Python 3.14 directly over raw HTTP, async generators, and protocol specs,
+        documenting every design decision, failure mode, and line of code as the
+        system grows from a single streaming script into an agent runtime.
+      </p>
+
+      <div className="hero-actions">
+        <button
+          type="button"
+          className="btn-primary"
+          onClick={() => onNavigate("#/guide/chapter-0-first-stream")}
+        >
+          Start the build guide
+          <ArrowRight size={15} strokeWidth={1.6} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="btn-secondary"
+          onClick={() => onNavigate("#/deep-dives/four-granularities")}
+        >
+          Jump to deep dives
+        </button>
+        <a
+          className="btn-secondary"
+          href={REPO_URL}
+          target="_blank"
+          rel="noreferrer"
+        >
+          Source on GitHub
+          <ExternalLink size={14} strokeWidth={1.6} aria-hidden="true" />
+        </a>
+      </div>
+
+      <h2 className="section-heading">Why build it from first principles</h2>
+      <p>
+        When you call an LLM through a high-level SDK, four distinct layers collapse
+        into an opaque black box. The moment something goes wrong in production, a
+        multi-byte UTF-8 sequence splits across TCP packets, an upstream provider
+        emits an error JSON payload after returning HTTP 200, or an early{" "}
+        <code>break</code> leaves an HTTP connection pinned open until garbage
+        collection.
+      </p>
+      <p>
+        This project builds the harness layer by layer so every boundary is visible,
+        testable, and understood. Today the core async streaming foundation is
+        complete: a reusable pooled <code>LLMClient</code>, a provider-agnostic WHATWG
+        SSE parser, deterministic cancellation cleanup, an interactive CLI consumer,
+        and 27 offline mock-HTTP tests.
+      </p>
+
+      <ArchitectureDiagram />
+
+      <h2 className="section-heading">Explore the deep dives</h2>
+      <p>
+        If you want to go straight under the hood, each technical monograph dissects
+        one subtle problem encountered while building the harness, grounded directly
+        in the real source files.
+      </p>
+
+      <div className="editorial-list">
+        {DEEP_DIVES.map((dive, idx) => (
+          <button
+            key={dive.id}
+            type="button"
+            className="editorial-row"
+            onClick={() => onNavigate(`#/deep-dives/${dive.id}`)}
+          >
+            <div className="editorial-row-main">
+              <div className="editorial-row-title">
+                <span>
+                  {idx + 1}. {dive.title}
+                </span>
+                <ArrowRight
+                  size={15}
+                  strokeWidth={1.6}
+                  className="editorial-arrow"
+                  aria-hidden="true"
+                />
+              </div>
+              <p className="editorial-row-desc">
+                {DEEP_DIVE_HOOKS[dive.id] ?? dive.subtitle}
+              </p>
+            </div>
+            <div className="editorial-row-meta mono">
+              <span>{dive.readingTime}</span>
+              <span>{dive.sourceFiles.join(", ")}</span>
+            </div>
+          </button>
+        ))}
+      </div>
+
+      <h2 className="section-heading">Follow the progressive build guide</h2>
+      <p>
+        Prefer to watch the codebase evolve one constraint at a time? The build guide
+        walks sequentially from the first raw streaming request to the hardened
+        streaming engine, with the exact code from each stage readable side by side.
+      </p>
+
+      <div className="editorial-list">
+        {BUILD_CHAPTERS.map((chapter) => (
+          <button
+            key={chapter.id}
+            type="button"
+            className="editorial-row"
+            onClick={() => onNavigate(`#/guide/${chapter.id}`)}
+          >
+            <div className="editorial-row-main">
+              <div className="editorial-row-title">
+                <span>
+                  <span className="mono chapter-tag">{chapter.chapterNumber}</span>{" "}
+                  {chapter.title}
+                </span>
+                <ArrowRight
+                  size={15}
+                  strokeWidth={1.6}
+                  className="editorial-arrow"
+                  aria-hidden="true"
+                />
+              </div>
+              <p className="editorial-row-desc">{chapter.tagline}</p>
+            </div>
+            <div className="editorial-row-meta mono tabular">
+              <span>{chapter.files.length} files</span>
+              <span>{chapter.testCount} tests</span>
+            </div>
+          </button>
+        ))}
+      </div>
+
+      <h2 className="section-heading">What the library looks like today</h2>
+      <p>
+        After separating terminal I/O from networking and wire framing, the public
+        surface in <code>src/harness/__init__.py</code> comes down to two exports:{" "}
+        <code>LLMClient</code> and <code>StreamError</code>.
+      </p>
+
+      <CodeBlock
+        title="Programmatic streaming with deterministic cleanup"
+        language="python"
+        code={LIBRARY_USAGE_SNIPPET}
+        theme={theme}
+      />
+
+      <p>
+        Curious how these pieces fit into multi-provider adapters, typed Pydantic
+        schemas, tool calling, and the core agent loop? Continue to{" "}
+        <a
+          href="#/architecture"
+          onClick={(e) => {
+            e.preventDefault();
+            onNavigate("#/architecture");
+          }}
+        >
+          Architecture and roadmap
+        </a>
+        .
+      </p>
+    </article>
+  );
+}
