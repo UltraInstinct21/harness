@@ -1,0 +1,127 @@
+from collections.abc import Callable
+from typing import Any
+
+from pydantic import Field, SecretStr, field_validator
+
+from harness.provider.anthropic import AnthropicProvider
+from harness.provider.base import ModelProvider
+from harness.provider.openai import OpenAICompatibleProvider, openrouter_provider
+from harness.types import FrozenModel
+
+
+def _normalize_name(value: str) -> str:
+        normalized = value.strip().lower()
+        if not normalized:
+            raise ValueError("provider name must not be empty")
+        return normalized
+
+
+
+class ProviderConfig (FrozenModel):
+    provider: str
+    api_key: SecretStr | None = None
+    base_url: str | None = None
+    timeout: float = Field(default=60.0, gt=0)
+    extra_headers: dict[str, str] = Field(default_factory=dict)
+    
+    
+    @field_validator("provider")
+    @classmethod
+    def _validate_provider(cls, value: str) -> str:
+        return _normalize_name(value)
+    
+    
+ProviderFactory = Callable[[ProviderConfig], ModelProvider]
+
+
+class ProviderRegistry:
+    def __init__(self) -> None:
+        self._factories: dict[str, ProviderFactory] = {}
+
+    def register(
+        self,
+        name: str,
+        factory: ProviderFactory,
+        *,
+        overwrite: bool = False,
+    ) -> None:
+        key = _normalize_name(name)
+        if key in self._factories and not overwrite:
+            raise ValueError(
+                f"Provider {key!r} is already registered. "
+                "Pass overwrite=True to replace it."
+            )
+        self._factories[key] = factory
+
+    def create(self, config: ProviderConfig) -> ModelProvider:
+        factory = self._factories.get(config.provider)
+        if factory is None:
+            available = ", ".join(self.list_providers()) or "<none>"
+            raise ValueError(
+                f"Unknown provider {config.provider!r}. "
+                f"Available providers: {available}"
+            )
+        return factory(config)
+
+    def list_providers(self) -> list[str]:
+        return sorted(self._factories.keys())
+
+    def __contains__(self, name: str) -> bool:
+        try:
+            key = _normalize_name(name)
+        except ValueError:
+            return False
+        return key in self._factories
+
+
+def _require_api_key(config: ProviderConfig) -> str:
+    if config.api_key is None:
+        raise ValueError(f"Provider {config.provider!r} requires an api_key.")
+    raw = config.api_key.get_secret_value().strip()
+    if not raw:
+        raise ValueError(
+            f"Provider {config.provider!r} requires a non-empty api_key."
+        )
+    return raw
+
+
+def _common_kwargs(config: ProviderConfig) -> dict[str, Any]:
+    kwargs: dict[str, Any] = {
+        "timeout": config.timeout,
+        "extra_headers": dict(config.extra_headers) if config.extra_headers else None,
+    }
+    if config.base_url is not None:
+        kwargs["base_url"] = config.base_url
+    return kwargs
+
+
+def _create_openai(config: ProviderConfig) -> ModelProvider:
+    api_key = _require_api_key(config)
+    return OpenAICompatibleProvider(api_key, **_common_kwargs(config))
+
+
+def _create_openrouter(config: ProviderConfig) -> ModelProvider:
+    api_key = _require_api_key(config)
+    kwargs = _common_kwargs(config)
+    if "base_url" in kwargs or kwargs.get("extra_headers") is not None:
+        return OpenAICompatibleProvider(
+            api_key,
+            base_url=kwargs.pop("base_url", "https://openrouter.ai/api/v1"),
+            provider_name="openrouter",
+            **kwargs,
+        )
+    return openrouter_provider(api_key, timeout=config.timeout)
+
+
+def _create_anthropic(config: ProviderConfig) -> ModelProvider:
+    api_key = _require_api_key(config)
+    return AnthropicProvider(api_key, **_common_kwargs(config))
+
+
+def create_default_registry() -> ProviderRegistry:
+    registry = ProviderRegistry()
+    registry.register("openai", _create_openai)
+    registry.register("openrouter", _create_openrouter)
+    registry.register("anthropic", _create_anthropic)
+    return registry
+

@@ -139,17 +139,23 @@ class LLMClient:
             },
         ) as response:
             response.raise_for_status()
-            async with aclosing(iter_sse_events(response.aiter_text())) as events:
-                async for event in events:
-                    if event.data.strip() == "[DONE]":
-                        completed = True
-                        break
+            text_chunks = response.aiter_text()
+            async with aclosing(iter_sse_events(text_chunks)) as events:
+                try:
+                    async for event in events:
+                        if event.data.strip() == "[DONE]":
+                            completed = True
+                            break
 
-                    content, finished = parse_stream_payload(event.data)
-                    if finished:
-                        completed = True
-                    if content is not None:
-                        yield content
+                        content, finished = parse_stream_payload(event.data)
+                        if finished:
+                            completed = True
+                        if content is not None:
+                            yield content
+                finally:
+                    aclose = getattr(text_chunks, "aclose", None)
+                    if aclose is not None:
+                        await aclose()
 
         if not completed:
             raise StreamError("Stream ended unexpectedly before completion.")

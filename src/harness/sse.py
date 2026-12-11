@@ -74,6 +74,15 @@ class SSEParser:
 
         return None
 
+    def flush(self) -> SSEEvent | None:
+        """Dispatch any pending event at EOF, where no blank line follows it."""
+        if self._buffer:
+            line, self._buffer = self._buffer, ""
+            event = self.feed_line(line.removesuffix("\r"))
+            if event is not None:
+                return event
+        return self._dispatch()
+
     def _dispatch(self) -> SSEEvent | None:
         if not self._data_lines:
             self._reset_event()
@@ -98,6 +107,13 @@ class SSEParser:
 async def iter_sse_events(chunks: AsyncIterator[str]) -> AsyncIterator[SSEEvent]:
     """Yield SSEEvents incrementally from an async iterator of text chunks."""
     parser = SSEParser()
-    async for chunk in chunks:
-        for event in parser.feed(chunk):
+    try:
+        async for chunk in chunks:
+            for event in parser.feed(chunk):
+                yield event
+        if (event := parser.flush()) is not None:
             yield event
+    finally:
+        aclose = getattr(chunks, "aclose", None)
+        if aclose is not None:
+            await aclose()
