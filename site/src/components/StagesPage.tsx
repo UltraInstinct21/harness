@@ -59,11 +59,12 @@ export function StagesPage({
               color: "var(--ink-muted)",
             }}
           >
-            Up next in Stage 3
+            Up next in Stage 5
           </div>
           <div style={{ fontSize: "0.8rem", color: "var(--ink-secondary)" }}>
-            <code>src/harness/types.py</code> and <code>src/harness/provider/</code>{" "}
-            are scaffolded for Pydantic schemas and multi-provider adapters.
+            Core agent loop combining <code>ModelProvider</code>,{" "}
+            <code>StreamAccumulator</code>, and <code>ToolRegistry</code> with
+            iteration budgets and cancellation.
           </div>
         </div>
       </aside>

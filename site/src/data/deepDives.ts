@@ -391,9 +391,9 @@ async with self._client.stream("POST", "/chat/completions", json=...) as respons
     response.raise_for_status()`,
         },
         callout: {
-          kind: "trap",
-          title: "Why the 27 tests missed this bug",
-          body: "test_generate_http_status_errors tests 401/429/500 against client.generate() (which uses self._client.post() and automatically buffers the full body before returning), not against client.stream(). Adding a parametrized test_stream_http_status_errors that reads exc.value.response.text will catch this regression permanently.",
+          kind: "note",
+          title: "Fixed in Stage 3 provider adapters",
+          body: "Stage 3 eliminated this bug inside both OpenAICompatibleProvider.stream() and AnthropicProvider.stream() by checking if response.status_code >= 400 and calling await response.aread() while still inside async with self._client.stream(...), then raising a normalized ProviderError. cli.py no longer imports httpx at all. Legacy client.py retains its Stage 2 behavior for backward compatibility.",
         },
       },
       {
@@ -497,27 +497,351 @@ assert raw_stream.closed is True`,
       },
       {
         id: "coverage-inventory",
-        heading: "Complete inventory of the 27 tests in Stage 2b",
+        heading: "Scaling from 27 Stage 2 tests to 210 tests across 10 suites",
         paragraphs: [
-          "Configured with pytest-asyncio (`asyncio_mode = 'auto'` and `asyncio_default_fixture_loop_scope = 'function'` in pyproject.toml), the full test suite runs in fractions of a second:",
+          "Configured with pytest-asyncio (`asyncio_mode = 'auto'` and `asyncio_default_fixture_loop_scope = 'function'` in pyproject.toml), the full test suite now runs 210 deterministic tests in 0.61 seconds without a single live network call:",
         ],
         table: {
           headers: ["Suite", "Count", "Scenarios Verified"],
           rows: [
             [
+              "tests/test_openai_provider.py",
+              "114 tests",
+              "Message translation, body construction, retry-after parsing, HTTP error mapping, _StreamNormalizer state machine, MockTransport E2E streams, tool calls, lifecycle, and OpenRouter attribution.",
+            ],
+            [
+              "tests/test_client.py",
+              "17 tests",
+              "Legacy Stage 2 LLMClient backward compatibility: generate(), HTTP 401/429/500, ConnectError, ReadTimeout, streaming keepalives, EOF truncation, mid-stream errors, early break with aclosing, and Event-gated cancellation.",
+            ],
+            [
+              "tests/test_anthropic_provider.py",
+              "12 tests",
+              "Anthropic /v1/messages headers, top-level system extraction, consecutive same-role merging, typed SSE normalizer, split input/output usage merging, and HTTP 401/429/529 error mapping.",
+            ],
+            [
+              "tests/test_provider_exceptions.py",
+              "12 tests",
+              "ProviderError inheritance hierarchy, default status codes, retryable flags, retry_after metadata, and exceptions.py re-exports.",
+            ],
+            [
+              "tests/test_provider_registry.py",
+              "11 tests",
+              "ProviderConfig name normalization, SecretStr masking, register/overwrite rules, unknown provider errors, and built-in openai/openrouter/anthropic factories.",
+            ],
+            [
               "tests/test_sse.py",
               "10 tests",
-              "Single event, optional space after ':', multiline data joining, ': comment' keepalives, event/id/retry + unknown fields, NUL in id & non-digit retry, CRLF endings, arbitrary chunk splits across '\\r' | '\\n', incomplete trailing EOF discard, async iter_sse_events.",
+              "WHATWG SSE framing: optional space after ':', multiline data joining, comments, event/id/retry, NUL rejection, CRLF chunk splits across '\\r' | '\\n', and async iter_sse_events.",
             ],
             [
-              "tests/test_client.py (pure)",
+              "tests/test_tools.py",
+              "10 tests",
+              "Tool schema generation and invariants, ToolRegistry lookup/overwrite/error normalization/timeouts/cancellation, StreamAccumulator parallel/malformed/unclosed calls, Anthropic tools serialization, and a 2-turn mocked OpenAI tool round trip.",
+            ],
+            [
+              "tests/test_model_provider.py",
+              "9 tests",
+              "Structural @runtime_checkable ModelProvider compliance without inheritance, plain def stream() verification via inspect, context manager lifecycle, and MetadataProvider.",
+            ],
+            [
+              "tests/test_types.py",
+              "9 tests",
+              "ContentBlock and StreamEvent discriminated unions, Usage AliasChoices cross-provider parsing, Message factories, field validation, and FrozenModel immutability.",
+            ],
+            [
+              "tests/test_provider_contract.py",
               "6 tests",
-              "Valid delta, empty delta returning None, finish_reason setting finished=True, usage-only chunk with empty choices, malformed JSON raising StreamError, HTTP-200 mid-stream error object raising StreamError.",
+              "Shared parametrized contract tests (3 tests x 2 providers) proving OpenAI and Anthropic wire fixtures produce identical text streams, tool-call streams, and 401/429 exceptions.",
+            ],
+          ],
+        },
+      },
+    ],
+  },
+  {
+    id: "multi-provider-normalization",
+    title: "Normalizing incompatible LLM wire protocols behind one Protocol",
+    subtitle:
+      "Plain-def async generator Protocols, Pydantic v2 discriminated unions, OpenAI vs Anthropic SSE state machines, and Stage 3 edge cases.",
+    readingTime: "11 min read",
+    sourceFiles: [
+      "src/harness/types.py",
+      "src/harness/provider/base.py",
+      "src/harness/provider/openai.py",
+      "src/harness/provider/anthropic.py",
+      "src/harness/provider/registry.py",
+    ],
+    lead: "OpenAI-compatible APIs and the Anthropic Messages API disagree on almost every wire detail: auth headers, system prompt placement, role alternation rules, tool argument encoding, SSE event framing, and where token usage arrives. Stage 3 absorbs all of those differences into two pure normalizers so the CLI and future agent loop stay completely vendor-blind.",
+    sections: [
+      {
+        id: "protocol-plain-def",
+        heading: "Why ModelProvider.stream() is declared with def, not async def",
+        paragraphs: [
+          "One of the sharpest typing traps in modern Python appears when declaring a streaming method inside a typing.Protocol. In concrete adapters (OpenAICompatibleProvider and AnthropicProvider), stream() is implemented as an async generator function (`async def stream(self, request) -> AsyncIterator[StreamEvent]: ... yield ev`).",
+          "When you call an async generator function, Python does NOT return a coroutine that you await; it immediately returns an AsyncGenerator object that you iterate with `async for`. Inside a Protocol stub (which has `...` instead of `yield`), writing `async def stream(...) -> AsyncIterator[StreamEvent]` tells type checkers the return type is `Coroutine[Any, Any, AsyncIterator[StreamEvent]]`, which is wrong. Declaring plain `def stream(self, request: ModelRequest) -> AsyncIterator[StreamEvent]: ...` matches runtime behavior and static typing, and tests/test_model_provider.py explicitly verifies this with `inspect.iscoroutinefunction`.",
+        ],
+        code: {
+          title: "Structural Protocol without inheritance (src/harness/provider/base.py)",
+          language: "python",
+          code: `@runtime_checkable
+class ModelProvider(Protocol):
+    @property
+    def name(self) -> str: ...
+
+    def stream(self, request: ModelRequest) -> AsyncIterator[StreamEvent]: ...
+
+    async def aclose(self) -> None: ...
+    async def __aenter__(self) -> Self: ...
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None: ...`,
+        },
+      },
+      {
+        id: "openai-vs-anthropic",
+        heading: "OpenAI / OpenRouter vs Anthropic wire format comparison",
+        paragraphs: [
+          "Every adapter translates in two directions: ModelRequest -> vendor HTTP JSON on the way out, and raw SSEEvent -> canonical StreamEvent on the way back. Comparing both wire formats side by side shows why naive wrapper layers leak vendor assumptions:",
+        ],
+        table: {
+          headers: ["Dimension", "OpenAI / OpenRouter (openai.py)", "Anthropic Messages API (anthropic.py)", "Canonical harness Model"],
+          rows: [
+            [
+              "Endpoint & Auth",
+              "POST /chat/completions with Authorization: Bearer <key>",
+              "POST /v1/messages with x-api-key + anthropic-version: 2023-06-01",
+              "ProviderConfig(provider, api_key=SecretStr(...))",
             ],
             [
-              "tests/test_client.py (MockTransport)",
-              "11 tests",
-              "generate() success + header/URL assertions, parametrized 401/429/500 HTTPStatusError (3 cases), ConnectError, ReadTimeout, streaming deltas + keepalive/usage filtering, interrupted EOF StreamError + partial capture, mid-stream error StreamError, early break with aclosing closing stream, task cancellation with Event gate.",
+              "System prompt",
+              "Prepended as {'role': 'system', 'content': ...} inside messages[]",
+              "Extracted from request.system and role='system' messages into top-level 'system' string joined by '\\n\\n'",
+              "ModelRequest.system or Message.system(...)",
+            ],
+            [
+              "max_tokens",
+              "Optional; omitted when None",
+              "Mandatory on Anthropic; defaults to DEFAULT_MAX_TOKENS = 4096 when None",
+              "ModelRequest.max_tokens: int | None",
+            ],
+            [
+              "Tool calls (outgoing)",
+              "assistant.tool_calls[] with arguments JSON-stringified via json.dumps()",
+              "assistant.content[] block with type='tool_use' and native dict in 'input'",
+              "ToolCallBlock(id, name, arguments: dict)",
+            ],
+            [
+              "Tool results (outgoing)",
+              "Expanded into N separate role='tool' messages; is_error prefixed as 'Error: '",
+              "Mapped to role='user' tool_result blocks (native is_error); consecutive same-role messages merged via _append_or_merge()",
+              "Message.tool_result(tool_call_id, content, is_error)",
+            ],
+            [
+              "SSE framing & end",
+              "Data-only events, finish_reason chunk followed by usage chunk (choices: []), then data: [DONE]",
+              "Typed SSE event: fields (message_start, ping, content_block_start/delta/stop, message_delta, message_stop, error)",
+              "Shared src/harness/sse.py -> 8-variant StreamEvent union",
+            ],
+            [
+              "Token usage",
+              "Single trailing chunk (requires stream_options: {'include_usage': True}) with prompt_tokens/completion_tokens",
+              "Split across message_start (input_tokens) and message_delta (output_tokens); combined into Usage with total_tokens",
+              "Usage with AliasChoices('prompt_tokens', 'input_tokens')",
+            ],
+            [
+              "Stop reasons",
+              "'tool_calls' and 'function_call' normalized to 'tool_use'",
+              "'end_turn'/'stop_sequence' -> 'stop', 'max_tokens' -> 'length', 'refusal' -> 'content_filter'",
+              "MessageEndEvent(finish_reason='stop' | 'length' | 'tool_use' | 'content_filter')",
+            ],
+          ],
+        },
+      },
+      {
+        id: "pure-normalizers",
+        heading: "Pure I/O-free normalizers and subtle stream sequencing",
+        paragraphs: [
+          "Both adapters separate HTTP streaming from JSON state transitions via dedicated normalizer classes (_StreamNormalizer and _AnthropicStreamNormalizer). Each normalizer exposes feed(...) -> list[StreamEvent] and finish() -> list[StreamEvent], requiring zero network mocking to unit test.",
+          "One non-obvious sequencing rule appears in OpenAI's _StreamNormalizer: when a chunk arrives with finish_reason='stop', OpenAI has NOT yet sent the trailing usage-only chunk (which arrives next with choices=[] before [DONE]). Therefore _StreamNormalizer records self.finish_reason and closes open tool calls on the finish_reason chunk, but deliberately waits until finish() (triggered by [DONE] or EOF) to emit MessageEndEvent(finish_reason=..., usage=self.usage) with complete token counts attached.",
+          "Anthropic has the opposite split: input_tokens arrives in message_start, while output_tokens arrives at the very end in message_delta. _AnthropicStreamNormalizer caches self.input_tokens across the stream and emits cumulative UsageEvent snapshots so MessageEndEvent on message_stop carries the combined input, output, and total token counts.",
+        ],
+        callout: {
+          kind: "invariant",
+          title: "UsageEvent semantics are cumulative snapshots",
+          body: "AnthropicProvider emits two UsageEvents per turn (initial input count on message_start, updated input+output count on message_delta), while OpenAICompatibleProvider emits one at the end. Consumers must replace their stored usage on each UsageEvent rather than summing them.",
+        },
+      },
+      {
+        id: "stage-3-audit",
+        heading: "Honest audit: real bugs and subtle edge cases found in Stage 3",
+        paragraphs: [
+          "Auditing all 19 Stage 3 files turned up three real bugs and several subtle asymmetries worth tracking as the project enters Stage 4:",
+        ],
+        table: {
+          headers: ["Location", "Observed Issue", "Fix / Mitigation"],
+          rows: [
+            [
+              "provider/openai.py:323",
+              "openrouter_provider() passes extra_headers=headers alongside **kwargs into OpenAICompatibleProvider(), raising TypeError if a caller passes extra_headers, base_url, or provider_name.",
+              "Pop and merge extra_headers from kwargs before forwarding (registry.py currently works around this with a branch).",
+            ],
+            [
+              "provider/openai.py:176 & anthropic.py:220",
+              "Malformed usage fields (for example negative or non-integer token counts) raise raw pydantic.ValidationError directly out of stream() instead of ProviderError.",
+              "Catch ValidationError inside the normalizers or stream() and wrap into ProviderError.",
+            ],
+            [
+              "sse.py:77 & 114",
+              "Adding SSEParser.flush() at EOF emits an unterminated trailing line on TCP drop. A mid-JSON disconnect like 'data: {\"choices\": [' becomes a non-retryable 'Malformed stream JSON' error instead of a retryable unexpected EOF.",
+              "Either follow WHATWG EOF discard (no flush on partial JSON) or mark EOF-flushed decode failures as retryable.",
+            ],
+            [
+              "openai.py:49 & anthropic.py:119",
+              "Message.assistant('') produces content: null without tool_calls on OpenAI, and content: [] on Anthropic; both providers reject empty assistant turns.",
+              "Validate non-empty assistant content or guard empty blocks before appending.",
+            ],
+            [
+              "cli.py:31-41",
+              "Checks os.environ[api_key_env] before registry.create(); setting PROVIDER=typo without OPENROUTER_API_KEY reports a missing OPENROUTER_API_KEY instead of an unknown provider.",
+              "Validate provider_name in registry before reading environment variables.",
+            ],
+          ],
+        },
+      },
+    ],
+  },
+  {
+    id: "native-tool-calling",
+    title: "Native tool calling, safe execution, and stream accumulation",
+    subtitle:
+      "Single-source-of-truth Pydantic schemas, sync thread-pool timeout offloading, StreamAccumulator state machines, and a Stage 4 protocol bug audit.",
+    readingTime: "10 min read",
+    sourceFiles: [
+      "src/harness/tools/base.py",
+      "src/harness/tools/registry.py",
+      "src/harness/tools/accumulator.py",
+      "tests/test_tools.py",
+    ],
+    lead: "Turning an LLM from a text generator into an agent requires three clean boundaries: declaring tools without duplicating schemas, reassembling fragmented streaming JSON arguments without crashing, and executing untrusted model calls so recoverable failures become model-readable feedback instead of process crashes.",
+    sections: [
+      {
+        id: "schema-single-source",
+        heading: "One Pydantic model for both wire JSON Schema and runtime validation",
+        paragraphs: [
+          "Hand-writing JSON Schema dicts separately from Python handler signatures is a classic source of silent bugs: a parameter gets renamed in Python, the JSON Schema still advertises the old name, and the LLM loops on invalid calls. Stage 4 avoids that drift completely by making `Tool` (`@dataclass(frozen=True, slots=True)` in `src/harness/tools/base.py`) wrap a `BaseModel` subclass directly as `args_model`.",
+          "Calling `tool.spec` derives a provider-independent `ToolSpec` directly from `args_model.model_json_schema()`. At invocation time, `args_model.model_validate(raw_args)` validates and coerces the untrusted dict before the handler ever runs. Because `ToolRegistry.to_specs()` sorts tools lexicographically by name, outgoing tool lists remain deterministic across runs (which also improves provider prompt-prefix caching).",
+        ],
+        table: {
+          headers: ["Layer", "OpenAI / OpenRouter (openai.py)", "Anthropic Messages API (anthropic.py)"],
+          rows: [
+            [
+              "Request tool declaration",
+              "tools: [{'type': 'function', 'function': {'name', 'description', 'parameters': spec.input_schema}}]",
+              "tools: [{'name', 'description', 'input_schema': spec.input_schema}]",
+            ],
+            [
+              "Empty request.tools",
+              "Omitted from JSON body completely",
+              "Omitted from JSON body completely",
+            ],
+            [
+              "Streamed tool call arrival",
+              "delta.tool_calls[] indexed fragments -> ToolCallStart / Delta / End on finish_reason",
+              "content_block_start (tool_use) -> content_block_delta (input_json_delta) -> content_block_stop",
+            ],
+            [
+              "Tool result feedback turn",
+              "Separate role='tool' message; is_error prefixed as 'Error: ' in content",
+              "Merged into role='user' content[] as type='tool_result' with native is_error bool",
+            ],
+          ],
+        },
+      },
+      {
+        id: "safe-execution-timeouts",
+        heading: "Error normalization, sync thread offloading, and cancellation propagation",
+        paragraphs: [
+          "Tool execution sits on the boundary between untrusted LLM output and real side effects. In `src/harness/tools/registry.py`, `ToolRegistry.execute(call, default_timeout=...)` treats failures along a strict two-way split:",
+        ],
+        bullets: [
+          "Recoverable tool errors become `ToolResultBlock(is_error=True)`: unknown tool names (listing sorted available tools), Pydantic `ValidationError` (formatted via `_format_validation_error` into concise `field.path: msg` strings without noisy tracebacks), `TimeoutError`, and unexpected handler `Exception` crashes. Returning these as tool results lets the LLM self-correct on its next turn.",
+          "Control-flow cancellation propagates untouched: since Python 3.8+, `asyncio.CancelledError` inherits from `BaseException` rather than `Exception`. Catching `except Exception:` ensures cancelling an outer agent task immediately aborts an in-flight tool instead of turning cancellation into a bogus tool error.",
+          "Sync handlers run in `asyncio.to_thread(...)`: `asyncio.wait_for` can only interrupt coroutine `await` points. Calling a blocking `def` handler directly on the event loop thread would freeze the entire loop and ignore timeouts. Offloading non-coroutine handlers to a worker thread lets `wait_for` return a timeout `ToolResultBlock` immediately (note the Python runtime caveat: the underlying OS thread cannot be forcibly killed and finishes in the background).",
+        ],
+        code: {
+          title: "Timeout precedence and sync/async dispatch (src/harness/tools/registry.py)",
+          language: "python",
+          code: `async def _invoke_with_timeout(
+    tool: Tool,
+    raw_args: dict[str, object],
+    timeout: float | None,
+) -> str:
+    validated = tool.args_model.model_validate(raw_args)
+
+    async def _run() -> str:
+        if inspect.iscoroutinefunction(tool.handler):
+            result = await tool.handler(validated)
+        else:
+            result = await asyncio.to_thread(tool.handler, validated)
+            if inspect.isawaitable(result):
+                result = await result
+        return _normalize_output(result)
+
+    if timeout is None:
+        return await _run()
+    return await asyncio.wait_for(_run(), timeout=timeout)`,
+        },
+      },
+      {
+        id: "stream-accumulator",
+        heading: "Inside StreamAccumulator: parallel calls, empty args, and split usage",
+        paragraphs: [
+          "Providers emit fine-grained streaming events (`TextDeltaEvent`, `ToolCallStartEvent`, `ToolCallDeltaEvent`, `ToolCallEndEvent`, `UsageEvent`), but an agent loop needs a single complete assistant `Message` plus its list of executable `ToolCallBlock`s at the end of a turn. `StreamAccumulator` (`src/harness/tools/accumulator.py`) bridges that gap as a pure, I/O-free state machine.",
+          "Multiple parallel tool calls can interleave deltas over the same stream, so `_pending: dict[str, _PendingToolCall]` buffers raw argument chunks keyed by `call_id`. On `ToolCallEndEvent`, `_finalize_tool_call()` joins the buffered chunks, treats empty/whitespace strings as `{}` (for zero-argument tools), parses JSON, verifies the root value is a `dict`, and either appends a `ToolCallBlock` or records a `MalformedToolCall`. `accumulate_stream()` also duck-types `hasattr(events, 'aclose')` so async generators close deterministically while plain `AsyncIterator` test doubles still work.",
+        ],
+        callout: {
+          kind: "trap",
+          title: "High-impact protocol trap found in Stage 4 audit",
+          body: "When a streamed tool call has invalid JSON or ends without ToolCallEndEvent, StreamAccumulator records it in malformed_tool_calls and omits it from AccumulatedResponse.message.content. Calling MalformedToolCall.to_tool_result() and sending it on the next turn causes BOTH OpenAI and Anthropic to reject the request with HTTP 400 because the preceding assistant message has no matching tool_call / tool_use ID. Stage 5's agent loop must either omit orphan tool results (and inject a user correction message) or preserve a synthetic tool call block.",
+        },
+      },
+      {
+        id: "stage-4-audit",
+        heading: "Honest audit: real bugs and subtle edge cases found in Stage 4",
+        paragraphs: [
+          "Inspecting `src/harness/tools/` and `tests/test_tools.py` line by line surfaced five concrete bugs and several subtle edge cases to tighten up before or during Stage 5:",
+        ],
+        table: {
+          headers: ["Location", "Observed Issue", "Fix / Mitigation"],
+          rows: [
+            [
+              "tools/accumulator.py:34, 121-196",
+              "MalformedToolCall.to_tool_result() references a tool_call_id that was omitted from AccumulatedResponse.message.content, triggering HTTP 400 on both OpenAI and Anthropic if appended to messages.",
+              "Either include a placeholder/raw tool call block when emitting an error tool result, or send malformed-call feedback as a plain user/system correction instead of an orphan ToolResultBlock.",
+            ],
+            [
+              "tools/base.py:13, 41",
+              "_TOOL_NAME_RE.match(self.name) uses '$' which in Python regex matches before a trailing newline ('add\\n' passes validation).",
+              "Use _TOOL_NAME_RE.fullmatch(self.name) or anchor with \\Z.",
+            ],
+            [
+              "tools/registry.py:101-119",
+              "Handler-raised TimeoutError is caught by the outer except TimeoutError; if effective_timeout is None it formats 'timed out after Nones.', and if set it hides the handler's real message.",
+              "Wrap only asyncio.wait_for (or isolate timeout vs handler exceptions) so internal handler timeouts report their actual cause.",
+            ],
+            [
+              "tools/registry.py:26, 108-113",
+              "Pydantic ValidationError raised internally inside a tool handler is caught alongside args_model validation and falsely reported to the LLM as 'Invalid arguments for tool ...'.",
+              "Run tool.args_model.model_validate(raw_args) in its own try/except ValidationError block before calling the handler.",
+            ],
+            [
+              "tools/base.py:47 & registry.py:82",
+              "timeout <= 0 evaluates to False for float('nan'), letting NaN pass into asyncio.wait_for; _normalize_output() also crashes with TypeError if a handler returns a dict/list containing BaseModel or datetime objects.",
+              "Check math.isfinite(timeout) and timeout > 0, and pass default=str or Pydantic TypeAdapter to json.dumps().",
             ],
           ],
         },

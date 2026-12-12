@@ -10,19 +10,22 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
     <article className="prose">
       <h1 className="page-title">Architecture and evolution roadmap</h1>
       <p className="page-lead">
-        A complete inventory of every module in the repository today, the boundary
-        between public API and internal wire helpers, and how the Stage 2 streaming
-        foundation connects into Stage 3 and beyond.
+        A complete inventory of every module in the repository after Stage 4, the
+        boundary between public APIs and internal wire helpers, and how the
+        multi-provider streaming and tool-calling layers converge into Stage 5's
+        core agent loop.
       </p>
 
       <ArchitectureDiagram />
 
       <h2 className="section-heading">Module inventory</h2>
       <p>
-        Every file under <code>src/harness/</code> and <code>tests/</code> has one
-        narrow responsibility. Notice that <code>pydantic&gt;=2.14.4</code> is already
-        declared in <code>pyproject.toml</code> but remains unused until Stage 3
-        populates <code>src/harness/types.py</code>.
+        Every file under <code>src/harness/</code> and <code>tests/</code> owns one
+        narrow responsibility. Stage 4 adds <code>src/harness/tools/</code>{" "}
+        (<code>Tool</code>, <code>ToolRegistry</code>, <code>StreamAccumulator</code>)
+        and extends <code>types.py</code> and both provider adapters with{" "}
+        <code>ToolSpec</code> serialization while keeping <code>sse.py</code>{" "}
+        unchanged.
       </p>
 
       <div className="table-wrap">
@@ -48,7 +51,7 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
                     className={`badge ${
                       mod.visibility === "Public API"
                         ? "added"
-                        : mod.visibility === "Scaffold"
+                        : mod.visibility === "Legacy Track"
                           ? "scaffold"
                           : ""
                     }`}
@@ -89,9 +92,20 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
               <td style={{ fontWeight: 500 }}>Runtime &amp; Packaging</td>
               <td className="mono">Python 3.14, uv, uv_build</td>
               <td>
-                Modern typing ergonomics (<code>typing.Self</code>, native unions),
-                fast reproducible lockfiles (<code>uv.lock</code>), and clean{" "}
-                <code>src/</code> layout.
+                Modern typing ergonomics (<code>typing.Self</code>, structural{" "}
+                <code>match</code>, native unions), fast lockfiles (
+                <code>uv.lock</code>), and clean <code>src/</code> layout.
+              </td>
+            </tr>
+            <tr>
+              <td style={{ fontWeight: 500 }}>Schemas &amp; Tool Validation</td>
+              <td className="mono">pydantic&gt;=2.14.4</td>
+              <td>
+                Powers <code>FrozenModel</code>, O(1) discriminated unions for{" "}
+                <code>ContentBlock</code> and <code>StreamEvent</code>,{" "}
+                <code>AliasChoices</code> on <code>Usage</code>,{" "}
+                <code>SecretStr</code> API key masking, and single-source JSON
+                Schema generation + runtime argument validation on <code>Tool</code>.
               </td>
             </tr>
             <tr>
@@ -99,36 +113,32 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
               <td className="mono">httpx&gt;=0.29.0</td>
               <td>
                 Native async connection pooling, incremental UTF-8 decoding via{" "}
-                <code>aiter_text()</code>, and first-class{" "}
-                <code>httpx.MockTransport</code> injection for tests.
-              </td>
-            </tr>
-            <tr>
-              <td style={{ fontWeight: 500 }}>Schemas (Stage 3)</td>
-              <td className="mono">pydantic&gt;=2.14.4</td>
-              <td>
-                Installed upfront to validate normalized messages, provider payloads,
-                usage objects, and tool-call JSON schemas in Stage 3+.
+                <code>aiter_text()</code>, and constructor-injected{" "}
+                <code>httpx.MockTransport</code> for offline adapter, tool, and
+                contract tests.
               </td>
             </tr>
             <tr>
               <td style={{ fontWeight: 500 }}>Quality &amp; Tests</td>
               <td className="mono">pytest, pytest-asyncio, ruff</td>
               <td>
-                <code>asyncio_mode = "auto"</code> with function-scoped event loops
-                and <code>line-length = 88</code> formatting.
+                210 offline tests running in 0.61s with{" "}
+                <code>asyncio_mode = "auto"</code>, function-scoped event loops, and{" "}
+                <code>line-length = 88</code> formatting.
               </td>
             </tr>
           </tbody>
         </table>
       </div>
 
-      <h2 className="section-heading">Roadmap bridge: Stage 0 through Stage 4+</h2>
+      <h2 className="section-heading">Roadmap bridge: Stage 0 through Stage 6+</h2>
       <p>
-        Stage 2 intentionally stopped before provider abstractions so the async
-        streaming primitives could be hardened and tested in isolation. In the current
-        working tree, empty <code>src/harness/types.py</code> and{" "}
-        <code>src/harness/provider/</code> mark the start of Stage 3.
+        With Stage 4 complete, all building blocks of an agent turn exist as
+        independent, tested components: <code>ModelProvider</code> streams events,{" "}
+        <code>StreamAccumulator</code> turns them into an assistant{" "}
+        <code>Message</code> plus <code>ToolCallBlock</code>s, and{" "}
+        <code>ToolRegistry</code> executes calls into <code>ToolResultBlock</code>s.
+        Stage 5 connects them in a loop.
       </p>
 
       <div className="table-wrap">
@@ -151,7 +161,7 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
                     className={`badge ${
                       item.status === "Completed"
                         ? "added"
-                        : item.status === "Scaffolded"
+                        : item.status === "Next"
                           ? "scaffold"
                           : ""
                     }`}
@@ -172,15 +182,16 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
       </div>
 
       <p>
-        Want to inspect the exact bugs and edge cases slated for Stage 3 cleanup? Read{" "}
+        Want to inspect how Pydantic schemas, sync thread-pool timeouts, parallel
+        stream accumulation, and the Stage 4 bug audit work in detail? Read{" "}
         <a
-          href="#/deep-dives/errors-and-real-bugs"
+          href="#/deep-dives/native-tool-calling"
           onClick={(e) => {
             e.preventDefault();
-            onNavigate("#/deep-dives/errors-and-real-bugs");
+            onNavigate("#/deep-dives/native-tool-calling");
           }}
         >
-          Deep Dive 4: Error taxonomy, atomic state, and real bugs found in Stage 2
+          Deep Dive 7: Native tool calling, safe execution, and stream accumulation
         </a>
         .
       </p>

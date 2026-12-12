@@ -705,7 +705,7 @@ def test_parse_handles_missing_choices():
   },
   {
     id: "chapter-4-sse-cancellation-tests",
-    chapterNumber: "Part 4 (Current)",
+    chapterNumber: "Part 4",
     title: "WHATWG generic SSE parser, cancellation cleanup, and 27 async tests",
     tagline:
       "Complete the 3-layer streaming engine with chunk-safe framing, StreamError, aclosing(), and deterministic mock-HTTP tests.",
@@ -1508,6 +1508,2146 @@ line-length = 88
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"`,
+      },
+    ],
+  },
+  {
+    id: "chapter-5-provider-abstraction",
+    chapterNumber: "Part 5",
+    title: "Type system, ModelProvider protocol, multi-provider adapters, and registry",
+    tagline:
+      "Decouple the harness from any single LLM vendor with Pydantic v2 domain types, OpenAI and Anthropic adapters, a provider registry, and 200 contract-verified tests.",
+    testCount: 200,
+    goal: "Make the core harness and CLI completely provider-agnostic so the exact same consumer can stream text, tool calls, usage, and normalized errors from both OpenAI-compatible endpoints and the Anthropic Messages API.",
+    summary:
+      "Part 5 introduces the abstraction boundary every multi-model agent harness needs. Immutable Pydantic v2 models define canonical messages and 8 streaming events, a structural ModelProvider Protocol lets adapters plug in without inheritance, pure normalizers translate two completely different wire formats into identical events, and cli.py drops every httpx import in favor of pattern matching StreamEvent.",
+    whatWasBuilt: [
+      "Created src/harness/types.py with FrozenModel (ConfigDict(frozen=True)), ContentBlock discriminated union (TextBlock, ToolCallBlock, ToolResultBlock), Message with .text and factory constructors, Usage accepting both prompt_tokens/completion_tokens and input_tokens/output_tokens via AliasChoices, ModelRequest, ModelMetadata, and the 8-variant StreamEvent discriminated union.",
+      "Defined @runtime_checkable ModelProvider (using plain def stream(...) -> AsyncIterator[StreamEvent] without async) and optional MetadataProvider protocols alongside an 8-class ProviderError hierarchy with retryable flags and retry_after metadata in src/harness/provider/base.py (re-exported by exceptions.py).",
+      "Implemented OpenAICompatibleProvider and openrouter_provider in src/harness/provider/openai.py with request translation, stream_options include_usage, pure _StreamNormalizer, and buffered HTTP 4xx/5xx error reading inside client.stream() (fixing the Stage 2 StreamClosed trap).",
+      "Implemented AnthropicProvider in src/harness/provider/anthropic.py targeting /v1/messages with x-api-key and anthropic-version headers, top-level system extraction, default max_tokens=4096, consecutive same-role merging via _append_or_merge, pure _AnthropicStreamNormalizer for typed SSE events, split input/output usage combining, and HTTP 529 handling.",
+      "Added ProviderConfig (with SecretStr API key masking), ProviderRegistry, and create_default_registry() (pre-loaded with openai, openrouter, and anthropic) in src/harness/provider/registry.py.",
+      "Migrated src/harness/cli.py to create_default_registry() and match event: over StreamEvent with zero httpx imports, added SSEParser.flush() and guaranteed upstream aclose() in sse.py, and expanded the test suite to 200 passing tests including cross-provider contract tests.",
+    ],
+    keyLearnings: [
+      {
+        title: "Async generator methods in a Protocol use plain def",
+        detail:
+          "Calling an async generator returns an AsyncIterator synchronously (not a coroutine). Declaring async def stream(...) -> AsyncIterator[...] on a Protocol would type-check as a coroutine returning an iterator; plain def stream(...) matches how callers write async for event in provider.stream(req).",
+      },
+      {
+        title: "Pure normalizers isolate protocol quirks from HTTP I/O",
+        detail:
+          "Keeping _StreamNormalizer and _AnthropicStreamNormalizer free of httpx lets each adapter's subtle state machine (buffering OpenAI finish_reason until trailing usage arrives, or combining Anthropic's split message_start and message_delta token counts) be tested with plain Python dicts.",
+      },
+      {
+        title: "Shared contract tests prove abstraction honesty",
+        detail:
+          "Running the exact same parametrized tests against OpenAI and Anthropic wire fixtures verifies that text streaming, streaming tool-call argument assembly, and 401/429 error normalization produce identical canonical events and exceptions.",
+      },
+    ],
+    limitationsAtStage: [
+      "openrouter_provider(**kwargs) passes extra_headers alongside **kwargs, which raises TypeError if a caller passes extra_headers directly (registry.py currently branches around this).",
+      "Malformed usage payloads from a server can raise raw pydantic.ValidationError instead of a normalized ProviderError.",
+      "SSEParser.flush() dispatches incomplete trailing lines at EOF, which can classify mid-line TCP truncation as non-retryable Malformed stream JSON rather than a retryable unexpected EOF.",
+      "Empty assistant messages (Message.assistant('')) still serialize to invalid wire payloads (content: null without tool_calls on OpenAI, content: [] on Anthropic), and FrozenModel does not deeply freeze nested list/dict fields.",
+      "Tool definitions (JSON Schema) are not yet on ModelRequest, neither adapter implements MetadataProvider yet, and Ollama is not pre-registered in create_default_registry().",
+    ],
+    bridgeToNext:
+      "With canonical types, streaming tool-call events, and multi-provider adapters verified by 200 tests, Stage 4 builds native tool calling: tool definitions, JSON Schema generation, ToolRegistry, argument validation, streaming tool-call accumulation, and safe tool execution.",
+    relatedDeepDive: {
+      id: "multi-provider-normalization",
+      label: "Normalizing incompatible LLM wire protocols behind one Protocol",
+    },
+    files: [
+      {
+        path: "src/harness/types.py",
+        language: "python",
+        change: "added",
+        summary: "Immutable Pydantic v2 domain models: ContentBlock, Message, Usage, StreamEvent, ModelRequest, ModelMetadata.",
+        code: `from collections.abc import Sequence
+from typing import Annotated, Literal
+
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+
+Role = Literal["system", "user", "assistant", "tool"]
+
+
+class FrozenModel(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+
+class TextBlock(FrozenModel):
+    type: Literal["text"] = "text"
+    text: str
+
+
+class ToolCallBlock(FrozenModel):
+    type: Literal["tool_call"] = "tool_call"
+    id: str
+    name: str
+    arguments: dict[str, object]
+
+
+class ToolResultBlock(FrozenModel):
+    type: Literal["tool_result"] = "tool_result"
+    tool_call_id: str
+    content: str
+    is_error: bool = False
+
+
+ContentBlock = Annotated[
+    TextBlock | ToolCallBlock | ToolResultBlock,
+    Field(discriminator="type"),
+]
+
+
+class Message(FrozenModel):
+    role: Role
+    content: list[ContentBlock]
+
+    @property
+    def text(self) -> str:
+        """Concatenated text of every \`\`TextBlock\`\` in the message."""
+        return "".join(
+            block.text for block in self.content if isinstance(block, TextBlock)
+        )
+
+    @classmethod
+    def _from_text_or_blocks(
+        cls,
+        role: Role,
+        text: str | Sequence[ContentBlock] | None,
+        content: str | Sequence[ContentBlock] | None,
+    ) -> Message:
+        value = content if content is not None else text
+        if value is None:
+            blocks: list[ContentBlock] = [TextBlock(text="")]
+        elif isinstance(value, str):
+            blocks = [TextBlock(text=value)]
+        else:
+            blocks = list(value)
+        return cls(role=role, content=blocks)
+
+    @classmethod
+    def user(
+        cls,
+        text: str | Sequence[ContentBlock] | None = None,
+        *,
+        content: str | Sequence[ContentBlock] | None = None,
+    ) -> Message:
+        return cls._from_text_or_blocks("user", text, content)
+
+    @classmethod
+    def assistant(
+        cls,
+        text: str | Sequence[ContentBlock] | None = None,
+        *,
+        content: str | Sequence[ContentBlock] | None = None,
+    ) -> Message:
+        return cls._from_text_or_blocks("assistant", text, content)
+
+    @classmethod
+    def system(
+        cls,
+        text: str | Sequence[ContentBlock] | None = None,
+        *,
+        content: str | Sequence[ContentBlock] | None = None,
+    ) -> Message:
+        return cls._from_text_or_blocks("system", text, content)
+
+    @classmethod
+    def tool_result(
+        cls,
+        tool_call_id: str | ToolResultBlock,
+        content: str = "",
+        *,
+        is_error: bool = False,
+    ) -> Message:
+        if isinstance(tool_call_id, ToolResultBlock):
+            block = tool_call_id
+        else:
+            block = ToolResultBlock(
+                tool_call_id=tool_call_id, content=content, is_error=is_error
+            )
+        return cls(role="tool", content=[block])
+
+
+class Usage(FrozenModel):
+    model_config = ConfigDict(populate_by_name=True, frozen=True)
+
+    prompt_tokens: int | None = Field(
+        default=None,
+        ge=0,
+        validation_alias=AliasChoices("prompt_tokens", "input_tokens"),
+    )
+    completion_tokens: int | None = Field(
+        default=None,
+        ge=0,
+        validation_alias=AliasChoices("completion_tokens", "output_tokens"),
+    )
+    total_tokens: int | None = Field(default=None, ge=0)
+
+    @property
+    def input_tokens(self) -> int | None:
+        return self.prompt_tokens
+
+    @property
+    def output_tokens(self) -> int | None:
+        return self.completion_tokens
+
+
+class MessageStartEvent(FrozenModel):
+    type: Literal["message_start"] = "message_start"
+    message_id: str | None = None
+    model: str | None = None
+
+
+class TextDeltaEvent(FrozenModel):
+    type: Literal["text_delta"] = "text_delta"
+    text: str
+
+
+class ToolCallStartEvent(FrozenModel):
+    type: Literal["tool_call_start"] = "tool_call_start"
+    id: str
+    name: str
+
+
+class ToolCallDeltaEvent(FrozenModel):
+    type: Literal["tool_call_delta"] = "tool_call_delta"
+    id: str
+    arguments_delta: str
+
+
+class ToolCallEndEvent(FrozenModel):
+    type: Literal["tool_call_end"] = "tool_call_end"
+    id: str
+
+
+class UsageEvent(FrozenModel):
+    type: Literal["usage"] = "usage"
+    usage: Usage
+
+
+class MessageEndEvent(FrozenModel):
+    type: Literal["message_end"] = "message_end"
+    finish_reason: str | None = None
+    usage: Usage | None = None
+
+
+class ProviderErrorEvent(FrozenModel):
+    type: Literal["error"] = "error"
+    message: str
+    code: str | None = None
+
+
+StreamEvent = Annotated[
+    MessageStartEvent
+    | TextDeltaEvent
+    | ToolCallStartEvent
+    | ToolCallDeltaEvent
+    | ToolCallEndEvent
+    | UsageEvent
+    | MessageEndEvent
+    | ProviderErrorEvent,
+    Field(discriminator="type"),
+]
+
+
+class ModelMetadata(FrozenModel):
+    provider: str
+    model: str
+    supports_tools: bool = False
+    supports_streaming: bool = True
+    context_window: int | None = Field(default=None, gt=0)
+
+
+class ModelRequest(FrozenModel):
+    model: str
+    messages: list[Message]
+    system: str | None = None
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    max_tokens: int | None = Field(default=None, gt=0)
+    metadata: ModelMetadata | None = None`,
+      },
+      {
+        path: "src/harness/provider/base.py",
+        language: "python",
+        change: "added",
+        summary: "Normalized ProviderError hierarchy and structural ModelProvider / MetadataProvider protocols.",
+        code: `from collections.abc import AsyncIterator
+from types import TracebackType
+from typing import Protocol, Self, runtime_checkable
+
+from harness.types import ModelMetadata, ModelRequest, StreamEvent
+
+
+class ProviderError(Exception):
+    """Base class for errors raised by providers."""
+
+    default_status_code: int | None = None
+    default_retryable: bool = False
+
+    def __init__(
+        self,
+        message: str,
+        provider: str | None = None,
+        status_code: int | None = None,
+        retryable: bool | None = None,
+        retry_after: float | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.message = message
+        self.provider = provider
+        self.status_code = (
+            self.default_status_code if status_code is None else status_code
+        )
+        self.retryable = self.default_retryable if retryable is None else retryable
+        self.retry_after = retry_after
+
+
+class AuthenticationError(ProviderError):
+    """Provider rejected the credentials (HTTP 401 / 403). Not retryable."""
+
+
+class RateLimitError(ProviderError):
+    """Provider rate-limited the request (HTTP 429). Retryable."""
+
+    default_status_code = 429
+    default_retryable = True
+
+
+class ProviderUnavailableError(ProviderError):
+    """Provider failed server-side (HTTP 5xx, e.g. Anthropic 529). Retryable."""
+
+    default_retryable = True
+
+
+class ProviderConnectionError(ProviderError):
+    """Network or timeout failure talking to the provider. Retryable."""
+
+    default_retryable = True
+
+
+class InvalidRequestError(ProviderError):
+    """Request is invalid (HTTP 400, e.g. bad params). Not retryable as-is."""
+
+    default_status_code = 400
+
+
+class ContextLengthError(InvalidRequestError):
+    """Prompt is too long for the model's context window. Not retryable."""
+
+
+class UnsupportedCapabilityError(ProviderError):
+    """Model/provider does not support a requested capability."""
+
+
+@runtime_checkable
+class ModelProvider(Protocol):
+    @property
+    def name(self) -> str:
+        """Provider identifier, e.g. 'openai', 'anthropic', 'ollama'."""
+        ...
+
+    def stream(self, request: ModelRequest) -> AsyncIterator[StreamEvent]:
+        """Stream events for request."""
+        ...
+
+    async def aclose(self) -> None:
+        """Release underlying resources (e.g. close the HTTP client)."""
+        ...
+
+    async def __aenter__(self) -> Self:
+        """Enter the async context manager; return self."""
+        ...
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
+        """Exit the async context manager, closing the provider."""
+        ...
+
+
+@runtime_checkable
+class MetadataProvider(Protocol):
+    """Optional protocol for providers that can report model capabilities."""
+
+    def metadata(self, model: str) -> ModelMetadata:
+        """Return capabilities/metadata for model."""
+        ...`,
+      },
+      {
+        path: "src/harness/provider/openai.py",
+        language: "python",
+        change: "added",
+        summary: "OpenAI-compatible and OpenRouter adapter with pure _StreamNormalizer and buffered error reading.",
+        code: `import json
+from collections.abc import AsyncIterator
+from contextlib import aclosing
+from types import TracebackType
+from typing import Any, Self
+
+import httpx
+
+from harness.provider.base import (
+    AuthenticationError,
+    ContextLengthError,
+    InvalidRequestError,
+    ProviderConnectionError,
+    ProviderError,
+    ProviderUnavailableError,
+    RateLimitError,
+)
+from harness.sse import iter_sse_events
+from harness.types import (
+    Message,
+    MessageEndEvent,
+    MessageStartEvent,
+    ModelRequest,
+    ProviderErrorEvent,
+    StreamEvent,
+    TextBlock,
+    TextDeltaEvent,
+    ToolCallBlock,
+    ToolCallDeltaEvent,
+    ToolCallEndEvent,
+    ToolCallStartEvent,
+    ToolResultBlock,
+    Usage,
+    UsageEvent,
+)
+
+
+def message_to_openai(msg: Message) -> list[dict[str, object]]:
+    match msg.role:
+        case "system" | "user":
+            if any(not isinstance(b, TextBlock) for b in msg.content):
+                raise InvalidRequestError(f"{msg.role} message may only contain text")
+            return [{"role": msg.role, "content": msg.text}]
+
+        case "assistant":
+            out: dict[str, object] = {"role": "assistant", "content": msg.text or None}
+            calls = [b for b in msg.content if isinstance(b, ToolCallBlock)]
+            if calls:
+                out["tool_calls"] = [
+                    {
+                        "id": c.id,
+                        "type": "function",
+                        "function": {
+                            "name": c.name,
+                            "arguments": json.dumps(c.arguments),
+                        },
+                    }
+                    for c in calls
+                ]
+            return [out]
+
+        case "tool":
+            return [
+                {
+                    "role": "tool",
+                    "tool_call_id": b.tool_call_id,
+                    "content": f"Error: {b.content}" if b.is_error else b.content,
+                }
+                for b in msg.content
+                if isinstance(b, ToolResultBlock)
+            ]
+
+
+def _build_body(request: ModelRequest, *, include_usage: bool = True) -> dict[str, object]:
+    messages: list[dict[str, object]] = []
+    if request.system is not None:
+        messages.append({"role": "system", "content": request.system})
+    for msg in request.messages:
+        messages.extend(message_to_openai(msg))
+
+    body: dict[str, object] = {"model": request.model, "messages": messages, "stream": True}
+
+    if request.temperature is not None:
+        body["temperature"] = request.temperature
+    if request.max_tokens is not None:
+        body["max_tokens"] = request.max_tokens
+    if include_usage:
+        body["stream_options"] = {"include_usage": True}
+    return body
+
+
+def _parse_retry_after(value: str | None) -> float | None:
+    if value is None:
+        return None
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        return None
+
+
+def _error_from_response(
+    status: int, headers: httpx.Headers, body_text: str, provider: str
+) -> ProviderError:
+    message, code = body_text[:500], None
+    try:
+        err = json.loads(body_text).get("error", {})
+        if isinstance(err, dict):
+            message = err.get("message") or message
+            code = err.get("code")
+        elif isinstance(err, str):
+            message = err
+    except (ValueError, AttributeError):
+        pass
+
+    kw = {"provider": provider, "status_code": status}
+    if status in (401, 403):
+        return AuthenticationError(message, **kw)
+    if status == 429:
+        return RateLimitError(
+            message, retry_after=_parse_retry_after(headers.get("retry-after")), **kw
+        )
+    if status in (400, 413, 422):
+        text = f"{code} {message}".lower()
+        if "context_length" in text or "maximum context" in text or "too many tokens" in text:
+            return ContextLengthError(message, **kw)
+        return InvalidRequestError(message, **kw)
+    if status >= 500:
+        return ProviderUnavailableError(message, **kw)
+    return ProviderError(message, **kw)
+
+
+_FINISH_REASONS = {
+    "stop": "stop",
+    "length": "length",
+    "tool_calls": "tool_use",
+    "function_call": "tool_use",
+    "content_filter": "content_filter",
+}
+
+
+class _StreamNormalizer:
+    """Turn decoded OpenAI chunk dicts into StreamEvents. No I/O."""
+
+    def __init__(self) -> None:
+        self.started = False
+        self.open_tool_calls: dict[int, str] = {}
+        self.finish_reason: str | None = None
+        self.usage: Usage | None = None
+        self.done = False
+
+    def feed(self, payload: dict) -> list[StreamEvent]:
+        events: list[StreamEvent] = []
+
+        if "error" in payload:
+            err = payload["error"]
+            msg = err.get("message", str(err)) if isinstance(err, dict) else str(err)
+            code = err.get("code") if isinstance(err, dict) else None
+            events.append(
+                ProviderErrorEvent(message=msg, code=str(code) if code else None)
+            )
+            self.done = True
+            return events
+
+        if not self.started:
+            self.started = True
+            events.append(
+                MessageStartEvent(
+                    message_id=payload.get("id"), model=payload.get("model")
+                )
+            )
+
+        if isinstance(payload.get("usage"), dict):
+            self.usage = Usage.model_validate(payload["usage"])
+            events.append(UsageEvent(usage=self.usage))
+
+        choices = payload.get("choices") or []
+        if not choices:
+            return events
+        choice = choices[0]
+        delta = choice.get("delta") or {}
+
+        content = delta.get("content")
+        if isinstance(content, str) and content:
+            events.append(TextDeltaEvent(text=content))
+
+        for tc in delta.get("tool_calls") or []:
+            idx = tc.get("index", 0)
+            fn = tc.get("function") or {}
+
+            if idx not in self.open_tool_calls:
+                call_id = tc.get("id") or f"call_{idx}"
+                name = fn.get("name") or ""
+                self.open_tool_calls[idx] = call_id
+                events.append(ToolCallStartEvent(id=call_id, name=name))
+
+            args = fn.get("arguments")
+            if isinstance(args, str) and args:
+                events.append(
+                    ToolCallDeltaEvent(
+                        id=self.open_tool_calls[idx], arguments_delta=args
+                    )
+                )
+
+        raw_reason = choice.get("finish_reason")
+        if raw_reason is not None and self.finish_reason is None:
+            self.finish_reason = _FINISH_REASONS.get(raw_reason, raw_reason)
+            for call_id in self.open_tool_calls.values():
+                events.append(ToolCallEndEvent(id=call_id))
+            self.open_tool_calls.clear()
+
+        return events
+
+    def finish(self) -> list[StreamEvent]:
+        if self.done:
+            return []
+        if self.finish_reason is None:
+            raise ProviderError("Stream ended unexpectedly", retryable=True)
+        self.done = True
+        return [MessageEndEvent(finish_reason=self.finish_reason, usage=self.usage)]
+
+
+class OpenAICompatibleProvider:
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        base_url: str = "https://api.openai.com/v1",
+        provider_name: str = "openai",
+        timeout: float | httpx.Timeout = 60.0,
+        extra_headers: dict[str, str] | None = None,
+        include_usage: bool = True,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._name = provider_name
+        self._include_usage = include_usage
+        self._client = httpx.AsyncClient(
+            base_url=base_url,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                **(extra_headers or {}),
+            },
+            timeout=timeout,
+            transport=transport,
+        )
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    async def stream(self, request: ModelRequest) -> AsyncIterator[StreamEvent]:
+        body = _build_body(request, include_usage=self._include_usage)
+        normalizer = _StreamNormalizer()
+
+        try:
+            async with self._client.stream(
+                "POST", "/chat/completions", json=body
+            ) as response:
+                if response.status_code >= 400:
+                    await response.aread()
+                    raise _error_from_response(
+                        response.status_code,
+                        response.headers,
+                        response.text,
+                        self.name,
+                    )
+
+                async with aclosing(iter_sse_events(response.aiter_text())) as sse:
+                    async for event in sse:
+                        data = event.data.strip()
+                        if data == "[DONE]":
+                            break
+                        try:
+                            payload = json.loads(data)
+                        except json.JSONDecodeError as exc:
+                            raise ProviderError(
+                                f"Malformed stream JSON: {exc}", provider=self.name
+                            ) from exc
+                        if not isinstance(payload, dict):
+                            raise ProviderError(
+                                "Malformed stream JSON: expected object",
+                                provider=self.name,
+                            )
+
+                        for ev in normalizer.feed(payload):
+                            yield ev
+                        if normalizer.done:
+                            return
+
+            for ev in normalizer.finish():
+                yield ev
+
+        except ProviderError as exc:
+            if exc.provider is None:
+                exc.provider = self.name
+            raise
+        except httpx.TimeoutException as exc:
+            raise ProviderConnectionError(
+                f"Timed out: {exc}", provider=self.name
+            ) from exc
+        except httpx.RequestError as exc:
+            raise ProviderConnectionError(
+                f"Connection failed: {exc}", provider=self.name
+            ) from exc
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
+        await self.aclose()
+
+
+def openrouter_provider(
+    api_key: str,
+    *,
+    app_name: str | None = None,
+    app_url: str | None = None,
+    **kwargs: Any,
+) -> OpenAICompatibleProvider:
+    headers: dict[str, str] = {}
+    if app_url:
+        headers["HTTP-Referer"] = app_url
+    if app_name:
+        headers["X-Title"] = app_name
+    return OpenAICompatibleProvider(
+        api_key,
+        base_url="https://openrouter.ai/api/v1",
+        provider_name="openrouter",
+        extra_headers=headers,
+        **kwargs,
+    )`,
+      },
+      {
+        path: "src/harness/provider/anthropic.py",
+        language: "python",
+        change: "added",
+        summary: "Anthropic Messages API adapter with system extraction, role merging, and typed SSE normalizer.",
+        code: `import json
+from collections.abc import AsyncIterator
+from contextlib import aclosing
+from types import TracebackType
+from typing import Self
+
+import httpx
+
+from harness.provider.base import (
+    AuthenticationError,
+    ContextLengthError,
+    InvalidRequestError,
+    ProviderConnectionError,
+    ProviderError,
+    ProviderUnavailableError,
+    RateLimitError,
+)
+from harness.sse import iter_sse_events
+from harness.types import (
+    MessageEndEvent,
+    MessageStartEvent,
+    ModelRequest,
+    ProviderErrorEvent,
+    StreamEvent,
+    TextBlock,
+    TextDeltaEvent,
+    ToolCallBlock,
+    ToolCallDeltaEvent,
+    ToolCallEndEvent,
+    ToolCallStartEvent,
+    ToolResultBlock,
+    Usage,
+    UsageEvent,
+)
+
+DEFAULT_ANTHROPIC_VERSION = "2023-06-01"
+DEFAULT_MAX_TOKENS = 4096
+
+_STOP_REASONS = {
+    "end_turn": "stop",
+    "stop_sequence": "stop",
+    "max_tokens": "length",
+    "tool_use": "tool_use",
+    "refusal": "content_filter",
+}
+
+
+def _block_to_anthropic_user(block: TextBlock | ToolResultBlock) -> dict[str, object]:
+    if isinstance(block, TextBlock):
+        return {"type": "text", "text": block.text}
+    return {
+        "type": "tool_result",
+        "tool_use_id": block.tool_call_id,
+        "content": block.content,
+        "is_error": block.is_error,
+    }
+
+
+def _build_body(
+    request: ModelRequest,
+    *,
+    default_max_tokens: int = DEFAULT_MAX_TOKENS,
+) -> dict[str, object]:
+    system_parts: list[str] = []
+    if request.system is not None:
+        system_parts.append(request.system)
+
+    messages: list[dict[str, object]] = []
+
+    for msg in request.messages:
+        match msg.role:
+            case "system":
+                if any(not isinstance(b, TextBlock) for b in msg.content):
+                    raise InvalidRequestError("system message may only contain text")
+                system_parts.append(msg.text)
+
+            case "user":
+                blocks: list[dict[str, object]] = []
+                for block in msg.content:
+                    if not isinstance(block, (TextBlock, ToolResultBlock)):
+                        raise InvalidRequestError(
+                            "user message may only contain text or tool results"
+                        )
+                    blocks.append(_block_to_anthropic_user(block))
+                _append_or_merge(messages, "user", blocks)
+
+            case "tool":
+                blocks = []
+                for block in msg.content:
+                    if not isinstance(block, ToolResultBlock):
+                        raise InvalidRequestError(
+                            "tool message may only contain tool results"
+                        )
+                    blocks.append(_block_to_anthropic_user(block))
+                if blocks:
+                    _append_or_merge(messages, "user", blocks)
+
+            case "assistant":
+                assistant_blocks: list[dict[str, object]] = []
+                for block in msg.content:
+                    if isinstance(block, TextBlock):
+                        if block.text:
+                            assistant_blocks.append(
+                                {"type": "text", "text": block.text}
+                            )
+                    elif isinstance(block, ToolCallBlock):
+                        assistant_blocks.append(
+                            {
+                                "type": "tool_use",
+                                "id": block.id,
+                                "name": block.name,
+                                "input": block.arguments,
+                            }
+                        )
+                    else:
+                        raise InvalidRequestError(
+                            "assistant message may only contain text or tool calls"
+                        )
+                _append_or_merge(messages, "assistant", assistant_blocks)
+
+    body: dict[str, object] = {
+        "model": request.model,
+        "messages": messages,
+        "max_tokens": (
+            request.max_tokens if request.max_tokens is not None else default_max_tokens
+        ),
+        "stream": True,
+    }
+    if system_parts:
+        body["system"] = "\\n\\n".join(system_parts)
+    if request.temperature is not None:
+        body["temperature"] = request.temperature
+    return body
+
+
+def _append_or_merge(
+    messages: list[dict[str, object]],
+    role: str,
+    blocks: list[dict[str, object]],
+) -> None:
+    """Append a message, merging consecutive same-role messages per Anthropic rules."""
+    if messages and messages[-1]["role"] == role:
+        existing = messages[-1]["content"]
+        if isinstance(existing, list):
+            existing.extend(blocks)
+            return
+    messages.append({"role": role, "content": blocks})
+
+
+def _parse_retry_after(value: str | None) -> float | None:
+    if value is None:
+        return None
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        return None
+
+
+def _error_from_response(
+    status: int,
+    headers: httpx.Headers,
+    body_text: str,
+    provider: str,
+) -> ProviderError:
+    message, err_type = body_text[:500], None
+    try:
+        parsed = json.loads(body_text)
+        err = parsed.get("error", {}) if isinstance(parsed, dict) else {}
+        if isinstance(err, dict):
+            message = err.get("message") or message
+            err_type = err.get("type")
+        elif isinstance(err, str):
+            message = err
+    except (ValueError, AttributeError):
+        pass
+
+    kw = {"provider": provider, "status_code": status}
+    if status in (401, 403):
+        return AuthenticationError(message, **kw)
+    if status == 429:
+        return RateLimitError(
+            message,
+            retry_after=_parse_retry_after(headers.get("retry-after")),
+            **kw,
+        )
+    if status in (400, 413, 422):
+        text = f"{err_type} {message}".lower()
+        if (
+            "prompt is too long" in text
+            or "context_length" in text
+            or "maximum context" in text
+            or "too many tokens" in text
+        ):
+            return ContextLengthError(message, **kw)
+        return InvalidRequestError(message, **kw)
+    if status >= 500:
+        return ProviderUnavailableError(message, **kw)
+    return ProviderError(message, **kw)
+
+
+class _AnthropicStreamNormalizer:
+    """Turn decoded Anthropic SSE events into normalized StreamEvents. No I/O."""
+
+    def __init__(self) -> None:
+        self.started = False
+        self.open_tool_calls: dict[int, str] = {}
+        self.finish_reason: str | None = None
+        self.input_tokens: int | None = None
+        self.output_tokens: int | None = None
+        self.done = False
+
+    def _current_usage(self) -> Usage | None:
+        if self.input_tokens is None and self.output_tokens is None:
+            return None
+        total = (
+            self.input_tokens + self.output_tokens
+            if self.input_tokens is not None and self.output_tokens is not None
+            else None
+        )
+        return Usage(
+            prompt_tokens=self.input_tokens,
+            completion_tokens=self.output_tokens,
+            total_tokens=total,
+        )
+
+    def feed(
+        self,
+        event_type: str | None,
+        payload: dict[str, object],
+    ) -> list[StreamEvent]:
+        ev_type = event_type or (
+            payload.get("type") if isinstance(payload.get("type"), str) else None
+        )
+        events: list[StreamEvent] = []
+
+        if ev_type == "ping":
+            return events
+
+        if ev_type == "error":
+            err = payload.get("error")
+            if isinstance(err, dict):
+                msg = str(err.get("message") or err)
+                code = err.get("type")
+            else:
+                msg = str(err or payload)
+                code = None
+            events.append(
+                ProviderErrorEvent(
+                    message=msg,
+                    code=str(code) if code is not None else None,
+                )
+            )
+            self.done = True
+            return events
+
+        if ev_type == "message_start":
+            msg_obj = payload.get("message")
+            if isinstance(msg_obj, dict):
+                self.started = True
+                events.append(
+                    MessageStartEvent(
+                        message_id=(
+                            msg_obj["id"]
+                            if isinstance(msg_obj.get("id"), str)
+                            else None
+                        ),
+                        model=(
+                            msg_obj["model"]
+                            if isinstance(msg_obj.get("model"), str)
+                            else None
+                        ),
+                    )
+                )
+                usage_obj = msg_obj.get("usage")
+                if isinstance(usage_obj, dict):
+                    if isinstance(usage_obj.get("input_tokens"), int):
+                        self.input_tokens = usage_obj["input_tokens"]
+                    if isinstance(usage_obj.get("output_tokens"), int):
+                        self.output_tokens = usage_obj["output_tokens"]
+                    usage = self._current_usage()
+                    if usage is not None:
+                        events.append(UsageEvent(usage=usage))
+            return events
+
+        if ev_type == "content_block_start":
+            idx = payload.get("index", 0)
+            block = payload.get("content_block")
+            if (
+                isinstance(idx, int)
+                and isinstance(block, dict)
+                and block.get("type") == "tool_use"
+            ):
+                call_id = (
+                    block["id"] if isinstance(block.get("id"), str) else f"call_{idx}"
+                )
+                name = block["name"] if isinstance(block.get("name"), str) else ""
+                self.open_tool_calls[idx] = call_id
+                events.append(ToolCallStartEvent(id=call_id, name=name))
+            return events
+
+        if ev_type == "content_block_delta":
+            idx = payload.get("index", 0)
+            delta = payload.get("delta")
+            if not isinstance(delta, dict):
+                return events
+            delta_type = delta.get("type")
+            if delta_type == "text_delta":
+                text = delta.get("text")
+                if isinstance(text, str) and text:
+                    events.append(TextDeltaEvent(text=text))
+            elif delta_type == "input_json_delta":
+                partial = delta.get("partial_json")
+                if (
+                    isinstance(idx, int)
+                    and idx in self.open_tool_calls
+                    and isinstance(partial, str)
+                    and partial
+                ):
+                    events.append(
+                        ToolCallDeltaEvent(
+                            id=self.open_tool_calls[idx],
+                            arguments_delta=partial,
+                        )
+                    )
+            return events
+
+        if ev_type == "content_block_stop":
+            idx = payload.get("index", 0)
+            if isinstance(idx, int) and idx in self.open_tool_calls:
+                call_id = self.open_tool_calls.pop(idx)
+                events.append(ToolCallEndEvent(id=call_id))
+            return events
+
+        if ev_type == "message_delta":
+            delta = payload.get("delta")
+            if isinstance(delta, dict):
+                raw_reason = delta.get("stop_reason")
+                if isinstance(raw_reason, str):
+                    self.finish_reason = _STOP_REASONS.get(raw_reason, raw_reason)
+            usage_obj = payload.get("usage")
+            if isinstance(usage_obj, dict):
+                if isinstance(usage_obj.get("input_tokens"), int):
+                    self.input_tokens = usage_obj["input_tokens"]
+                if isinstance(usage_obj.get("output_tokens"), int):
+                    self.output_tokens = usage_obj["output_tokens"]
+                usage = self._current_usage()
+                if usage is not None:
+                    events.append(UsageEvent(usage=usage))
+            return events
+
+        if ev_type == "message_stop":
+            for call_id in self.open_tool_calls.values():
+                events.append(ToolCallEndEvent(id=call_id))
+            self.open_tool_calls.clear()
+            self.done = True
+            events.append(
+                MessageEndEvent(
+                    finish_reason=self.finish_reason or "stop",
+                    usage=self._current_usage(),
+                )
+            )
+            return events
+
+        return events
+
+    def finish(self) -> list[StreamEvent]:
+        if self.done:
+            return []
+        raise ProviderError("Stream ended unexpectedly", retryable=True)
+
+
+class AnthropicProvider:
+    """Provider adapter for the Anthropic Messages API."""
+
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        base_url: str = "https://api.anthropic.com",
+        anthropic_version: str = DEFAULT_ANTHROPIC_VERSION,
+        default_max_tokens: int = DEFAULT_MAX_TOKENS,
+        timeout: float | httpx.Timeout = 60.0,
+        extra_headers: dict[str, str] | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._default_max_tokens = default_max_tokens
+        self._client = httpx.AsyncClient(
+            base_url=base_url,
+            headers={
+                "x-api-key": api_key,
+                "anthropic-version": anthropic_version,
+                "content-type": "application/json",
+                **(extra_headers or {}),
+            },
+            timeout=timeout,
+            transport=transport,
+        )
+
+    @property
+    def name(self) -> str:
+        return "anthropic"
+
+    async def stream(self, request: ModelRequest) -> AsyncIterator[StreamEvent]:
+        body = _build_body(request, default_max_tokens=self._default_max_tokens)
+        normalizer = _AnthropicStreamNormalizer()
+
+        try:
+            async with self._client.stream("POST", "/v1/messages", json=body) as resp:
+                if resp.status_code >= 400:
+                    await resp.aread()
+                    raise _error_from_response(
+                        resp.status_code,
+                        resp.headers,
+                        resp.text,
+                        self.name,
+                    )
+
+                async with aclosing(iter_sse_events(resp.aiter_text())) as sse:
+                    async for event in sse:
+                        data = event.data.strip()
+                        if not data:
+                            continue
+                        try:
+                            payload = json.loads(data)
+                        except json.JSONDecodeError as exc:
+                            raise ProviderError(
+                                f"Malformed stream JSON: {exc}",
+                                provider=self.name,
+                            ) from exc
+                        if not isinstance(payload, dict):
+                            raise ProviderError(
+                                "Malformed stream JSON: expected object",
+                                provider=self.name,
+                            )
+
+                        for ev in normalizer.feed(event.event, payload):
+                            yield ev
+                        if normalizer.done:
+                            return
+
+            for ev in normalizer.finish():
+                yield ev
+
+        except ProviderError as exc:
+            if exc.provider is None:
+                exc.provider = self.name
+            raise
+        except httpx.TimeoutException as exc:
+            raise ProviderConnectionError(
+                f"Timed out: {exc}", provider=self.name
+            ) from exc
+        except httpx.RequestError as exc:
+            raise ProviderConnectionError(
+                f"Connection failed: {exc}", provider=self.name
+            ) from exc
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
+        await self.aclose()`,
+      },
+      {
+        path: "src/harness/provider/registry.py",
+        language: "python",
+        change: "added",
+        summary: "ProviderConfig with SecretStr masking, ProviderRegistry, and create_default_registry().",
+        code: `from collections.abc import Callable
+from typing import Any
+
+from pydantic import Field, SecretStr, field_validator
+
+from harness.provider.anthropic import AnthropicProvider
+from harness.provider.base import ModelProvider
+from harness.provider.openai import OpenAICompatibleProvider, openrouter_provider
+from harness.types import FrozenModel
+
+
+def _normalize_name(value: str) -> str:
+    normalized = value.strip().lower()
+    if not normalized:
+        raise ValueError("provider name must not be empty")
+    return normalized
+
+
+class ProviderConfig(FrozenModel):
+    provider: str
+    api_key: SecretStr | None = None
+    base_url: str | None = None
+    timeout: float = Field(default=60.0, gt=0)
+    extra_headers: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("provider")
+    @classmethod
+    def _validate_provider(cls, value: str) -> str:
+        return _normalize_name(value)
+
+
+ProviderFactory = Callable[[ProviderConfig], ModelProvider]
+
+
+class ProviderRegistry:
+    def __init__(self) -> None:
+        self._factories: dict[str, ProviderFactory] = {}
+
+    def register(
+        self,
+        name: str,
+        factory: ProviderFactory,
+        *,
+        overwrite: bool = False,
+    ) -> None:
+        key = _normalize_name(name)
+        if key in self._factories and not overwrite:
+            raise ValueError(
+                f"Provider {key!r} is already registered. "
+                "Pass overwrite=True to replace it."
+            )
+        self._factories[key] = factory
+
+    def create(self, config: ProviderConfig) -> ModelProvider:
+        factory = self._factories.get(config.provider)
+        if factory is None:
+            available = ", ".join(self.list_providers()) or "<none>"
+            raise ValueError(
+                f"Unknown provider {config.provider!r}. "
+                f"Available providers: {available}"
+            )
+        return factory(config)
+
+    def list_providers(self) -> list[str]:
+        return sorted(self._factories.keys())
+
+    def __contains__(self, name: str) -> bool:
+        try:
+            key = _normalize_name(name)
+        except ValueError:
+            return False
+        return key in self._factories
+
+
+def _require_api_key(config: ProviderConfig) -> str:
+    if config.api_key is None:
+        raise ValueError(f"Provider {config.provider!r} requires an api_key.")
+    raw = config.api_key.get_secret_value().strip()
+    if not raw:
+        raise ValueError(
+            f"Provider {config.provider!r} requires a non-empty api_key."
+        )
+    return raw
+
+
+def _common_kwargs(config: ProviderConfig) -> dict[str, Any]:
+    kwargs: dict[str, Any] = {
+        "timeout": config.timeout,
+        "extra_headers": dict(config.extra_headers) if config.extra_headers else None,
+    }
+    if config.base_url is not None:
+        kwargs["base_url"] = config.base_url
+    return kwargs
+
+
+def _create_openai(config: ProviderConfig) -> ModelProvider:
+    api_key = _require_api_key(config)
+    return OpenAICompatibleProvider(api_key, **_common_kwargs(config))
+
+
+def _create_openrouter(config: ProviderConfig) -> ModelProvider:
+    api_key = _require_api_key(config)
+    kwargs = _common_kwargs(config)
+    if "base_url" in kwargs or kwargs.get("extra_headers") is not None:
+        return OpenAICompatibleProvider(
+            api_key,
+            base_url=kwargs.pop("base_url", "https://openrouter.ai/api/v1"),
+            provider_name="openrouter",
+            **kwargs,
+        )
+    return openrouter_provider(api_key, timeout=config.timeout)
+
+
+def _create_anthropic(config: ProviderConfig) -> ModelProvider:
+    api_key = _require_api_key(config)
+    return AnthropicProvider(api_key, **_common_kwargs(config))
+
+
+def create_default_registry() -> ProviderRegistry:
+    registry = ProviderRegistry()
+    registry.register("openai", _create_openai)
+    registry.register("openrouter", _create_openrouter)
+    registry.register("anthropic", _create_anthropic)
+    return registry`,
+      },
+      {
+        path: "src/harness/cli.py",
+        language: "python",
+        change: "modified",
+        summary: "Provider-blind CLI consumer using ProviderRegistry and match event: with zero httpx imports.",
+        code: `import asyncio
+import os
+from contextlib import aclosing
+
+from dotenv import load_dotenv
+from pydantic import SecretStr
+
+from harness.provider import (
+    ProviderConfig,
+    ProviderError,
+    create_default_registry,
+)
+from harness.types import (
+    Message,
+    MessageEndEvent,
+    ModelRequest,
+    ProviderErrorEvent,
+    TextDeltaEvent,
+)
+
+_API_KEY_ENV = {
+    "openrouter": "OPENROUTER_API_KEY",
+    "openai": "OPENAI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+}
+
+
+async def _run() -> None:
+    load_dotenv()
+
+    provider_name = os.environ.get("PROVIDER", "openrouter").strip().lower()
+    api_key_env = _API_KEY_ENV.get(provider_name, "OPENROUTER_API_KEY")
+
+    try:
+        api_key = os.environ[api_key_env]
+        model_id = os.environ["MODEL_ID"]
+    except KeyError as e:
+        print(
+            f"Environment variable {e} not found. Please set it in your .env file."
+        )
+        return
+
+    registry = create_default_registry()
+    try:
+        provider = registry.create(
+            ProviderConfig(provider=provider_name, api_key=SecretStr(api_key))
+        )
+    except ValueError as e:
+        print(f"Configuration error: {e}")
+        return
+
+    messages: list[Message] = []
+    async with provider:
+        print(
+            f"Connected to {provider.name} ({model_id}). "
+            "Type your prompt and press Enter. Type 'exit' to quit."
+        )
+
+        while True:
+            try:
+                prompt = input("\\nEnter your prompt (or 'exit' to quit): ")
+            except (KeyboardInterrupt, EOFError):
+                print("\\nExiting.")
+                break
+            if prompt.lower() == "exit":
+                break
+            if not prompt.strip():
+                continue
+
+            messages.append(Message.user(prompt))
+            request = ModelRequest(model=model_id, messages=list(messages))
+            chunks: list[str] = []
+            had_error = False
+
+            try:
+                print("\\nModel response: ", end="", flush=True)
+                async with aclosing(provider.stream(request)) as stream:
+                    async for event in stream:
+                        match event:
+                            case TextDeltaEvent(text=text):
+                                chunks.append(text)
+                                print(text, end="", flush=True)
+                            case ProviderErrorEvent(message=msg, code=code):
+                                suffix = f" ({code})" if code else ""
+                                print(f"\\nProvider error{suffix}: {msg}")
+                                had_error = True
+                                break
+                            case MessageEndEvent():
+                                pass
+                print()
+            except asyncio.CancelledError:
+                print("\\n[Stream cancelled]")
+                if chunks:
+                    messages.append(Message.assistant("".join(chunks)))
+                else:
+                    messages.pop()
+                raise
+            except ProviderError as e:
+                status = f" ({e.status_code})" if e.status_code else ""
+                print(f"\\nProvider error{status}: {e.message}")
+                messages.pop()
+            else:
+                if had_error:
+                    messages.pop()
+                else:
+                    messages.append(Message.assistant("".join(chunks)))
+
+
+def main() -> None:
+    asyncio.run(_run())
+
+
+if __name__ == "__main__":
+    main()`,
+      },
+      {
+        path: "tests/test_provider_contract.py",
+        language: "python",
+        change: "added",
+        summary: "Shared parametrized contract tests verifying identical behavior across OpenAI and Anthropic wire formats.",
+        code: `"""Shared contract tests verifying every provider obeys the same ModelProvider interface."""
+
+import json
+from collections.abc import AsyncIterator, Callable
+
+import httpx
+import pytest
+
+from harness.provider import (
+    AnthropicProvider,
+    AuthenticationError,
+    ModelProvider,
+    OpenAICompatibleProvider,
+    RateLimitError,
+)
+from harness.types import (
+    Message,
+    MessageEndEvent,
+    MessageStartEvent,
+    ModelRequest,
+    StreamEvent,
+    TextDeltaEvent,
+    ToolCallDeltaEvent,
+    ToolCallEndEvent,
+    ToolCallStartEvent,
+)
+
+
+class _ChunkStream(httpx.AsyncByteStream):
+    def __init__(self, chunks: list[bytes]) -> None:
+        self._chunks = chunks
+        self.closed = False
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for chunk in self._chunks:
+            yield chunk
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+def _openai_text_response() -> httpx.Response:
+    return httpx.Response(
+        200,
+        stream=_ChunkStream(
+            [
+                b'data: {"id":"m1","model":"gpt-4o","choices":[{"delta":{"content":"Hello"}}]}\\n\\n',
+                b'data: {"id":"m1","model":"gpt-4o","choices":[{"delta":{"content":" world"},"finish_reason":"stop"}]}\\n\\n',
+                b"data: [DONE]\\n\\n",
+            ]
+        ),
+    )
+
+
+def _anthropic_text_response() -> httpx.Response:
+    def sse(ev: str, payload: dict[str, object]) -> bytes:
+        return f"event: {ev}\\ndata: {json.dumps(payload)}\\n\\n".encode()
+
+    return httpx.Response(
+        200,
+        stream=_ChunkStream(
+            [
+                sse(
+                    "message_start",
+                    {
+                        "type": "message_start",
+                        "message": {"id": "m1", "model": "claude-sonnet-4-20250514"},
+                    },
+                ),
+                sse(
+                    "content_block_delta",
+                    {
+                        "type": "content_block_delta",
+                        "index": 0,
+                        "delta": {"type": "text_delta", "text": "Hello"},
+                    },
+                ),
+                sse(
+                    "content_block_delta",
+                    {
+                        "type": "content_block_delta",
+                        "index": 0,
+                        "delta": {"type": "text_delta", "text": " world"},
+                    },
+                ),
+                sse(
+                    "message_delta",
+                    {"type": "message_delta", "delta": {"stop_reason": "end_turn"}},
+                ),
+                sse("message_stop", {"type": "message_stop"}),
+            ]
+        ),
+    )
+
+
+ProviderFactoryFn = Callable[[httpx.MockTransport], ModelProvider]
+
+
+@pytest.mark.parametrize(
+    ("make_provider", "make_response"),
+    [
+        (
+            lambda t: OpenAICompatibleProvider("k", transport=t),
+            _openai_text_response,
+        ),
+        (
+            lambda t: AnthropicProvider("k", transport=t),
+            _anthropic_text_response,
+        ),
+    ],
+    ids=["openai", "anthropic"],
+)
+async def test_contract_text_streaming(
+    make_provider: ProviderFactoryFn,
+    make_response: Callable[[], httpx.Response],
+) -> None:
+    transport = httpx.MockTransport(lambda _: make_response())
+    req = ModelRequest(model="test-model", messages=[Message.user("Hi")])
+
+    async with make_provider(transport) as provider:
+        assert isinstance(provider, ModelProvider)
+        events: list[StreamEvent] = [ev async for ev in provider.stream(req)]
+
+    assert isinstance(events[0], MessageStartEvent)
+    assert isinstance(events[-1], MessageEndEvent)
+    assert events[-1].finish_reason == "stop"
+
+    text = "".join(ev.text for ev in events if isinstance(ev, TextDeltaEvent))
+    assert text == "Hello world"`,
+      },
+    ],
+  },
+  {
+    id: "chapter-6-native-tool-calling",
+    chapterNumber: "Part 6 (Current)",
+    title: "Native tool calling, ToolRegistry, and StreamAccumulator",
+    tagline:
+      "Expose typed Python functions as JSON Schemas, accumulate parallel streamed tool calls, and execute them safely with timeouts and model-friendly error normalization.",
+    testCount: 210,
+    goal: "Enable any registered sync or async Python function to be declared as a provider-independent JSON Schema, invoked safely with Pydantic-validated arguments, and returned to the model as a structured ToolResultBlock.",
+    summary:
+      "Part 6 bridges streaming completions and real action. A single Pydantic args_model generates both the JSON Schema sent to OpenAI or Anthropic and the runtime validator for untrusted LLM arguments. ToolRegistry executes sync and async tools with timeout offloading and normalizes recoverable failures into ToolResultBlock(is_error=True) so models can self-correct, while StreamAccumulator reassembles interleaved text and parallel tool calls into complete assistant messages.",
+    whatWasBuilt: [
+      "Added ToolSpec(FrozenModel) and ModelRequest.tools in src/harness/types.py, and updated OpenAICompatibleProvider (type='function', parameters) and AnthropicProvider (input_schema) to serialize tools only when non-empty.",
+      "Implemented @dataclass(frozen=True, slots=True) class Tool in src/harness/tools/base.py pairing a Pydantic args_model with a sync or async handler, construction-time invariants (name regex, BaseModel subclass, timeout > 0), .spec derived from args_model.model_json_schema(), _normalize_output(), and invoke().",
+      "Implemented ToolRegistry in src/harness/tools/registry.py with register(overwrite=False), deterministic sorted list_tools() and to_specs(), and async execute() with asyncio.to_thread offloading for sync handlers, per-tool vs default timeout precedence, recoverable error normalization into ToolResultBlock(is_error=True), and untouched asyncio.CancelledError propagation.",
+      "Implemented pure StreamAccumulator and accumulate_stream() in src/harness/tools/accumulator.py returning immutable AccumulatedResponse objects, supporting interleaved text, parallel tool calls keyed by call_id, empty '' argument normalization to {}, split-usage merging, and MalformedToolCall recording.",
+      "Re-exported all 6 harness.tools symbols plus ToolSpec at the top-level harness package (45 total public exports) and added 10 focused tests in tests/test_tools.py (bringing the suite to 210 passing tests).",
+    ],
+    keyLearnings: [
+      {
+        title: "One Pydantic model drives both schema and validation",
+        detail:
+          "Deriving Tool.spec from args_model.model_json_schema() and validating calls with args_model.model_validate(raw_args) makes schema drift between what the LLM sees and what Python expects impossible.",
+      },
+      {
+        title: "Recoverable tool failures belong in ToolResultBlock(is_error=True)",
+        detail:
+          "Unknown tool names, invalid argument types, timeouts, and handler crashes should not kill the agent loop. Turning them into concise ToolResultBlock(is_error=True) messages gives the model a chance to fix its next call, while asyncio.CancelledError stays unhandled so task cancellation works immediately.",
+      },
+      {
+        title: "Timeouts on sync tools require asyncio.to_thread",
+        detail:
+          "asyncio.wait_for can only interrupt await points. Offloading sync handlers to a worker thread prevents blocking the event loop and allows timeouts to trigger cleanly.",
+      },
+    ],
+    limitationsAtStage: [
+      "High-impact protocol bug found in audit: StreamAccumulator omits malformed/unclosed tool calls from AccumulatedResponse.message.content, so feeding MalformedToolCall.to_tool_result() back into OpenAI or Anthropic triggers HTTP 400 (tool_result with no matching tool_use/tool_call id in the preceding assistant message).",
+      "Subtle validation bugs found in audit: _TOOL_NAME_RE uses .match() with '$' (which matches a trailing newline like 'add\\n' in Python re), float('nan') bypasses timeout <= 0, and handler-internal TimeoutError or ValidationError exceptions are caught by ToolRegistry.execute() as tool-timeout (formatting 'Nones' if timeout is None) or invalid-argument errors.",
+      "Out-of-order parallel ToolCallEndEvent arrivals order resp.tool_calls by completion rather than start order, and timed-out sync handlers continue running in the background thread pool because Python threads cannot be forcibly killed.",
+      "Intentional Stage 4 scope boundaries: explicit Tool(...) construction only (no @tool decorator), no tool_choice or parallel_tool_calls controls on ModelRequest, no concurrent execute_many() batching, and no output size truncation yet.",
+    ],
+    bridgeToNext:
+      "With streaming providers, canonical types, tool execution, and stream accumulation all in place, Stage 5 wires them into the core agent loop: an event-driven multi-turn runtime with iteration budgets, conversation state management, and cancellation.",
+    relatedDeepDive: {
+      id: "native-tool-calling",
+      label: "Native tool calling, safe execution, and stream accumulation",
+    },
+    files: [
+      {
+        path: "src/harness/tools/base.py",
+        language: "python",
+        change: "added",
+        summary: "Frozen slotted Tool dataclass pairing a Pydantic args_model with sync/async handlers and output normalization.",
+        code: `import inspect
+import json
+import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Any
+
+from pydantic import BaseModel
+
+from harness.types import ToolSpec
+
+# Both OpenAI and Anthropic restrict tool names to [a-zA-Z0-9_-], max 64 chars.
+_TOOL_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+
+
+def _normalize_output(value: object) -> str:
+    """Convert a tool handler's return value into a string for ToolResultBlock."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, BaseModel):
+        return value.model_dump_json()
+    if isinstance(value, (dict, list)):
+        return json.dumps(value)
+    return str(value)
+
+
+@dataclass(frozen=True, slots=True)
+class Tool:
+    """Executable tool wrapping a Pydantic argument schema and a sync/async handler."""
+
+    name: str
+    description: str
+    args_model: type[BaseModel]
+    handler: Callable[[Any], Any | Awaitable[Any]]
+    timeout: float | None = None
+
+    def __post_init__(self) -> None:
+        # Validate invariants early at construction time, not mid-agent-run
+        if not _TOOL_NAME_RE.match(self.name):
+            raise ValueError(
+                f"Invalid tool name {self.name!r}: must match ^[a-zA-Z0-9_-]{{1,64}}$"
+            )
+        if not (isinstance(self.args_model, type) and issubclass(self.args_model, BaseModel)):
+            raise TypeError("args_model must be a Pydantic BaseModel subclass")
+        if self.timeout is not None and self.timeout <= 0:
+            raise ValueError("timeout must be greater than 0")
+
+    @property
+    def spec(self) -> ToolSpec:
+        """Build the provider-independent ToolSpec from args_model's JSON schema."""
+        return ToolSpec(
+            name=self.name,
+            description=self.description,
+            input_schema=self.args_model.model_json_schema(),
+        )
+
+    async def invoke(self, raw_args: dict[str, object]) -> str:
+        """Validate raw_args against args_model, execute handler, and return str output."""
+        validated = self.args_model.model_validate(raw_args)
+
+        result = self.handler(validated)
+        if inspect.isawaitable(result):
+            result = await result
+
+        return _normalize_output(result)`,
+      },
+      {
+        path: "src/harness/tools/registry.py",
+        language: "python",
+        change: "added",
+        summary: "ToolRegistry with sorted specs, sync thread offloading, timeouts, and structured error normalization.",
+        code: `import asyncio
+import inspect
+
+from pydantic import ValidationError
+
+from harness.tools.base import Tool, _normalize_output
+from harness.types import ToolCallBlock, ToolResultBlock, ToolSpec
+
+
+def _format_validation_error(tool_name: str, exc: ValidationError) -> str:
+    """Turn a Pydantic ValidationError into a short, model-friendly error string."""
+    details = "; ".join(
+        f"{'.'.join(str(p) for p in err['loc']) or '<root>'}: {err['msg']}"
+        for err in exc.errors()
+    )
+    return f"Invalid arguments for tool '{tool_name}': {details}"
+
+
+async def _invoke_with_timeout(
+    tool: Tool,
+    raw_args: dict[str, object],
+    timeout: float | None,
+) -> str:
+    """Validate args and run tool (sync or async), enforcing timeout if set."""
+    validated = tool.args_model.model_validate(raw_args)
+
+    async def _run() -> str:
+        if inspect.iscoroutinefunction(tool.handler):
+            result = await tool.handler(validated)
+        else:
+            # Offload sync handler to a thread so blocking calls don't freeze the
+            # event loop and asyncio.wait_for() can actually time them out.
+            result = await asyncio.to_thread(tool.handler, validated)
+            if inspect.isawaitable(result):
+                result = await result
+        return _normalize_output(result)
+
+    if timeout is None:
+        return await _run()
+    return await asyncio.wait_for(_run(), timeout=timeout)
+
+
+class ToolRegistry:
+    """Stores executable Tools and safely executes ToolCallBlocks."""
+
+    def __init__(self) -> None:
+        self._tools: dict[str, Tool] = {}
+
+    def register(self, tool: Tool, *, overwrite: bool = False) -> None:
+        if tool.name in self._tools and not overwrite:
+            raise ValueError(
+                f"Tool {tool.name!r} is already registered. "
+                "Pass overwrite=True to replace it."
+            )
+        self._tools[tool.name] = tool
+
+    def get(self, name: str) -> Tool | None:
+        return self._tools.get(name)
+
+    def list_tools(self) -> list[str]:
+        return sorted(self._tools.keys())
+
+    def to_specs(self) -> list[ToolSpec]:
+        """Return ToolSpecs in deterministic sorted order for ModelRequest.tools."""
+        return [self._tools[name].spec for name in self.list_tools()]
+
+    def __contains__(self, name: str) -> bool:
+        return name in self._tools
+
+    def __len__(self) -> int:
+        return len(self._tools)
+
+    async def execute(
+        self,
+        call: ToolCallBlock,
+        *,
+        default_timeout: float | None = None,
+    ) -> ToolResultBlock:
+        """Execute a ToolCallBlock, normalizing all recoverable errors into ToolResultBlock."""
+        if default_timeout is not None and default_timeout <= 0:
+            raise ValueError("default_timeout must be greater than 0")
+
+        tool = self._tools.get(call.name)
+        if tool is None:
+            available = ", ".join(self.list_tools()) or "<none>"
+            return ToolResultBlock(
+                tool_call_id=call.id,
+                content=f"Unknown tool '{call.name}'. Available tools: {available}",
+                is_error=True,
+            )
+
+        effective_timeout = (
+            tool.timeout if tool.timeout is not None else default_timeout
+        )
+
+        # CancelledError is NOT an Exception, so it propagates cleanly.
+        try:
+            output = await _invoke_with_timeout(tool, call.arguments, effective_timeout)
+            return ToolResultBlock(
+                tool_call_id=call.id,
+                content=output,
+                is_error=False,
+            )
+        except ValidationError as exc:
+            return ToolResultBlock(
+                tool_call_id=call.id,
+                content=_format_validation_error(tool.name, exc),
+                is_error=True,
+            )
+        except TimeoutError:
+            return ToolResultBlock(
+                tool_call_id=call.id,
+                content=f"Tool '{tool.name}' timed out after {effective_timeout}s.",
+                is_error=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return ToolResultBlock(
+                tool_call_id=call.id,
+                content=f"Tool '{tool.name}' failed ({type(exc).__name__}): {exc}",
+                is_error=True,
+            )`,
+      },
+      {
+        path: "src/harness/tools/accumulator.py",
+        language: "python",
+        change: "added",
+        summary: "Pure StreamAccumulator state machine assembling text, parallel tool calls, and usage.",
+        code: `import json
+from collections.abc import AsyncIterator
+from contextlib import aclosing
+from dataclasses import dataclass, field
+
+from harness.types import (
+    ContentBlock,
+    Message,
+    MessageEndEvent,
+    MessageStartEvent,
+    ProviderErrorEvent,
+    StreamEvent,
+    TextBlock,
+    TextDeltaEvent,
+    ToolCallBlock,
+    ToolCallDeltaEvent,
+    ToolCallEndEvent,
+    ToolCallStartEvent,
+    ToolResultBlock,
+    Usage,
+    UsageEvent,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class MalformedToolCall:
+    """Recorded when a streamed tool call's JSON arguments cannot be parsed as a dict."""
+
+    id: str
+    name: str
+    raw_arguments: str
+    error: str
+
+    def to_tool_result(self) -> ToolResultBlock:
+        """Convert into an error ToolResultBlock so the model can self-correct."""
+        return ToolResultBlock(
+            tool_call_id=self.id,
+            content=f"Invalid tool call arguments for '{self.name}': {self.error}",
+            is_error=True,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class AccumulatedResponse:
+    """Complete result assembled from one streamed assistant turn."""
+
+    message: Message
+    finish_reason: str | None = None
+    usage: Usage | None = None
+    message_id: str | None = None
+    model: str | None = None
+    malformed_tool_calls: tuple[MalformedToolCall, ...] = ()
+    error: ProviderErrorEvent | None = None
+
+    @property
+    def tool_calls(self) -> list[ToolCallBlock]:
+        return [b for b in self.message.content if isinstance(b, ToolCallBlock)]
+
+
+@dataclass(slots=True)
+class _PendingToolCall:
+    id: str
+    name: str
+    chunks: list[str] = field(default_factory=list)
+
+
+def _merge_usage(current: Usage | None, incoming: Usage | None) -> Usage | None:
+    if incoming is None:
+        return current
+    if current is None:
+        return incoming
+    prompt = incoming.prompt_tokens if incoming.prompt_tokens is not None else current.prompt_tokens
+    completion = (
+        incoming.completion_tokens
+        if incoming.completion_tokens is not None
+        else current.completion_tokens
+    )
+    total = incoming.total_tokens
+    if total is None and prompt is not None and completion is not None:
+        total = prompt + completion
+    if total is None:
+        total = current.total_tokens
+    return Usage(prompt_tokens=prompt, completion_tokens=completion, total_tokens=total)
+
+
+class StreamAccumulator:
+    """Pure state machine that assembles StreamEvents into an AccumulatedResponse."""
+
+    def __init__(self) -> None:
+        self._message_id: str | None = None
+        self._model: str | None = None
+        self._finish_reason: str | None = None
+        self._usage: Usage | None = None
+        self._error: ProviderErrorEvent | None = None
+
+        self._blocks: list[ContentBlock] = []
+        self._text_parts: list[str] = []
+        self._pending: dict[str, _PendingToolCall] = {}
+        self._malformed: list[MalformedToolCall] = []
+
+    def _flush_text(self) -> None:
+        if self._text_parts:
+            text = "".join(self._text_parts)
+            self._text_parts.clear()
+            if text:
+                self._blocks.append(TextBlock(text=text))
+
+    def _finalize_tool_call(self, call_id: str) -> None:
+        pending = self._pending.pop(call_id, None)
+        if pending is None:
+            return
+
+        raw = "".join(pending.chunks)
+        if not raw.strip():
+            self._blocks.append(
+                ToolCallBlock(id=pending.id, name=pending.name, arguments={})
+            )
+            return
+
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            self._malformed.append(
+                MalformedToolCall(
+                    id=pending.id,
+                    name=pending.name,
+                    raw_arguments=raw,
+                    error=f"Invalid JSON: {exc}",
+                )
+            )
+            return
+
+        if not isinstance(parsed, dict):
+            self._malformed.append(
+                MalformedToolCall(
+                    id=pending.id,
+                    name=pending.name,
+                    raw_arguments=raw,
+                    error=f"Expected JSON object for tool arguments, got {type(parsed).__name__}",
+                )
+            )
+            return
+
+        self._blocks.append(
+            ToolCallBlock(id=pending.id, name=pending.name, arguments=parsed)
+        )
+
+    def feed(self, event: StreamEvent) -> None:
+        match event:
+            case MessageStartEvent(message_id=mid, model=model):
+                self._message_id = mid
+                self._model = model
+
+            case TextDeltaEvent(text=text):
+                if text:
+                    self._text_parts.append(text)
+
+            case ToolCallStartEvent(id=call_id, name=name):
+                self._flush_text()
+                self._pending[call_id] = _PendingToolCall(id=call_id, name=name)
+
+            case ToolCallDeltaEvent(id=call_id, arguments_delta=delta):
+                pending = self._pending.get(call_id)
+                if pending is not None:
+                    pending.chunks.append(delta)
+
+            case ToolCallEndEvent(id=call_id):
+                self._flush_text()
+                self._finalize_tool_call(call_id)
+
+            case UsageEvent(usage=usage):
+                self._usage = _merge_usage(self._usage, usage)
+
+            case MessageEndEvent(finish_reason=reason, usage=usage):
+                self._finish_reason = reason
+                self._usage = _merge_usage(self._usage, usage)
+
+            case ProviderErrorEvent():
+                self._error = event
+
+    def build(self) -> AccumulatedResponse:
+        """Finalize any remaining buffered text or unclosed tool calls and return the result."""
+        self._flush_text()
+        for call_id in list(self._pending.keys()):
+            pending = self._pending.pop(call_id)
+            self._malformed.append(
+                MalformedToolCall(
+                    id=pending.id,
+                    name=pending.name,
+                    raw_arguments="".join(pending.chunks),
+                    error="Tool call stream ended before ToolCallEndEvent.",
+                )
+            )
+
+        return AccumulatedResponse(
+            message=Message.assistant(content=list(self._blocks)),
+            finish_reason=self._finish_reason,
+            usage=self._usage,
+            message_id=self._message_id,
+            model=self._model,
+            malformed_tool_calls=tuple(self._malformed),
+            error=self._error,
+        )
+
+
+async def accumulate_stream(
+    events: AsyncIterator[StreamEvent],
+) -> AccumulatedResponse:
+    """Consume an entire StreamEvent iterator into an AccumulatedResponse."""
+    acc = StreamAccumulator()
+    if hasattr(events, "aclose"):
+        async with aclosing(events) as stream:  # type: ignore[arg-type]
+            async for event in stream:
+                acc.feed(event)
+    else:
+        async for event in events:
+            acc.feed(event)
+    return acc.build()`,
+      },
+      {
+        path: "src/harness/tools/__init__.py",
+        language: "python",
+        change: "added",
+        summary: "Public exports for the harness.tools subpackage.",
+        code: `from harness.tools.accumulator import (
+    AccumulatedResponse,
+    MalformedToolCall,
+    StreamAccumulator,
+    accumulate_stream,
+)
+from harness.tools.base import Tool
+from harness.tools.registry import ToolRegistry
+
+__all__ = [
+    "AccumulatedResponse",
+    "MalformedToolCall",
+    "StreamAccumulator",
+    "Tool",
+    "ToolRegistry",
+    "accumulate_stream",
+]`,
+      },
+      {
+        path: "tests/test_tools.py (round-trip excerpt)",
+        language: "python",
+        change: "added",
+        summary: "End-to-end 2-turn mocked OpenAI tool-calling round trip and Anthropic tools wire check.",
+        code: `async def test_end_to_end_openai_tool_calling_round_trip() -> None:
+    reg = ToolRegistry()
+    reg.register(
+        Tool(
+            name="add",
+            description="Add two integers",
+            args_model=AddArgs,
+            handler=lambda args: args.a + args.b,
+        )
+    )
+
+    captured_bodies: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        captured_bodies.append(body)
+        if len(captured_bodies) == 1:
+            return httpx.Response(
+                200,
+                stream=_ChunkStream(
+                    [
+                        b'data: {"id":"m1","model":"gpt-4o","choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"add","arguments":"{\\"a\\": 2, \\"b\\": 3}"}}]}}]}\\n\\n',
+                        b'data: {"id":"m1","model":"gpt-4o","choices":[{"delta":{},"finish_reason":"tool_calls"}]}\\n\\n',
+                        b"data: [DONE]\\n\\n",
+                    ]
+                ),
+            )
+        return httpx.Response(
+            200,
+            stream=_ChunkStream(
+                [
+                    b'data: {"id":"m2","model":"gpt-4o","choices":[{"delta":{"content":"2 + 3 = 5"},"finish_reason":"stop"}]}\\n\\n',
+                    b"data: [DONE]\\n\\n",
+                ]
+            ),
+        )
+
+    transport = httpx.MockTransport(handler)
+    messages: list[Message] = [Message.user("What is 2 + 3?")]
+
+    async with OpenAICompatibleProvider("sk-test", transport=transport) as provider:
+        turn1 = await accumulate_stream(
+            provider.stream(
+                ModelRequest(model="gpt-4o", messages=messages, tools=reg.to_specs())
+            )
+        )
+        assert turn1.finish_reason == "tool_use"
+        assert len(turn1.tool_calls) == 1
+
+        messages.append(turn1.message)
+        tool_result = await reg.execute(turn1.tool_calls[0])
+        assert tool_result.content == "5"
+        messages.append(Message.tool_result(tool_result))
+
+        turn2 = await accumulate_stream(
+            provider.stream(
+                ModelRequest(model="gpt-4o", messages=messages, tools=reg.to_specs())
+            )
+        )
+
+    assert turn2.finish_reason == "stop"
+    assert turn2.message.text == "2 + 3 = 5"`,
       },
     ],
   },
