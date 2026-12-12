@@ -32,6 +32,7 @@ from harness.types import (
     ToolCallEndEvent,
     ToolCallStartEvent,
     ToolResultBlock,
+    ToolSpec,
     Usage,
     UsageEvent,
 )
@@ -75,16 +76,27 @@ def message_to_openai(msg : Message) -> list[dict[str, object]]:
                 if isinstance(b, ToolResultBlock)
             ]
     
+def _tool_to_openai(tool: ToolSpec) -> dict[str, object]:
+    return {
+        "type": "function",
+        "function": {
+            "name": tool.name,
+            "description": tool.description,
+            "parameters": tool.input_schema,
+        },
+    }    
     
 def _build_body(request: ModelRequest, *, include_usage: bool = True) -> dict[str, object]:    
     messages :list[dict[str, object]] = []
     if request.system is not None:
         messages.append({"role": "system", "content": request.system})
     for msg in request.messages:
-        messages.extend(message_to_openai(msg))
+        messages.extend(message_to_openai(msg))    
         
     body: dict[str, object] = {"model": request.model, "messages": messages, "stream": True}
 
+    if request.tools:
+        body["tools"] = [_tool_to_openai(t) for t in request.tools]
     if request.temperature is not None:
         body["temperature"] = request.temperature
     if request.max_tokens is not None:

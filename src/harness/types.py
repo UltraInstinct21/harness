@@ -195,12 +195,22 @@ class ModelMetadata(FrozenModel):
     supports_tools: bool = False
     supports_streaming: bool = True
     context_window: int | None = Field(default=None, gt=0)
+    
 
+class ToolSpec(FrozenModel):
+    """Provider-independent, JSON-serializable declaration of a tool."""
 
+    name: str = Field(min_length=1)
+    description: str = ""
+    input_schema: dict[str, object] = Field(
+        default_factory=lambda: {"type": "object", "properties": {}}
+    )
+    
 class ModelRequest(FrozenModel):
     model: str
     messages: list[Message]
     system: str | None = None
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     max_tokens: int | None = Field(default=None, gt=0)
+    tools: list[ToolSpec] = Field(default_factory=list)
     metadata: ModelMetadata | None = None

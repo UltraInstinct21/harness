@@ -29,6 +29,7 @@ from harness.types import (
     ToolCallEndEvent,
     ToolCallStartEvent,
     ToolResultBlock,
+    ToolSpec,
     Usage,
     UsageEvent,
 )
@@ -55,6 +56,12 @@ def _block_to_anthropic_user(block: TextBlock | ToolResultBlock) -> dict[str, ob
         "is_error": block.is_error,
     }
 
+def _tool_to_anthropic(tool: ToolSpec) -> dict[str, object]:
+    return {
+        "name": tool.name,
+        "description": tool.description,
+        "input_schema": tool.input_schema,
+    }
 
 def _build_body(
     request: ModelRequest,
@@ -126,6 +133,8 @@ def _build_body(
         ),
         "stream": True,
     }
+    if request.tools:
+        body["tools"] = [_tool_to_anthropic(t) for t in request.tools]
     if system_parts:
         body["system"] = "\n\n".join(system_parts)
     if request.temperature is not None:

@@ -1,0 +1,125 @@
+import asyncio
+import inspect
+
+from pydantic import ValidationError
+
+from harness.tools.base import Tool, _normalize_output
+from harness.types import ToolCallBlock, ToolResultBlock, ToolSpec
+
+
+def _format_validation_error(tool_name: str, exc: ValidationError) -> str:
+    """Turn a Pydantic ValidationError into a short, model-friendly error string."""
+    details = "; ".join(
+        f"{'.'.join(str(p) for p in err['loc']) or '<root>'}: {err['msg']}"
+        for err in exc.errors()
+    )
+    return f"Invalid arguments for tool '{tool_name}': {details}"
+
+
+async def _invoke_with_timeout(
+    tool: Tool,
+    raw_args: dict[str, object],
+    timeout: float | None,
+) -> str:
+    """Validate args and run tool (sync or async), enforcing timeout if set."""
+    # Validate first (fast, deterministic, raises ValidationError)
+    validated = tool.args_model.model_validate(raw_args)
+
+    async def _run() -> str:
+        if inspect.iscoroutinefunction(tool.handler):
+            result = await tool.handler(validated)
+        else:
+            # Offload sync handler to a thread so blocking calls don't freeze the
+            # event loop and asyncio.wait_for() can actually time them out.
+            result = await asyncio.to_thread(tool.handler, validated)
+            # Edge case: a sync wrapper function that returns an awaitable/coroutine
+            if inspect.isawaitable(result):
+                result = await result
+        return _normalize_output(result)
+
+    if timeout is None:
+        return await _run()
+    return await asyncio.wait_for(_run(), timeout=timeout)
+
+
+class ToolRegistry:
+    """Stores executable Tools and safely executes ToolCallBlocks."""
+
+    def __init__(self) -> None:
+        self._tools: dict[str, Tool] = {}
+
+    def register(self, tool: Tool, *, overwrite: bool = False) -> None:
+        if tool.name in self._tools and not overwrite:
+            raise ValueError(
+                f"Tool {tool.name!r} is already registered. "
+                "Pass overwrite=True to replace it."
+            )
+        self._tools[tool.name] = tool
+
+    def get(self, name: str) -> Tool | None:
+        return self._tools.get(name)
+
+    def list_tools(self) -> list[str]:
+        return sorted(self._tools.keys())
+
+    def to_specs(self) -> list[ToolSpec]:
+        """Return ToolSpecs in deterministic sorted order for ModelRequest.tools."""
+        return [self._tools[name].spec for name in self.list_tools()]
+
+    def __contains__(self, name: str) -> bool:
+        return name in self._tools
+
+    def __len__(self) -> int:
+        return len(self._tools)
+
+    async def execute(
+        self,
+        call: ToolCallBlock,
+        *,
+        default_timeout: float | None = None,
+    ) -> ToolResultBlock:
+        """Execute a ToolCallBlock, normalizing all recoverable errors into ToolResultBlock."""
+        if default_timeout is not None and default_timeout <= 0:
+            raise ValueError("default_timeout must be greater than 0")
+
+        # 1. Lookup tool
+        tool = self._tools.get(call.name)
+        if tool is None:
+            available = ", ".join(self.list_tools()) or "<none>"
+            return ToolResultBlock(
+                tool_call_id=call.id,
+                content=f"Unknown tool '{call.name}'. Available tools: {available}",
+                is_error=True,
+            )
+
+        # 2. Effective timeout: tool-specific timeout wins over registry default
+        effective_timeout = (
+            tool.timeout if tool.timeout is not None else default_timeout
+        )
+
+        # 3. Execute and normalize failures (CancelledError is NOT an Exception, so it propagates!)
+        try:
+            output = await _invoke_with_timeout(tool, call.arguments, effective_timeout)
+            return ToolResultBlock(
+                tool_call_id=call.id,
+                content=output,
+                is_error=False,
+            )
+        except ValidationError as exc:
+            return ToolResultBlock(
+                tool_call_id=call.id,
+                content=_format_validation_error(tool.name, exc),
+                is_error=True,
+            )
+        except TimeoutError:
+            return ToolResultBlock(
+                tool_call_id=call.id,
+                content=f"Tool '{tool.name}' timed out after {effective_timeout}s.",
+                is_error=True,
+            )
+        except Exception as exc:  # noqa: BLE001 — normalize any tool crash for the model
+            return ToolResultBlock(
+                tool_call_id=call.id,
+                content=f"Tool '{tool.name}' failed ({type(exc).__name__}): {exc}",
+                is_error=True,
+            )
