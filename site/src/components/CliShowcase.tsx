@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import * as Tabs from "@radix-ui/react-tabs";
 import cliApprovalImg from "../assets/cli/cli-inline-approval.png";
 import cliDiffImg from "../assets/cli/cli-unified-diff.png";
@@ -12,6 +13,8 @@ interface CliShot {
   alt: string;
   caption: string;
 }
+
+const CYCLE_INTERVAL_MS = 4500;
 
 const CLI_SHOTS: CliShot[] = [
   {
@@ -53,19 +56,46 @@ const CLI_SHOTS: CliShot[] = [
 ];
 
 export function CliShowcase() {
+  const [activeId, setActiveId] = useState(CLI_SHOTS[0].id);
+  const [paused, setPaused] = useState(false);
+
+  useEffect(() => {
+    if (paused) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+
+    const timer = window.setInterval(() => {
+      setActiveId((current) => {
+        const idx = CLI_SHOTS.findIndex((shot) => shot.id === current);
+        const nextIdx = (idx + 1) % CLI_SHOTS.length;
+        return CLI_SHOTS[nextIdx].id;
+      });
+    }, CYCLE_INTERVAL_MS);
+
+    return () => window.clearInterval(timer);
+  }, [paused, activeId]);
+
   return (
-    <section className="cli-showcase" aria-label="Interactive CLI walkthrough">
+    <section
+      className="cli-showcase"
+      aria-label="Interactive CLI walkthrough"
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
+      onFocus={() => setPaused(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) {
+          setPaused(false);
+        }
+      }}
+    >
       <div className="cli-showcase-head">
-        <div>
-          <h2 className="section-heading first">See the harness running live</h2>
-          <p className="section-intro">
-            Four captures from a single interactive session diagnosing, patching,
-            and testing a Python file under <code>--permission-mode ask</code>.
-          </p>
-        </div>
+        <h2 className="section-heading first">See the harness running live</h2>
       </div>
 
-      <Tabs.Root defaultValue="approval" className="cli-tabs">
+      <Tabs.Root
+        value={activeId}
+        onValueChange={setActiveId}
+        className="cli-tabs"
+      >
         <Tabs.List className="cli-tabs-list" aria-label="Interactive CLI steps">
           {CLI_SHOTS.map((shot) => (
             <Tabs.Trigger
@@ -88,7 +118,6 @@ export function CliShowcase() {
                   alt={shot.alt}
                   width={1808}
                   height={1248}
-                  loading={shot.id === "approval" ? "eager" : "lazy"}
                 />
               </div>
               <figcaption className="cli-caption">{shot.caption}</figcaption>
