@@ -9,6 +9,7 @@ from pathlib import Path
 
 from prompt_toolkit.application import Application
 from prompt_toolkit.buffer import Buffer
+from prompt_toolkit.data_structures import Point
 from prompt_toolkit.formatted_text import ANSI, AnyFormattedText
 from prompt_toolkit.history import FileHistory, History, InMemoryHistory
 from prompt_toolkit.key_binding import KeyBindings
@@ -24,6 +25,7 @@ from prompt_toolkit.layout import (
     VSplit,
     Window,
 )
+from prompt_toolkit.layout.margins import ScrollbarMargin
 from prompt_toolkit.layout.menus import CompletionsMenu
 from prompt_toolkit.layout.processors import AppendAutoSuggestion
 from prompt_toolkit.mouse_events import MouseEvent, MouseEventType
@@ -61,22 +63,30 @@ from harness.types import ToolCallBlock
 
 
 class _ScrollableControl(FormattedTextControl):
-    """FormattedTextControl with mouse-wheel scrolling hooks."""
+    """FormattedTextControl with cursor-aligned scrolling and mouse-wheel hooks."""
 
     def __init__(
         self,
         text: Callable[[], AnyFormattedText],
         *,
+        get_cursor_position: Callable[[], Point],
         on_scroll: Callable[[int], None],
     ) -> None:
-        super().__init__(text=text, focusable=False)
+        super().__init__(
+            text=text,
+            focusable=False,
+            get_cursor_position=get_cursor_position,
+        )
         self._on_scroll = on_scroll
 
-    def mouse_handler(self, mouse_event: MouseEvent) -> None:
+    def mouse_handler(self, mouse_event: MouseEvent):  # type: ignore[override]
         if mouse_event.event_type == MouseEventType.SCROLL_UP:
             self._on_scroll(-3)
-        elif mouse_event.event_type == MouseEventType.SCROLL_DOWN:
+            return None
+        if mouse_event.event_type == MouseEventType.SCROLL_DOWN:
             self._on_scroll(3)
+            return None
+        return NotImplemented
 
 
 def _load_history() -> History:
@@ -183,7 +193,7 @@ class HarnessTUI:
                 )
             )
         self._cached_ansi = "".join(parts)
-        self._cached_line_count = self._cached_ansi.count("\n") + 1
+        self._cached_line_count = max(1, len(self._cached_ansi.splitlines()))
         self._app.invalidate()
 
     def _append_ansi(self, ansi_chunk: str) -> None:
@@ -202,26 +212,44 @@ class HarnessTUI:
     def _is_busy(self) -> bool:
         return self._turn_task is not None and not self._turn_task.done()
 
+    def _viewport_height(self, window: Window | None = None) -> int:
+        target = window if window is not None else self._transcript_window
+        if target.render_info is not None and target.render_info.window_height > 0:
+            return target.render_info.window_height
+        try:
+            rows = self._app.output.get_size().rows
+            if rows > 6:
+                return rows - 5
+        except (AttributeError, OSError):
+            pass
+        return 20
+
     def _scroll_by(self, delta: int) -> None:
-        viewport = 20
-        if self._transcript_window.render_info is not None:
-            viewport = self._transcript_window.render_info.window_height
+        viewport = self._viewport_height()
         max_scroll = max(0, self._cached_line_count - viewport)
-        next_offset = max(0, min(self._scroll_offset + delta, max_scroll))
+        current = max_scroll if self._auto_scroll else self._scroll_offset
+        next_offset = max(0, min(current + delta, max_scroll))
         self._scroll_offset = next_offset
         self._auto_scroll = next_offset >= max_scroll
         self._app.invalidate()
 
     def _get_vertical_scroll(self, window: Window) -> int:
-        viewport = 20
-        if window.render_info is not None:
-            viewport = window.render_info.window_height
+        viewport = self._viewport_height(window)
         max_scroll = max(0, self._cached_line_count - viewport)
         if self._auto_scroll:
             self._scroll_offset = max_scroll
             return max_scroll
         self._scroll_offset = max(0, min(self._scroll_offset, max_scroll))
         return self._scroll_offset
+
+    def _get_transcript_cursor(self) -> Point:
+        # Window._scroll_without_linewrapping always forces the cursor line to
+        # stay visible; keeping cursor y aligned with our desired scroll position
+        # prevents prompt_toolkit from clamping vertical_scroll back to 0.
+        last_line = max(0, self._cached_line_count - 1)
+        if self._auto_scroll:
+            return Point(x=0, y=last_line)
+        return Point(x=0, y=max(0, min(self._scroll_offset, last_line)))
 
     def _get_header_text(self) -> list[tuple[str, str]]:
         return [
@@ -454,6 +482,16 @@ class HarnessTUI:
         def _on_page_down(event: KeyPressEvent) -> None:
             self._scroll_by(10)
 
+        @kb.add("s-up")
+        @kb.add("c-up")
+        def _on_scroll_up(event: KeyPressEvent) -> None:
+            self._scroll_by(-3)
+
+        @kb.add("s-down")
+        @kb.add("c-down")
+        def _on_scroll_down(event: KeyPressEvent) -> None:
+            self._scroll_by(3)
+
         @kb.add("c-c")
         def _on_ctrl_c(event: KeyPressEvent) -> None:
             if self._approval_future is not None and not self._approval_future.done():
@@ -488,9 +526,11 @@ class HarnessTUI:
         self._transcript_window = Window(
             content=_ScrollableControl(
                 lambda: ANSI(self._cached_ansi),
+                get_cursor_position=self._get_transcript_cursor,
                 on_scroll=self._scroll_by,
             ),
             get_vertical_scroll=self._get_vertical_scroll,
+            right_margins=[ScrollbarMargin(display_arrows=False)],
             wrap_lines=False,
             style="class:transcript",
         )

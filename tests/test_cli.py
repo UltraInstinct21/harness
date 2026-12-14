@@ -430,6 +430,68 @@ def test_tui_markdown_streaming_and_slash_commands(tmp_path: Path) -> None:
     assert tui._input_buffer.text == ""
 
 
+def test_tui_transcript_auto_scrolls_and_manual_scroll_works(tmp_path: Path) -> None:
+    from prompt_toolkit.layout.mouse_handlers import MouseHandlers
+    from prompt_toolkit.layout.screen import Screen, WritePosition
+
+    provider = _ScriptedProvider([])
+    runtime = LocalRuntime(tmp_path)
+    tools = register_builtin_tools(ToolRegistry(), runtime)
+    tui = HarnessTUI(
+        provider=provider,
+        provider_name="openrouter",
+        model_id="openai/gpt-4o",
+        runtime=runtime,
+        tools=tools,
+        permission_mode="workspace",
+    )
+
+    # Add 60 separate Markdown list lines (> 15-row viewport)
+    long_reply = "\n".join(f"- line-{i}" for i in range(60))
+    tui._handle_event(
+        MessageCompletedEvent(
+            run_id="r1",
+            turn=1,
+            message=Message.assistant(long_reply),
+            finish_reason="stop",
+        )
+    )
+
+    def render_window(height: int = 15, width: int = 80) -> Screen:
+        screen = Screen(default_char=None)
+        tui._transcript_window.write_to_screen(
+            screen=screen,
+            mouse_handlers=MouseHandlers(),
+            write_position=WritePosition(xpos=0, ypos=0, width=width, height=height),
+            parent_style="",
+            erase_bg=False,
+            z_index=None,
+        )
+        return screen
+
+    # 1. Auto-scroll pins viewport to the bottom (latest content visible)
+    screen_bottom = render_window(height=15)
+    assert tui._transcript_window.vertical_scroll > 0
+    visible_bottom = "\n".join(
+        "".join(screen_bottom.data_buffer[y][x].char for x in range(80))
+        for y in range(15)
+    )
+    assert "line-59" in visible_bottom
+
+    # 2. Scrolling up actually moves vertical_scroll upward and stays there
+    bottom_scroll = tui._transcript_window.vertical_scroll
+    tui._scroll_by(-20)
+    render_window(height=15)
+    assert tui._auto_scroll is False
+    assert tui._transcript_window.vertical_scroll == bottom_scroll - 20
+
+    # 3. Scrolling back down to bottom re-enables auto-scroll
+    tui._scroll_by(500)
+    render_window(height=15)
+    assert tui._auto_scroll is True
+    assert tui._transcript_window.vertical_scroll == bottom_scroll
+
+
 def test_core_library_has_no_ui_dependencies() -> None:
     """Enforce library-first principle: core modules never import typer/rich/prompt_toolkit."""
     src_root = Path(__file__).resolve().parents[1] / "src" / "harness"
