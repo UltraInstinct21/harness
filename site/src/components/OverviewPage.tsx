@@ -11,47 +11,41 @@ interface OverviewPageProps {
 
 const LIBRARY_USAGE_SNIPPET = `import asyncio
 from contextlib import aclosing
-from pydantic import BaseModel, SecretStr
+from pathlib import Path
+from pydantic import SecretStr
 from harness import (
     Agent,
     AgentConfig,
     AgentState,
     AgentTextDeltaEvent,
-    ExecutionBudget,
+    LocalRuntime,
+    PermissionPolicy,
     ProviderConfig,
     RunCompletedEvent,
-    RunFailedEvent,
-    Tool,
     ToolExecutionStartedEvent,
     ToolRegistry,
     create_default_registry,
+    register_builtin_tools,
 )
 
-class AddArgs(BaseModel):
-    a: int
-    b: int
-
 async def main() -> None:
-    tools = ToolRegistry()
-    tools.register(
-        Tool(name="add", description="Add two integers", args_model=AddArgs, handler=lambda x: x.a + x.b)
-    )
+    runtime = LocalRuntime(Path.cwd())
+    tools = register_builtin_tools(ToolRegistry(), runtime)
+    policy = PermissionPolicy(mode="workspace")  # allows file tools; headless-denies shell
 
     provider = create_default_registry().create(
         ProviderConfig(provider="anthropic", api_key=SecretStr("..."))
     )
     agent = Agent(
         provider=provider,
-        config=AgentConfig(
-            model="claude-sonnet-4-20250514",
-            budget=ExecutionBudget(max_turns=8, max_tool_calls=15),
-        ),
+        config=AgentConfig(model="claude-sonnet-4-20250514"),
         tools=tools,
+        permission_policy=policy,
     )
     state = AgentState()
 
     async with provider:
-        async with aclosing(agent.run("What is 2 + 3 and 10 + 20?", state=state)) as events:
+        async with aclosing(agent.run("Read pyproject.toml and summarize dependencies.", state=state)) as events:
             async for event in events:
                 match event:
                     case AgentTextDeltaEvent(text=text):
@@ -60,8 +54,6 @@ async def main() -> None:
                         print(f"\\n[tool] {call.name}({call.arguments})")
                     case RunCompletedEvent(stop_reason=reason):
                         print(f"\\n[done: {reason}]")
-                    case RunFailedEvent(error=err):
-                        print(f"\\n[failed: {err}]")
 
 asyncio.run(main())`;
 
@@ -75,13 +67,15 @@ const DEEP_DIVE_HOOKS: Record<string, string> = {
   "errors-and-real-bugs":
     "Transport errors, HTTP-200 mid-stream failures, atomic history rollback, and a real httpx.StreamClosed crash path uncovered in Stage 2 and fixed in Stage 3.",
   "deterministic-testing":
-    "How constructor-injected httpx.MockTransport, asyncio.Event gates, contract tests, and _ScriptedProvider verify 218 scenarios with zero live API calls.",
+    "How constructor-injected httpx.MockTransport, asyncio.Event gates, contract tests, and temporary workspaces verify 237 scenarios in 1.18s with zero live API calls.",
   "multi-provider-normalization":
     "Why ModelProvider.stream() must omit async in a Protocol, how OpenAI and Anthropic disagree on almost every wire detail, and how pure normalizers unify them.",
   "native-tool-calling":
     "Single-source Pydantic schemas, sync thread-pool timeouts, parallel StreamAccumulator assembly, and an honest audit of a Stage 4 HTTP-400 orphan-result trap.",
   "core-agent-loop":
     "How incomplete_turn_start rollback protects OpenAI and Anthropic history on cancellation, why retries only fire before the first token, and five Stage 5 loop bugs caught in audit.",
+  "local-runtime-permissions":
+    "Atomic same-directory file writes, process-group SIGTERM/SIGKILL cleanup, permission modes vs real sandboxing, and six Stage 6 bugs and security gaps caught in audit.",
 };
 
 export function OverviewPage({ theme, onNavigate }: OverviewPageProps) {
@@ -92,8 +86,9 @@ export function OverviewPage({ theme, onNavigate }: OverviewPageProps) {
         Most agent libraries hide the most interesting engineering behind a single
         method call. <code>harness</code> strips that abstraction away: built in
         Python 3.14 directly over raw HTTP, async generators, Pydantic v2 unions,
-        wire protocols, typed tool execution, and an event-driven agent loop,
-        documenting every design decision, failure mode, and line of code.
+        wire protocols, typed tool execution, an event-driven agent loop, and a
+        workspace-confined local runtime, documenting every design decision and
+        failure mode along the way.
       </p>
 
       <div className="hero-actions">
@@ -128,19 +123,19 @@ export function OverviewPage({ theme, onNavigate }: OverviewPageProps) {
         When you call an LLM through a high-level framework, five distinct layers
         collapse into an opaque black box. The moment something goes wrong in
         production, a multi-byte UTF-8 sequence splits across TCP packets, an
-        upstream provider emits an error JSON payload after returning HTTP 200, an
-        early <code>break</code> leaks an HTTP socket, or a cancelled tool leaves a
-        dangling <code>tool_call_id</code> that poisons every future turn.
+        upstream provider emits an error JSON payload after returning HTTP 200, a
+        cancelled tool leaves a dangling <code>tool_call_id</code>, or a timed-out
+        shell leaves orphan grandchild processes alive.
       </p>
       <p>
         This project builds the harness layer by layer so every boundary is visible,
-        testable, and understood. Through Stage 5, the harness connects a
-        provider-agnostic WHATWG SSE parser, immutable Pydantic v2 domain types, a
-        structural <code>ModelProvider</code> protocol with OpenAI/OpenRouter and
-        Anthropic adapters, Pydantic-backed <code>Tool</code> /{" "}
-        <code>ToolRegistry</code> execution, a pure <code>StreamAccumulator</code>,
-        and an event-driven <code>Agent</code> runtime with execution budgets, safe
-        retries, rollback invariants, and 218 offline tests.
+        testable, and understood. Through Stage 6, <code>harness</code> is a working
+        local coding agent: combining a WHATWG SSE parser, OpenAI/OpenRouter and
+        Anthropic adapters, Pydantic-backed tools, an event-driven{" "}
+        <code>Agent</code> loop with execution budgets and rollback, a swappable{" "}
+        <code>LocalRuntime</code>, four coding tools (<code>read_file</code>,{" "}
+        <code>write_file</code>, <code>edit_file</code>, <code>shell</code>),{" "}
+        <code>PermissionPolicy</code> enforcement, and 237 offline tests.
       </p>
 
       <ArchitectureDiagram />
@@ -187,9 +182,9 @@ export function OverviewPage({ theme, onNavigate }: OverviewPageProps) {
       <h2 className="section-heading">Follow the progressive build guide</h2>
       <p>
         Prefer to watch the codebase evolve one constraint at a time? The build guide
-        walks sequentially from the first raw streaming request through multi-provider
-        abstractions, native tool calling, and the core agent loop, with the exact
-        code from each stage readable side by side.
+        walks sequentially from the first raw streaming request to a permissioned
+        local coding agent, with the exact code from each stage readable side by
+        side.
       </p>
 
       <div className="editorial-list">
@@ -225,23 +220,22 @@ export function OverviewPage({ theme, onNavigate }: OverviewPageProps) {
 
       <h2 className="section-heading">What the library looks like today</h2>
       <p>
-        Wire any registered <code>ModelProvider</code> and <code>ToolRegistry</code>{" "}
-        into <code>Agent</code>, attach an <code>ExecutionBudget</code>, and iterate
-        structured <code>AgentEvent</code>s while conversation history, tool calls,
-        retries, and cancellation rollback stay encapsulated inside the loop.
+        Bind <code>LocalRuntime</code> to a workspace directory, register the four
+        built-in coding tools, attach a <code>PermissionPolicy</code>, and stream
+        structured <code>AgentEvent</code>s while file confinement, atomic writes,
+        approval checks, and rollback stay cleanly layered underneath.
       </p>
 
       <CodeBlock
-        title="Running the event-driven Agent loop (Stage 5)"
+        title="Running a workspace-scoped coding agent with PermissionPolicy (Stage 6)"
         language="python"
         code={LIBRARY_USAGE_SNIPPET}
         theme={theme}
       />
 
       <p>
-        Curious how all 5 layers fit together and what comes next in Stage 6 (local
-        execution runtime with workspace confinement and built-in coding tools)?
-        Continue to{" "}
+        Curious how all 5 layers connect and what comes next in Stage 7 (Typer +
+        Rich + Prompt Toolkit CLI polish and headless mode)? Continue to{" "}
         <a
           href="#/architecture"
           onClick={(e) => {

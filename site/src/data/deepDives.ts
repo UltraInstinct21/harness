@@ -497,9 +497,9 @@ assert raw_stream.closed is True`,
       },
       {
         id: "coverage-inventory",
-        heading: "Scaling from 27 Stage 2 tests to 218 tests across 11 suites",
+        heading: "Scaling from 27 Stage 2 tests to 237 tests across 14 suites",
         paragraphs: [
-          "Configured with pytest-asyncio (`asyncio_mode = 'auto'` and `asyncio_default_fixture_loop_scope = 'function'` in pyproject.toml), the full test suite now runs 218 deterministic tests without a single live network call:",
+          "Configured with pytest-asyncio (`asyncio_mode = 'auto'` and `asyncio_default_fixture_loop_scope = 'function'` in pyproject.toml), the full test suite now runs 237 deterministic tests in 1.18 seconds without a single live API call:",
         ],
         table: {
           headers: ["Suite", "Count", "Scenarios Verified"],
@@ -553,6 +553,21 @@ assert raw_stream.closed is True`,
               "tests/test_agent_loop.py",
               "8 tests",
               "Scripted ModelProvider tests covering direct text, parallel multi-step tool calls, malformed/unknown tool self-correction, tool output truncation, max_turns/max_tool_calls/max_total_tokens budgets, retries vs fatal errors, and mid-tool cancellation rollback.",
+            ],
+            [
+              "tests/test_runtime.py",
+              "7 tests",
+              "LocalRuntime protocol check, atomic writes + POSIX mode preservation, missing/dir/binary/UTF-8/size errors, '..' and symlink traversal blocking, shell exit codes/cwd/output cap, process-group timeout killpg, and cancellation cleanup.",
+            ],
+            [
+              "tests/test_builtin_tools.py",
+              "6 tests",
+              "truncate_head_tail with spill_dir, read_file line slicing/empty/errors, write_file and edit_file exact/ambiguous/replace_all, CRLF line-ending preservation, shell formatting/timeout, and end-to-end coding agent run with permissions.",
+            ],
+            [
+              "tests/test_permissions.py",
+              "6 tests",
+              "read_only, workspace, ask (with async handler and session approval), headless non-blocking denial, unrestricted + tool_overrides, and ToolRegistry enforcement without invoking denied tools.",
             ],
             [
               "tests/test_provider_contract.py",
@@ -988,6 +1003,154 @@ class ModelProvider(Protocol):
               "agent/loop.py:332-342 & cli.py:104-108",
               "Yielding RunCancelledEvent inside except CancelledError suspends before re-raise (a consumer breaking on RunCancelledEvent swallows CancelledError), and cli.py prints both '[Run cancelled]' and '[Cancelled]'.",
               "Either handle CancelledError cleanly at one boundary or document that consumers must not break on RunCancelledEvent.",
+            ],
+          ],
+        },
+      },
+    ],
+  },
+  {
+    id: "local-runtime-permissions",
+    title: "Local runtime mechanics, coding tools, and permission boundaries",
+    subtitle:
+      "Workspace path confinement, same-directory atomic writes, process-group SIGTERM/SIGKILL cleanup, head/tail truncation, and what permission policies can and cannot protect.",
+    readingTime: "11 min read",
+    sourceFiles: [
+      "src/harness/runtime/local.py",
+      "src/harness/tools/builtin.py",
+      "src/harness/permissions.py",
+      "tests/test_runtime.py",
+    ],
+    lead: "Giving an LLM filesystem and shell tools moves the harness from pure network code into OS systems programming. Stage 6 separates execution mechanics behind a swappable Runtime protocol, pairs four focused coding tools with head/tail truncation, and states the security boundary plainly: workspace path checks guard file tools, not arbitrary shell commands.",
+    sections: [
+      {
+        id: "runtime-mechanics",
+        heading: "Inside LocalRuntime: confinement, atomic writes, and process groups",
+        paragraphs: [
+          "Every file and shell operation in `src/harness/runtime/local.py` enforces concrete OS-level invariants so future container or remote runtimes can implement the same `@runtime_checkable Runtime` protocol (`runtime/base.py`):",
+        ],
+        bullets: [
+          "Workspace path confinement (`resolve_path`): computes `(workspace_root / path).resolve()` and verifies `target.is_relative_to(workspace_root)`. Resolving first blocks `..` traversals, out-of-root absolute paths, prefix collisions (such as `/work` vs `/work2`), and symlinks pointing outside the workspace.",
+          "Safe text reading (`_read_file_sync`): runs inside `asyncio.to_thread`, rejects directories and files over `max_file_bytes` (default 2 MiB), checks the first 8 KiB for NUL bytes (`b'\\x00'`) to reject binaries, and decodes strict UTF-8.",
+          "Same-directory atomic writes (`_write_file_sync`): creates `tempfile.NamedTemporaryFile(dir=target.parent, delete=False)` so the temp file sits on the same filesystem, calls `flush()` + `os.fsync()`, copies existing `stat.S_IMODE` permissions when overwriting (preserving `+x` bits on scripts), swaps via `os.replace()`, and unlinks temp files in `finally` if anything fails.",
+          "Process-group shell cleanup (`execute` + `_terminate_process_group`): launches commands with `start_new_session=True` so `proc.pid` becomes a new process group leader (`pgid == proc.pid`). On `TimeoutError` or `asyncio.CancelledError`, `_terminate_process_group` sends `os.killpg(proc.pid, SIGTERM)`, waits 1.0s for graceful flush, then escalates to `SIGKILL` and awaits `proc.wait()` to reap zombies.",
+        ],
+        code: {
+          title: "Atomic overwrite preserving executable permissions (src/harness/runtime/local.py)",
+          language: "python",
+          code: `existing_mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else None
+tmp_path: Path | None = None
+try:
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=parent,
+        prefix=f".{target.name}.", suffix=".tmp", delete=False,
+    ) as tmp:
+        tmp_path = Path(tmp.name)
+        tmp.write(content)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+
+    if existing_mode is not None:
+        os.chmod(tmp_path, existing_mode)
+    os.replace(tmp_path, target)
+    tmp_path = None
+finally:
+    if tmp_path is not None and tmp_path.exists():
+        tmp_path.unlink()`,
+        },
+      },
+      {
+        id: "builtin-coding-tools",
+        heading: "Four coding primitives and head/tail output truncation",
+        paragraphs: [
+          "Rather than exposing dozens of overlapping tools, `src/harness/tools/builtin.py` binds four orthogonal primitives to any `Runtime`, each with `ConfigDict(extra='forbid')` so hallucinated JSON fields fail validation immediately:",
+          "When `read_file`, `edit_file`, or `shell` produces more than `max_output_chars` (default 16,000), `truncate_head_tail()` keeps the first 60% (command header / file imports) and final 40% (pytest failure summaries / final tracebacks) separated by an omitted-character marker, optionally writing the full output to `spill_dir`.",
+        ],
+        table: {
+          headers: ["Tool", "Key Args", "Notable Engineering Details"],
+          rows: [
+            [
+              "read_file",
+              "path, start_line, end_line",
+              "1-based right-aligned line numbers, @model_validator ensuring end_line >= start_line, empty-file notice, head/tail truncation.",
+            ],
+            [
+              "write_file",
+              "path, content, create_parents=True",
+              "Delegates to atomic runtime.write_file() and returns line + UTF-8 byte count summary.",
+            ],
+            [
+              "edit_file",
+              "path, old_text, new_text, replace_all=False",
+              "Rejects missing or ambiguous matches (unless replace_all=True), adapts LF args to CRLF files to preserve line endings, returns difflib.unified_diff.",
+            ],
+            [
+              "shell",
+              "command, cwd, timeout (<=300s)",
+              "Sets Tool.timeout = max_timeout + 5.0 so LocalRuntime's process-group timeout fires before ToolRegistry's wait_for; returns non-zero exits as normal observations (is_error=False).",
+            ],
+          ],
+        },
+      },
+      {
+        id: "permission-policy-matrix",
+        heading: "PermissionPolicy modes and the security boundary",
+        paragraphs: [
+          "`src/harness/permissions.py` evaluates every tool call in `ToolRegistry.execute()` before running handler code. Precedence runs: `tool_overrides` -> `_session_approved` -> mode rules (`unrestricted`, `read_only`, `workspace`, `ask`). When an action resolves to `'ask'` with `approval_handler=None`, `authorize()` immediately returns a non-blocking headless denial instead of hanging for terminal input.",
+        ],
+        table: {
+          headers: ["PermissionMode", "read_file", "write_file / edit_file", "shell / other tools"],
+          rows: [
+            ["read_only", "allow", "deny", "deny (shell is never read-only)"],
+            ["ask", "allow", "ask (or deny if headless)", "ask (or deny if headless)"],
+            ["workspace (CLI default)", "allow", "allow", "ask (or deny if headless)"],
+            ["unrestricted", "allow", "allow", "allow"],
+          ],
+        },
+        callout: {
+          kind: "invariant",
+          title: "Execution policy vs security sandbox",
+          body: "Workspace path validation guards read_file, write_file, and edit_file, NOT arbitrary shell commands. A local shell inherits the OS user's permissions (and currently os.environ). True isolation requires container or VM runtimes implementing the Runtime protocol.",
+        },
+      },
+      {
+        id: "stage-6-audit",
+        heading: "Honest audit: real bugs and security gaps found in Stage 6",
+        paragraphs: [
+          "Line-by-line inspection of `runtime/local.py`, `tools/builtin.py`, `permissions.py`, and `tools/registry.py` surfaced six important issues to tighten in upcoming hardening passes:",
+        ],
+        table: {
+          headers: ["Location", "Observed Issue", "Fix / Mitigation"],
+          rows: [
+            [
+              "runtime/local.py:28-29, 208-224",
+              "If a background child keeps stdout/stderr open after the shell exits, proc.returncode becomes 0 while communicate() stays blocked; on TimeoutError, _terminate_process_group sees returncode is not None and returns without calling os.killpg, leaking the grandchild.",
+              "Always send os.killpg(proc.pid, SIGTERM/SIGKILL) on timeout/cancellation regardless of whether the leader shell already exited.",
+            ],
+            [
+              "permissions.py:74-78",
+              "resolve_action() checks tool_overrides before _session_approved, so approving 'allow_session' on a tool overridden to 'ask' still prompts on every subsequent call.",
+              "Check _session_approved ahead of 'ask' overrides (while keeping explicit 'deny' overrides authoritative).",
+            ],
+            [
+              "tools/builtin.py:37-44 & agent/loop.py:321",
+              "truncate_head_tail() appends its marker on top of max_chars (16,000), producing ~16,040 chars; Agent.run's ExecutionBudget (also 16,000) immediately re-truncates and slices off the preserved tail.",
+              "Subtract len(marker) from head+tail budget inside truncate_head_tail so output never exceeds max_chars.",
+            ],
+            [
+              "tools/registry.py:98-105 & agent/loop.py:316",
+              "permission_policy.authorize(call) runs outside ToolRegistry.execute()'s try/except; an unexpected exception in approval_handler escapes Agent.run() and leaves a dangling ToolCallBlock in state.messages.",
+              "Move authorize() inside the try/except block or catch exceptions cleanly inside Agent.run().",
+            ],
+            [
+              "runtime/local.py:199-215",
+              "create_subprocess_shell inherits full os.environ (leaking API keys loaded by load_dotenv()) and parent stdin, and proc.communicate() buffers unbounded stdout/stderr in RAM before _decode_output caps size.",
+              "Pass stdin=DEVNULL, scrub secret env vars via a filtered env dict, and read pipes incrementally up to max_output_bytes.",
+            ],
+            [
+              "runtime/local.py:92-103, 134-157",
+              "New files created by NamedTemporaryFile get mode 0o600 (ignoring process umask), and _read_file_sync checks not is_dir() instead of is_file(), letting a FIFO wedge a worker thread forever.",
+              "Apply default umask permissions for new files and verify stat.S_ISREG before reading.",
             ],
           ],
         },
