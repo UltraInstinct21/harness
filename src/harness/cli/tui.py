@@ -1,0 +1,560 @@
+"""Minimal monochrome dark-mode TUI with a pinned bottom chat bar."""
+
+import asyncio
+import io
+import shutil
+from collections.abc import Callable
+from contextlib import aclosing
+from pathlib import Path
+
+from prompt_toolkit.application import Application
+from prompt_toolkit.buffer import Buffer
+from prompt_toolkit.formatted_text import ANSI, AnyFormattedText
+from prompt_toolkit.history import FileHistory, History, InMemoryHistory
+from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.key_binding.key_processor import KeyPressEvent
+from prompt_toolkit.layout import (
+    BufferControl,
+    Dimension,
+    Float,
+    FloatContainer,
+    FormattedTextControl,
+    HSplit,
+    Layout,
+    VSplit,
+    Window,
+)
+from prompt_toolkit.layout.menus import CompletionsMenu
+from prompt_toolkit.layout.processors import AppendAutoSuggestion
+from prompt_toolkit.mouse_events import MouseEvent, MouseEventType
+from rich.console import Console
+
+from harness.agent import (
+    Agent,
+    AgentConfig,
+    AgentEvent,
+    AgentState,
+    AgentTextDeltaEvent,
+    ExecutionBudget,
+    MessageCompletedEvent,
+    RunCancelledEvent,
+    RunCompletedEvent,
+    RunFailedEvent,
+)
+from harness.cli.commands import (
+    SessionContext,
+    SlashAutoSuggest,
+    SlashCommandCompleter,
+    handle_slash_command,
+)
+from harness.cli.render import TerminalRenderer, build_markdown, render_to_ansi
+from harness.cli.theme import (
+    MONOCHROME_THEME,
+    PROMPT_STYLE,
+    sanitize_terminal_text,
+)
+from harness.permissions import ApprovalOutcome, PermissionMode, PermissionPolicy
+from harness.provider import ModelProvider
+from harness.runtime import LocalRuntime
+from harness.tools import ToolRegistry
+from harness.types import ToolCallBlock
+
+
+class _ScrollableControl(FormattedTextControl):
+    """FormattedTextControl with mouse-wheel scrolling hooks."""
+
+    def __init__(
+        self,
+        text: Callable[[], AnyFormattedText],
+        *,
+        on_scroll: Callable[[int], None],
+    ) -> None:
+        super().__init__(text=text, focusable=False)
+        self._on_scroll = on_scroll
+
+    def mouse_handler(self, mouse_event: MouseEvent) -> None:
+        if mouse_event.event_type == MouseEventType.SCROLL_UP:
+            self._on_scroll(-3)
+        elif mouse_event.event_type == MouseEventType.SCROLL_DOWN:
+            self._on_scroll(3)
+
+
+def _load_history() -> History:
+    try:
+        return FileHistory(str(Path.home() / ".harness_history"))
+    except OSError:
+        return InMemoryHistory()
+
+
+class HarnessTUI:
+    """Full-screen monochrome TUI keeping the chat input bar pinned at the bottom."""
+
+    def __init__(
+        self,
+        *,
+        provider: ModelProvider,
+        provider_name: str,
+        model_id: str,
+        runtime: LocalRuntime,
+        tools: ToolRegistry,
+        permission_mode: PermissionMode,
+        system: str | None = None,
+        max_turns: int = 10,
+    ) -> None:
+        self._provider = provider
+        self._runtime = runtime
+        self._system = system
+        self._max_turns = max_turns
+
+        self._ctx = SessionContext(
+            provider_name=provider_name,
+            model_id=model_id,
+            state=AgentState(),
+            policy=PermissionPolicy(
+                mode=permission_mode,
+                approval_handler=self._request_approval,
+            ),
+            tools=tools,
+            approval_handler=self._request_approval,
+        )
+
+        self._committed_blocks: list[str] = []
+        self._streaming_md: str = ""
+        self._cached_ansi: str = ""
+        self._cached_line_count: int = 1
+        self._auto_scroll: bool = True
+        self._scroll_offset: int = 0
+
+        self._turn_task: asyncio.Task[None] | None = None
+        self._approval_future: asyncio.Future[ApprovalOutcome] | None = None
+        self._status_note: str = ""
+
+        self._input_buffer = Buffer(
+            history=_load_history(),
+            completer=SlashCommandCompleter(
+                model_candidates=self._ctx.model_candidates
+            ),
+            auto_suggest=SlashAutoSuggest(
+                model_candidates=self._ctx.model_candidates
+            ),
+            complete_while_typing=True,
+            multiline=True,
+        )
+
+        self._app: Application[int] = self._build_application()
+        self._seed_welcome()
+
+    def _terminal_width(self) -> int:
+        try:
+            cols = self._app.output.get_size().columns
+            if cols > 0:
+                return max(40, cols - 2)
+        except (AttributeError, OSError):
+            pass
+        return max(40, shutil.get_terminal_size((100, 30)).columns - 2)
+
+    def _capture_renderer(self) -> tuple[TerminalRenderer, io.StringIO]:
+        buf = io.StringIO()
+        console = Console(
+            file=buf,
+            theme=MONOCHROME_THEME,
+            force_terminal=True,
+            color_system="truecolor",
+            highlight=False,
+            width=self._terminal_width(),
+        )
+        return (
+            TerminalRenderer(
+                console=console,
+                err_console=console,
+                render_markdown_on_complete=True,
+            ),
+            buf,
+        )
+
+    def _rebuild_transcript(self) -> None:
+        parts = list(self._committed_blocks)
+        if self._streaming_md.strip():
+            parts.append(
+                "\n"
+                + render_to_ansi(
+                    build_markdown(self._streaming_md),
+                    width=self._terminal_width(),
+                )
+            )
+        self._cached_ansi = "".join(parts)
+        self._cached_line_count = self._cached_ansi.count("\n") + 1
+        self._app.invalidate()
+
+    def _append_ansi(self, ansi_chunk: str) -> None:
+        if not ansi_chunk:
+            return
+        self._committed_blocks.append(ansi_chunk)
+        self._rebuild_transcript()
+
+    def _seed_welcome(self) -> None:
+        renderer, buf = self._capture_renderer()
+        renderer.render_info(
+            f"workspace: {self._runtime.workspace_root}  ·  type /help for commands"
+        )
+        self._append_ansi(buf.getvalue())
+
+    def _is_busy(self) -> bool:
+        return self._turn_task is not None and not self._turn_task.done()
+
+    def _scroll_by(self, delta: int) -> None:
+        viewport = 20
+        if self._transcript_window.render_info is not None:
+            viewport = self._transcript_window.render_info.window_height
+        max_scroll = max(0, self._cached_line_count - viewport)
+        next_offset = max(0, min(self._scroll_offset + delta, max_scroll))
+        self._scroll_offset = next_offset
+        self._auto_scroll = next_offset >= max_scroll
+        self._app.invalidate()
+
+    def _get_vertical_scroll(self, window: Window) -> int:
+        viewport = 20
+        if window.render_info is not None:
+            viewport = window.render_info.window_height
+        max_scroll = max(0, self._cached_line_count - viewport)
+        if self._auto_scroll:
+            self._scroll_offset = max_scroll
+            return max_scroll
+        self._scroll_offset = max(0, min(self._scroll_offset, max_scroll))
+        return self._scroll_offset
+
+    def _get_header_text(self) -> list[tuple[str, str]]:
+        return [
+            ("class:header.accent", " harness "),
+            ("class:header.muted", " · "),
+            ("class:header", f"{self._ctx.provider_name}/{self._ctx.model_id}"),
+            ("class:header.muted", " · "),
+            ("class:header", self._ctx.policy.mode),
+            ("class:header.muted", f" · {self._runtime.workspace_root.name}"),
+        ]
+
+    def _get_prompt_prefix(self) -> list[tuple[str, str]]:
+        if self._approval_future is not None and not self._approval_future.done():
+            return [("class:prompt.approval", " allow [y/s/n] › ")]
+        if self._is_busy():
+            return [("class:prompt.muted", " … ")]
+        return [("class:prompt", " › ")]
+
+    def _get_status_text(self) -> list[tuple[str, str]]:
+        usage = self._ctx.state.total_usage
+        total_tokens = usage.total_tokens or (
+            (usage.prompt_tokens or 0) + (usage.completion_tokens or 0)
+        )
+        if self._approval_future is not None and not self._approval_future.done():
+            activity = "awaiting approval"
+        elif self._is_busy():
+            activity = "streaming… (Ctrl+C cancel)"
+        else:
+            activity = "idle"
+
+        parts: list[tuple[str, str]] = [
+            ("class:status.accent", f" {activity} "),
+            ("class:status", f" · {total_tokens} tokens · {self._ctx.state.turns} turns"),
+        ]
+        if not self._auto_scroll:
+            parts.append(("class:status.accent", " · [scrolled]"))
+        if self._status_note:
+            parts.append(("class:status", f" · {self._status_note}"))
+        else:
+            parts.append(
+                (
+                    "class:status",
+                    " · Enter send · Tab complete · Alt+Enter ↵ · PgUp/Dn scroll · Ctrl+D exit",
+                )
+            )
+        return parts
+
+    async def _request_approval(self, call: ToolCallBlock) -> ApprovalOutcome:
+        renderer, buf = self._capture_renderer()
+        renderer.render_approval_box(call)
+        self._append_ansi(buf.getvalue())
+
+        loop = asyncio.get_running_loop()
+        self._approval_future = loop.create_future()
+        self._input_buffer.reset()
+        self._auto_scroll = True
+        self._app.invalidate()
+        try:
+            return await self._approval_future
+        finally:
+            self._approval_future = None
+            self._app.invalidate()
+
+    def _handle_event(self, event: AgentEvent) -> None:
+        match event:
+            case AgentTextDeltaEvent(text=delta):
+                safe = sanitize_terminal_text(delta)
+                if safe:
+                    self._streaming_md += safe
+                    self._rebuild_transcript()
+                return
+
+            case MessageCompletedEvent(message=msg):
+                final_text = self._streaming_md or msg.text
+                self._streaming_md = ""
+                if final_text.strip():
+                    self._committed_blocks.append(
+                        "\n"
+                        + render_to_ansi(
+                            build_markdown(final_text),
+                            width=self._terminal_width(),
+                        )
+                    )
+                self._rebuild_transcript()
+                return
+
+            case RunCompletedEvent() | RunCancelledEvent() | RunFailedEvent():
+                if self._streaming_md.strip():
+                    self._committed_blocks.append(
+                        "\n"
+                        + render_to_ansi(
+                            build_markdown(self._streaming_md),
+                            width=self._terminal_width(),
+                        )
+                    )
+                    self._streaming_md = ""
+                renderer, buf = self._capture_renderer()
+                renderer.render_event(event)
+                self._append_ansi(buf.getvalue())
+                return
+
+            case _:
+                renderer, buf = self._capture_renderer()
+                renderer.render_event(event)
+                self._append_ansi(buf.getvalue())
+
+    async def _run_agent_turn(self, prompt: str) -> None:
+        agent = Agent(
+            provider=self._provider,
+            config=AgentConfig(
+                model=self._ctx.model_id,
+                system=self._system,
+                budget=ExecutionBudget(max_turns=self._max_turns),
+            ),
+            tools=self._ctx.tools,
+            permission_policy=self._ctx.policy,
+        )
+        try:
+            async with aclosing(
+                agent.run(prompt, state=self._ctx.state)
+            ) as events:
+                async for event in events:
+                    self._handle_event(event)
+        except asyncio.CancelledError:
+            self._streaming_md = ""
+            self._rebuild_transcript()
+        finally:
+            self._turn_task = None
+            self._app.invalidate()
+
+    def _submit_input(self) -> None:
+        raw = self._input_buffer.text
+        self._status_note = ""
+
+        # 1. If waiting for tool approval, resolve the pending Future right from the bar
+        if self._approval_future is not None and not self._approval_future.done():
+            choice = raw.strip().lower()
+            self._input_buffer.reset()
+            if choice in ("y", "yes"):
+                outcome: ApprovalOutcome = "allow_once"
+            elif choice in ("s", "session"):
+                outcome = "allow_session"
+            else:
+                outcome = "deny"
+            self._approval_future.set_result(outcome)
+            return
+
+        # 2. Ignore submits while a turn is actively running
+        if self._is_busy():
+            self._status_note = "wait for stream or press Ctrl+C to cancel"
+            self._app.invalidate()
+            return
+
+        prompt = raw.strip()
+        if not prompt:
+            return
+
+        self._input_buffer.append_to_history()
+        self._input_buffer.reset()
+        self._auto_scroll = True
+
+        # 3. Slash commands
+        if prompt.startswith("/"):
+            renderer, buf = self._capture_renderer()
+            renderer.render_user_prompt(prompt)
+            keep_going = handle_slash_command(prompt, self._ctx, renderer)
+            if prompt.strip().lower() == "/new":
+                self._committed_blocks.clear()
+            self._append_ansi(buf.getvalue())
+            if not keep_going:
+                self._app.exit(result=0)
+            return
+
+        # 4. Regular user prompt -> launch async agent turn
+        renderer, buf = self._capture_renderer()
+        renderer.render_user_prompt(prompt)
+        self._append_ansi(buf.getvalue())
+        self._turn_task = asyncio.create_task(self._run_agent_turn(prompt))
+        self._app.invalidate()
+
+    def _build_key_bindings(self) -> KeyBindings:
+        kb = KeyBindings()
+
+        @kb.add("enter")
+        def _on_enter(event: KeyPressEvent) -> None:
+            buf = self._input_buffer
+            if buf.complete_state and buf.complete_state.current_completion:
+                buf.apply_completion(buf.complete_state.current_completion)
+                return
+            self._submit_input()
+
+        @kb.add("tab")
+        def _on_tab(event: KeyPressEvent) -> None:
+            buf = self._input_buffer
+            if buf.complete_state:
+                buf.complete_next()
+            elif buf.suggestion and buf.suggestion.text:
+                buf.insert_text(buf.suggestion.text)
+            else:
+                buf.start_completion(select_first=True)
+
+        @kb.add("s-tab")
+        def _on_shift_tab(event: KeyPressEvent) -> None:
+            buf = self._input_buffer
+            if buf.complete_state:
+                buf.complete_previous()
+
+        @kb.add("right")
+        def _on_right(event: KeyPressEvent) -> None:
+            buf = self._input_buffer
+            if (
+                buf.cursor_position == len(buf.text)
+                and buf.suggestion is not None
+                and buf.suggestion.text
+            ):
+                buf.insert_text(buf.suggestion.text)
+            else:
+                buf.cursor_right()
+
+        @kb.add("escape", "enter")
+        @kb.add("c-j")
+        def _on_newline(event: KeyPressEvent) -> None:
+            self._input_buffer.insert_text("\n")
+
+        @kb.add("pageup")
+        def _on_page_up(event: KeyPressEvent) -> None:
+            self._scroll_by(-10)
+
+        @kb.add("pagedown")
+        def _on_page_down(event: KeyPressEvent) -> None:
+            self._scroll_by(10)
+
+        @kb.add("c-c")
+        def _on_ctrl_c(event: KeyPressEvent) -> None:
+            if self._approval_future is not None and not self._approval_future.done():
+                self._approval_future.set_result("deny")
+            if self._is_busy() and self._turn_task is not None:
+                self._turn_task.cancel()
+                return
+            if self._input_buffer.text:
+                self._input_buffer.reset()
+                return
+            self._status_note = "press Ctrl+D or /exit to quit"
+            self._app.invalidate()
+
+        @kb.add("c-d")
+        def _on_ctrl_d(event: KeyPressEvent) -> None:
+            if self._approval_future is not None and not self._approval_future.done():
+                self._approval_future.set_result("deny")
+            if self._is_busy() and self._turn_task is not None:
+                self._turn_task.cancel()
+            event.app.exit(result=0)
+
+        return kb
+
+    def _build_application(self) -> Application[int]:
+        header = Window(
+            content=FormattedTextControl(self._get_header_text),
+            height=1,
+            style="class:header",
+        )
+        top_divider = Window(height=1, char="─", style="class:divider")
+
+        self._transcript_window = Window(
+            content=_ScrollableControl(
+                lambda: ANSI(self._cached_ansi),
+                on_scroll=self._scroll_by,
+            ),
+            get_vertical_scroll=self._get_vertical_scroll,
+            wrap_lines=False,
+            style="class:transcript",
+        )
+
+        input_divider = Window(height=1, char="─", style="class:divider")
+        prompt_prefix = Window(
+            content=FormattedTextControl(self._get_prompt_prefix),
+            dont_extend_width=True,
+            style="class:input",
+        )
+        input_window = Window(
+            content=BufferControl(
+                buffer=self._input_buffer,
+                input_processors=[
+                    AppendAutoSuggestion(style="class:auto-suggestion")
+                ],
+            ),
+            height=Dimension(min=1, max=6),
+            wrap_lines=True,
+            style="class:input",
+        )
+        chat_bar = VSplit([prompt_prefix, input_window], style="class:input")
+
+        status_bar = Window(
+            content=FormattedTextControl(self._get_status_text),
+            height=1,
+            style="class:status",
+        )
+
+        root = FloatContainer(
+            content=HSplit(
+                [
+                    header,
+                    top_divider,
+                    self._transcript_window,
+                    input_divider,
+                    chat_bar,
+                    status_bar,
+                ]
+            ),
+            floats=[
+                Float(
+                    xcursor=True,
+                    ycursor=True,
+                    content=CompletionsMenu(max_height=8, scroll_offset=1),
+                )
+            ],
+        )
+
+        return Application(
+            layout=Layout(root, focused_element=input_window),
+            key_bindings=self._build_key_bindings(),
+            style=PROMPT_STYLE,
+            full_screen=True,
+            mouse_support=True,
+        )
+
+    async def run(self) -> int:
+        async with self._provider:
+            result = await self._app.run_async()
+            if self._turn_task is not None and not self._turn_task.done():
+                self._turn_task.cancel()
+                try:
+                    await self._turn_task
+                except asyncio.CancelledError:
+                    pass
+            return result if isinstance(result, int) else 0

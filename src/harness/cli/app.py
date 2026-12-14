@@ -1,0 +1,267 @@
+"""Typer CLI entry point dispatching interactive TUI and headless execution."""
+
+import asyncio
+import os
+import sys
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Annotated, cast
+
+import typer
+from dotenv import load_dotenv
+from pydantic import SecretStr
+
+from harness.agent import Agent, AgentConfig, ExecutionBudget
+from harness.cli.commands import VALID_PERMISSION_MODES
+from harness.cli.headless import (
+    EXIT_CANCELLED,
+    EXIT_ERROR,
+    OutputFormat,
+    run_headless,
+)
+from harness.cli.render import TerminalRenderer
+from harness.cli.tui import HarnessTUI
+from harness.permissions import PermissionMode, PermissionPolicy
+from harness.provider import ProviderConfig, create_default_registry
+from harness.runtime import LocalRuntime
+from harness.tools import ToolRegistry, register_builtin_tools
+
+_API_KEY_ENV: dict[str, str] = {
+    "openrouter": "OPENROUTER_API_KEY",
+    "openai": "OPENAI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+}
+
+app = typer.Typer(
+    name="harness",
+    help="Lightweight, model-agnostic coding agent CLI.",
+    add_completion=False,
+    no_args_is_help=False,
+)
+
+
+def resolve_provider_and_model(
+    *,
+    model_arg: str | None,
+    provider_arg: str | None,
+    env: Mapping[str, str],
+) -> tuple[str, str, str]:
+    """Resolve ``(provider_name, model_id, api_key)`` from CLI flags and env vars.
+
+    Supports both explicit ``--provider`` and ``--model provider/model`` syntax,
+    while preserving OpenRouter model slugs containing ``/`` (e.g.
+    ``anthropic/claude-sonnet-4``) when OpenRouter is the active provider.
+    """
+    raw_model = (model_arg or env.get("MODEL_ID") or "").strip()
+    if not raw_model:
+        raise ValueError(
+            "No model specified. Pass --model <model> or set MODEL_ID in your .env file."
+        )
+
+    explicit_provider = (provider_arg or "").strip().lower()
+    env_provider = env.get("PROVIDER", "").strip().lower()
+
+    if explicit_provider:
+        provider_name = explicit_provider
+        model_id = raw_model
+    elif "/" in raw_model:
+        prefix, rest = raw_model.split("/", 1)
+        prefix_lower = prefix.strip().lower()
+        if prefix_lower in _API_KEY_ENV and rest.strip():
+            if prefix_lower == "openrouter" or (
+                not env_provider and _API_KEY_ENV[prefix_lower] in env
+            ):
+                provider_name = prefix_lower
+                model_id = rest.strip()
+            else:
+                provider_name = env_provider or "openrouter"
+                model_id = raw_model
+        else:
+            provider_name = env_provider or "openrouter"
+            model_id = raw_model
+    else:
+        provider_name = env_provider or "openrouter"
+        model_id = raw_model
+
+    key_var = _API_KEY_ENV.get(provider_name)
+    if key_var is None:
+        supported = ", ".join(sorted(_API_KEY_ENV))
+        raise ValueError(
+            f"Unknown provider {provider_name!r}. Supported providers: {supported}"
+        )
+
+    api_key = env.get(key_var, "").strip()
+    if not api_key:
+        raise ValueError(
+            f"Environment variable {key_var} is required for provider {provider_name!r}."
+        )
+
+    return provider_name, model_id, api_key
+
+
+@app.command()
+def cli(
+    prompt: Annotated[
+        str | None,
+        typer.Option(
+            "--prompt",
+            "-p",
+            help="Run a single non-interactive prompt and exit.",
+        ),
+    ] = None,
+    model: Annotated[
+        str | None,
+        typer.Option(
+            "--model",
+            "-m",
+            help="Model identifier or provider/model (defaults to MODEL_ID env).",
+        ),
+    ] = None,
+    provider: Annotated[
+        str | None,
+        typer.Option(
+            "--provider",
+            help="Explicit provider name (openrouter, openai, anthropic).",
+        ),
+    ] = None,
+    workspace: Annotated[
+        Path | None,
+        typer.Option(
+            "--workspace",
+            "-w",
+            help="Workspace root directory for file and shell tools (default: cwd).",
+        ),
+    ] = None,
+    permission_mode: Annotated[
+        str | None,
+        typer.Option(
+            "--permission-mode",
+            help="Tool permission mode: read_only, ask, workspace, or unrestricted.",
+        ),
+    ] = None,
+    output: Annotated[
+        str,
+        typer.Option(
+            "--output",
+            "-o",
+            help="Headless output format: text or jsonl.",
+        ),
+    ] = "text",
+    system: Annotated[
+        str | None,
+        typer.Option(
+            "--system",
+            help="Optional system prompt.",
+        ),
+    ] = None,
+    max_turns: Annotated[
+        int,
+        typer.Option(
+            "--max-turns",
+            min=1,
+            help="Maximum model turns per run.",
+        ),
+    ] = 10,
+) -> None:
+    """Run Harness interactively or in headless mode (-p / piped stdin)."""
+    load_dotenv()
+    renderer = TerminalRenderer()
+
+    output_fmt = output.strip().lower()
+    if output_fmt not in ("text", "jsonl"):
+        renderer.render_error(
+            f"Invalid --output {output!r}. Choose 'text' or 'jsonl'."
+        )
+        raise typer.Exit(code=EXIT_ERROR)
+
+    raw_mode = (
+        permission_mode or os.environ.get("PERMISSION_MODE") or "workspace"
+    ).strip().lower()
+    if raw_mode not in VALID_PERMISSION_MODES:
+        renderer.render_error(
+            f"Invalid permission mode {raw_mode!r}. "
+            f"Choose from: {', '.join(sorted(VALID_PERMISSION_MODES))}"
+        )
+        raise typer.Exit(code=EXIT_ERROR)
+    mode = cast(PermissionMode, raw_mode)
+
+    try:
+        provider_name, model_id, api_key = resolve_provider_and_model(
+            model_arg=model,
+            provider_arg=provider,
+            env=os.environ,
+        )
+    except ValueError as exc:
+        renderer.render_error(str(exc))
+        raise typer.Exit(code=EXIT_ERROR) from exc
+
+    workspace_path = (workspace if workspace is not None else Path.cwd()).resolve()
+    try:
+        runtime = LocalRuntime(workspace_path)
+    except ValueError as exc:
+        renderer.render_error(str(exc))
+        raise typer.Exit(code=EXIT_ERROR) from exc
+
+    registry = create_default_registry()
+    try:
+        model_provider = registry.create(
+            ProviderConfig(provider=provider_name, api_key=SecretStr(api_key))
+        )
+    except ValueError as exc:
+        renderer.render_error(str(exc))
+        raise typer.Exit(code=EXIT_ERROR) from exc
+
+    tools = register_builtin_tools(ToolRegistry(), runtime)
+
+    # Support piped stdin as automatic headless mode when -p is omitted.
+    headless_prompt = prompt
+    if headless_prompt is None and not sys.stdin.isatty():
+        piped = sys.stdin.read().strip()
+        if piped:
+            headless_prompt = piped
+
+    if headless_prompt is not None:
+        async def _run_once() -> int:
+            policy = PermissionPolicy(mode=mode, approval_handler=None)
+            agent = Agent(
+                provider=model_provider,
+                config=AgentConfig(
+                    model=model_id,
+                    system=system,
+                    budget=ExecutionBudget(max_turns=max_turns),
+                ),
+                tools=tools,
+                permission_policy=policy,
+            )
+            async with model_provider:
+                return await run_headless(
+                    agent,
+                    headless_prompt,
+                    output_format=cast(OutputFormat, output_fmt),
+                )
+
+        try:
+            code = asyncio.run(_run_once())
+        except KeyboardInterrupt:
+            code = EXIT_CANCELLED
+        raise typer.Exit(code=code)
+
+    tui = HarnessTUI(
+        provider=model_provider,
+        provider_name=provider_name,
+        model_id=model_id,
+        runtime=runtime,
+        tools=tools,
+        permission_mode=mode,
+        system=system,
+        max_turns=max_turns,
+    )
+    try:
+        code = asyncio.run(tui.run())
+    except KeyboardInterrupt:
+        code = EXIT_CANCELLED
+    raise typer.Exit(code=code)
+
+
+def main() -> None:
+    app()
