@@ -3089,7 +3089,7 @@ async def test_contract_text_streaming(
   },
   {
     id: "chapter-6-native-tool-calling",
-    chapterNumber: "Part 6 (Current)",
+    chapterNumber: "Part 6",
     title: "Native tool calling, ToolRegistry, and StreamAccumulator",
     tagline:
       "Expose typed Python functions as JSON Schemas, accumulate parallel streamed tool calls, and execute them safely with timeouts and model-friendly error normalization.",
@@ -3648,6 +3648,757 @@ __all__ = [
 
     assert turn2.finish_reason == "stop"
     assert turn2.message.text == "2 + 3 = 5"`,
+      },
+    ],
+  },
+  {
+    id: "chapter-7-core-agent-loop",
+    chapterNumber: "Part 7 (Current)",
+    title: "Core agent loop, execution budgets, retries, and cancellation",
+    tagline:
+      "Wire ModelProvider, StreamAccumulator, and ToolRegistry into an event-driven autonomous Agent with hard budgets, safe retries, and history rollback.",
+    testCount: 218,
+    goal: "Turn the provider and tool layers into a reusable, event-driven Agent runtime that executes multi-step tool calls, enforces hard resource budgets, retries transient failures safely, and preserves valid conversation history on cancellation.",
+    summary:
+      "Part 7 brings the harness to life as an autonomous loop without introducing any graph framework or terminal coupling. Agent.run() is an async generator yielding 10 typed AgentEvent models: streaming live text deltas to consumers while accumulating parallel tool calls, enforcing pre-turn and per-tool execution budgets, retrying transient provider errors only before the first emitted token, and rolling back dangling ToolCallBlocks if interrupted mid-turn.",
+    whatWasBuilt: [
+      "Defined the 10-variant AgentEvent discriminated union (RunStartedEvent, TurnStartedEvent, AgentTextDeltaEvent, MessageCompletedEvent, ToolExecutionStartedEvent, ToolExecutionCompletedEvent, UsageUpdatedEvent, RunCompletedEvent, RunCancelledEvent, RunFailedEvent) and 5-value StopReason in src/harness/agent/events.py.",
+      "Added frozen ExecutionBudget (max_turns, max_tool_calls, max_duration_seconds, max_total_tokens, max_tool_output_chars), frozen AgentConfig (model, system, sampling params, tool_timeout, max_provider_retries, retry_base_delay, budget), and mutable AgentState with cumulative record_usage() in src/harness/agent/state.py.",
+      "Implemented Agent(provider, config, tools=None) in src/harness/agent/loop.py with live text forwarding, sequential tool execution, output truncation to max_tool_output_chars, safe retries honoring Retry-After or exponential backoff, user-message feedback for malformed tool calls, and incomplete_turn_start rollback on mid-turn budget stop or CancelledError.",
+      "Migrated src/harness/cli.py to drive Agent with a session-scoped AgentState and pattern-match AgentEvent variants, and re-exported all 17 harness.agent symbols from src/harness/__init__.py (61 total public exports).",
+      "Added 8 scripted async tests in tests/test_agent_loop.py using a deterministic _ScriptedProvider (bringing the suite to 218 passing tests).",
+    ],
+    keyLearnings: [
+      {
+        title: "Never leave unanswered ToolCallBlocks in history",
+        detail:
+          "Recording incomplete_turn_start before appending an assistant message containing tool calls and deleting state.messages[incomplete_turn_start:] on cancellation or mid-turn budget exhaustion keeps conversation history valid for future OpenAI and Anthropic requests.",
+      },
+      {
+        title: "Retry only before the first side effect or streamed token",
+        detail:
+          "Retrying a 429 or 5xx error is safe only while yielded_text is False and no tools have run. Once partial text reaches the consumer, retrying silently would duplicate output on screen.",
+      },
+      {
+        title: "Async generator orchestration decouples runtime from UI",
+        detail:
+          "Because Agent.run() yields frozen Pydantic events instead of calling print(), the exact same loop drives the terminal CLI, scripted unit tests, or a future web SSE endpoint without changes.",
+      },
+    ],
+    limitationsAtStage: [
+      "Ordering bug on mixed turns found in audit: when a single turn contains both a valid tool call and a malformed tool call, loop.py appends Message.user(...) for the malformed call before Message.tool_result(...) for the valid call, which violates OpenAI's rule that role='tool' messages must immediately follow assistant tool_calls.",
+      "Malformed-only turns append an empty Message.assistant(content=[]) from StreamAccumulator before the user correction message, which OpenAI and Anthropic reject with HTTP 400.",
+      "Turn-1 provider failure, pre-turn budget stop, or Turn-1 cancellation leaves the newly appended Message.user(prompt) orphaned in state.messages; and max_total_tokens checks cumulative session usage while max_turns, max_tool_calls, and max_duration_seconds reset per run.",
+      "max_duration_seconds is checked between turns and tool calls rather than enforced around active provider streams or retry sleeps, and yielding RunCancelledEvent inside except CancelledError prints both '[Run cancelled]' and '[Cancelled]' in cli.py.",
+      "Tool execution is intentionally sequential (not concurrent) and cli.py currently passes an empty ToolRegistry() until Stage 6 built-in coding tools land.",
+    ],
+    bridgeToNext:
+      "The autonomous loop is complete and tested, but the CLI still runs with an empty ToolRegistry. Stage 6 builds the local execution runtime (workspace path confinement, atomic file writes, process-group shell cleanup) and wires built-in coding tools into the agent.",
+    relatedDeepDive: {
+      id: "core-agent-loop",
+      label: "Inside the core agent loop: budgets, safe retries, and rollback invariants",
+    },
+    files: [
+      {
+        path: "src/harness/agent/events.py",
+        language: "python",
+        change: "added",
+        summary: "10 frozen Pydantic AgentEvent models (discriminated on type) and 5-value StopReason.",
+        code: `from typing import Annotated, Literal
+
+from pydantic import Field
+
+from harness.types import (
+    FrozenModel,
+    Message,
+    ToolCallBlock,
+    ToolResultBlock,
+    Usage,
+)
+
+StopReason = Literal[
+    "completed",
+    "max_turns",
+    "max_tool_calls",
+    "max_duration",
+    "max_tokens",
+]
+
+
+class RunStartedEvent(FrozenModel):
+    type: Literal["run_started"] = "run_started"
+    run_id: str
+    session_id: str
+    model: str
+
+
+class TurnStartedEvent(FrozenModel):
+    type: Literal["turn_started"] = "turn_started"
+    run_id: str
+    turn: int
+
+
+class AgentTextDeltaEvent(FrozenModel):
+    type: Literal["text_delta"] = "text_delta"
+    run_id: str
+    turn: int
+    text: str
+
+
+class MessageCompletedEvent(FrozenModel):
+    type: Literal["message_completed"] = "message_completed"
+    run_id: str
+    turn: int
+    message: Message
+    finish_reason: str | None = None
+
+
+class ToolExecutionStartedEvent(FrozenModel):
+    type: Literal["tool_execution_started"] = "tool_execution_started"
+    run_id: str
+    turn: int
+    tool_call: ToolCallBlock
+
+
+class ToolExecutionCompletedEvent(FrozenModel):
+    type: Literal["tool_execution_completed"] = "tool_execution_completed"
+    run_id: str
+    turn: int
+    tool_name: str
+    result: ToolResultBlock
+
+
+class UsageUpdatedEvent(FrozenModel):
+    type: Literal["usage_updated"] = "usage_updated"
+    run_id: str
+    turn: int
+    turn_usage: Usage
+    total_usage: Usage
+
+
+class RunCompletedEvent(FrozenModel):
+    type: Literal["run_completed"] = "run_completed"
+    run_id: str
+    final_message: Message | None = None
+    stop_reason: StopReason = "completed"
+    turns: int = 0
+    total_usage: Usage = Field(
+        default_factory=lambda: Usage(
+            prompt_tokens=0, completion_tokens=0, total_tokens=0
+        )
+    )
+
+
+class RunCancelledEvent(FrozenModel):
+    type: Literal["run_cancelled"] = "run_cancelled"
+    run_id: str
+    turns: int = 0
+    total_usage: Usage = Field(
+        default_factory=lambda: Usage(
+            prompt_tokens=0, completion_tokens=0, total_tokens=0
+        )
+    )
+
+
+class RunFailedEvent(FrozenModel):
+    type: Literal["run_failed"] = "run_failed"
+    run_id: str
+    error: str
+    retryable: bool = False
+
+
+AgentEvent = Annotated[
+    RunStartedEvent
+    | TurnStartedEvent
+    | AgentTextDeltaEvent
+    | MessageCompletedEvent
+    | ToolExecutionStartedEvent
+    | ToolExecutionCompletedEvent
+    | UsageUpdatedEvent
+    | RunCompletedEvent
+    | RunCancelledEvent
+    | RunFailedEvent,
+    Field(discriminator="type"),
+]`,
+      },
+      {
+        path: "src/harness/agent/state.py",
+        language: "python",
+        change: "added",
+        summary: "Frozen ExecutionBudget and AgentConfig alongside mutable AgentState with usage accumulation.",
+        code: `from dataclasses import dataclass, field
+from typing import Literal
+from uuid import uuid4
+
+from pydantic import Field
+
+from harness.types import FrozenModel, Message, Usage
+
+RunStatus = Literal[
+    "idle",
+    "running",
+    "completed",
+    "budget_exceeded",
+    "cancelled",
+    "failed",
+]
+
+
+def _new_id() -> str:
+    return uuid4().hex
+
+
+def _zero_usage() -> Usage:
+    return Usage(prompt_tokens=0, completion_tokens=0, total_tokens=0)
+
+
+class ExecutionBudget(FrozenModel):
+    """Hard limits that prevent runaway agent loops."""
+
+    max_turns: int = Field(default=10, gt=0)
+    max_tool_calls: int = Field(default=25, gt=0)
+    max_duration_seconds: float | None = Field(default=None, gt=0)
+    max_total_tokens: int | None = Field(default=None, gt=0)
+    max_tool_output_chars: int = Field(default=16_000, gt=0)
+
+
+class AgentConfig(FrozenModel):
+    """Configuration for an Agent run."""
+
+    model: str = Field(min_length=1)
+    system: str | None = None
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    max_tokens: int | None = Field(default=None, gt=0)
+    tool_timeout: float | None = Field(default=30.0, gt=0)
+    max_provider_retries: int = Field(default=2, ge=0)
+    retry_base_delay: float = Field(default=0.5, ge=0.0)
+    budget: ExecutionBudget = Field(default_factory=ExecutionBudget)
+
+
+@dataclass
+class AgentState:
+    """Mutable execution state tracked across an agent run."""
+
+    session_id: str = field(default_factory=_new_id)
+    run_id: str = field(default_factory=_new_id)
+    messages: list[Message] = field(default_factory=list)
+    status: RunStatus = "idle"
+    turns: int = 0
+    tool_calls_executed: int = 0
+    total_usage: Usage = field(default_factory=_zero_usage)
+
+    def record_usage(self, usage: Usage | None) -> Usage:
+        """Add one turn's token usage into total_usage and return the new total."""
+        if usage is None:
+            return self.total_usage
+
+        prompt = (self.total_usage.prompt_tokens or 0) + (usage.prompt_tokens or 0)
+        completion = (self.total_usage.completion_tokens or 0) + (
+            usage.completion_tokens or 0
+        )
+        added_total = usage.total_tokens
+        if added_total is None:
+            added_total = (usage.prompt_tokens or 0) + (usage.completion_tokens or 0)
+        total = (self.total_usage.total_tokens or 0) + added_total
+
+        self.total_usage = Usage(
+            prompt_tokens=prompt,
+            completion_tokens=completion,
+            total_tokens=total,
+        )
+        return self.total_usage`,
+      },
+      {
+        path: "src/harness/agent/loop.py",
+        language: "python",
+        change: "added",
+        summary: "Event-driven Agent loop orchestrating streaming, retries, budgets, tool calls, and rollback.",
+        code: `import asyncio
+import time
+from collections.abc import AsyncIterator
+from contextlib import aclosing
+from uuid import uuid4
+
+from harness.agent.events import (
+    AgentEvent,
+    AgentTextDeltaEvent,
+    MessageCompletedEvent,
+    RunCancelledEvent,
+    RunCompletedEvent,
+    RunFailedEvent,
+    RunStartedEvent,
+    StopReason,
+    ToolExecutionCompletedEvent,
+    ToolExecutionStartedEvent,
+    TurnStartedEvent,
+    UsageUpdatedEvent,
+)
+from harness.agent.state import AgentConfig, AgentState, ExecutionBudget
+from harness.provider.base import ModelProvider, ProviderError
+from harness.tools.accumulator import AccumulatedResponse, StreamAccumulator
+from harness.tools.registry import ToolRegistry
+from harness.types import (
+    Message,
+    ModelRequest,
+    TextDeltaEvent,
+    ToolResultBlock,
+)
+
+_TRUNCATION_SUFFIX = "\\n...[truncated]"
+
+
+def _truncate_tool_result(
+    result: ToolResultBlock,
+    max_chars: int,
+) -> ToolResultBlock:
+    """Keep huge tool outputs from blowing up the context window."""
+    if len(result.content) <= max_chars:
+        return result
+    truncated = result.content[:max_chars] + _TRUNCATION_SUFFIX
+    return ToolResultBlock(
+        tool_call_id=result.tool_call_id,
+        content=truncated,
+        is_error=result.is_error,
+    )
+
+
+def _check_pre_turn_budget(
+    *,
+    turns_used: int,
+    started_at: float,
+    total_tokens: int,
+    budget: ExecutionBudget,
+) -> StopReason | None:
+    """Return a StopReason if any pre-turn budget is exhausted, else None."""
+    if turns_used >= budget.max_turns:
+        return "max_turns"
+    if (
+        budget.max_duration_seconds is not None
+        and (time.monotonic() - started_at) >= budget.max_duration_seconds
+    ):
+        return "max_duration"
+    if (
+        budget.max_total_tokens is not None
+        and total_tokens >= budget.max_total_tokens
+    ):
+        return "max_tokens"
+    return None
+
+
+def _check_tool_budget(
+    *,
+    tool_calls_used: int,
+    started_at: float,
+    budget: ExecutionBudget,
+) -> StopReason | None:
+    """Check budgets right before running each individual tool call."""
+    if tool_calls_used >= budget.max_tool_calls:
+        return "max_tool_calls"
+    if (
+        budget.max_duration_seconds is not None
+        and (time.monotonic() - started_at) >= budget.max_duration_seconds
+    ):
+        return "max_duration"
+    return None
+
+
+def _retry_delay(exc: ProviderError, attempt: int, base_delay: float) -> float:
+    """Honor Retry-After header if present, otherwise exponential backoff."""
+    if exc.retry_after is not None:
+        return max(0.0, exc.retry_after)
+    return base_delay * (2**attempt)
+
+
+class Agent:
+    """Provider-agnostic, event-driven agent loop."""
+
+    def __init__(
+        self,
+        provider: ModelProvider,
+        config: AgentConfig,
+        *,
+        tools: ToolRegistry | None = None,
+    ) -> None:
+        self._provider = provider
+        self._config = config
+        self._tools = tools if tools is not None else ToolRegistry()
+
+    async def run(
+        self,
+        prompt: str,
+        *,
+        state: AgentState | None = None,
+    ) -> AsyncIterator[AgentEvent]:
+        state = state if state is not None else AgentState()
+        run_id = uuid4().hex
+        state.run_id = run_id
+        state.status = "running"
+
+        started_at = time.monotonic()
+        budget = self._config.budget
+        run_turns = 0
+        run_tool_calls = 0
+        last_message: Message | None = None
+        incomplete_turn_start: int | None = None
+
+        state.messages.append(Message.user(prompt))
+        yield RunStartedEvent(
+            run_id=run_id,
+            session_id=state.session_id,
+            model=self._config.model,
+        )
+
+        try:
+            while True:
+                total_tokens = state.total_usage.total_tokens or 0
+                stop_reason = _check_pre_turn_budget(
+                    turns_used=run_turns,
+                    started_at=started_at,
+                    total_tokens=total_tokens,
+                    budget=budget,
+                )
+                if stop_reason is not None:
+                    state.status = "budget_exceeded"
+                    yield RunCompletedEvent(
+                        run_id=run_id,
+                        final_message=last_message,
+                        stop_reason=stop_reason,
+                        turns=run_turns,
+                        total_usage=state.total_usage,
+                    )
+                    return
+
+                run_turns += 1
+                state.turns += 1
+                yield TurnStartedEvent(run_id=run_id, turn=run_turns)
+
+                request = ModelRequest(
+                    model=self._config.model,
+                    messages=list(state.messages),
+                    system=self._config.system,
+                    temperature=self._config.temperature,
+                    max_tokens=self._config.max_tokens,
+                    tools=self._tools.to_specs(),
+                )
+
+                response: AccumulatedResponse | None = None
+                for attempt in range(self._config.max_provider_retries + 1):
+                    acc = StreamAccumulator()
+                    yielded_text = False
+                    try:
+                        async with aclosing(self._provider.stream(request)) as events:
+                            async for event in events:
+                                acc.feed(event)
+                                if isinstance(event, TextDeltaEvent) and event.text:
+                                    yielded_text = True
+                                    yield AgentTextDeltaEvent(
+                                        run_id=run_id,
+                                        turn=run_turns,
+                                        text=event.text,
+                                    )
+                        response = acc.build()
+                        break
+                    except ProviderError as exc:
+                        can_retry = (
+                            exc.retryable
+                            and not yielded_text
+                            and attempt < self._config.max_provider_retries
+                        )
+                        if can_retry:
+                            delay = _retry_delay(
+                                exc, attempt, self._config.retry_base_delay
+                            )
+                            if delay > 0:
+                                await asyncio.sleep(delay)
+                            continue
+
+                        state.status = "failed"
+                        yield RunFailedEvent(
+                            run_id=run_id,
+                            error=exc.message,
+                            retryable=exc.retryable,
+                        )
+                        return
+
+                assert response is not None
+
+                if response.error is not None:
+                    state.status = "failed"
+                    yield RunFailedEvent(
+                        run_id=run_id,
+                        error=response.error.message,
+                        retryable=False,
+                    )
+                    return
+
+                if response.usage is not None:
+                    total = state.record_usage(response.usage)
+                    yield UsageUpdatedEvent(
+                        run_id=run_id,
+                        turn=run_turns,
+                        turn_usage=response.usage,
+                        total_usage=total,
+                    )
+
+                has_tools = bool(response.tool_calls or response.malformed_tool_calls)
+                if has_tools:
+                    incomplete_turn_start = len(state.messages)
+
+                state.messages.append(response.message)
+                last_message = response.message
+                yield MessageCompletedEvent(
+                    run_id=run_id,
+                    turn=run_turns,
+                    message=response.message,
+                    finish_reason=response.finish_reason,
+                )
+
+                if not has_tools:
+                    state.status = "completed"
+                    yield RunCompletedEvent(
+                        run_id=run_id,
+                        final_message=response.message,
+                        stop_reason="completed",
+                        turns=run_turns,
+                        total_usage=state.total_usage,
+                    )
+                    return
+
+                for malformed in response.malformed_tool_calls:
+                    error_result = _truncate_tool_result(
+                        malformed.to_tool_result(),
+                        budget.max_tool_output_chars,
+                    )
+                    state.messages.append(Message.user(error_result.content))
+                    yield ToolExecutionCompletedEvent(
+                        run_id=run_id,
+                        turn=run_turns,
+                        tool_name=malformed.name,
+                        result=error_result,
+                    )
+
+                for call in response.tool_calls:
+                    tool_stop = _check_tool_budget(
+                        tool_calls_used=run_tool_calls,
+                        started_at=started_at,
+                        budget=budget,
+                    )
+                    if tool_stop is not None:
+                        if incomplete_turn_start is not None:
+                            del state.messages[incomplete_turn_start:]
+                            incomplete_turn_start = None
+                        state.status = "budget_exceeded"
+                        yield RunCompletedEvent(
+                            run_id=run_id,
+                            final_message=last_message,
+                            stop_reason=tool_stop,
+                            turns=run_turns,
+                            total_usage=state.total_usage,
+                        )
+                        return
+
+                    yield ToolExecutionStartedEvent(
+                        run_id=run_id,
+                        turn=run_turns,
+                        tool_call=call,
+                    )
+
+                    result = await self._tools.execute(
+                        call, default_timeout=self._config.tool_timeout
+                    )
+                    result = _truncate_tool_result(result, budget.max_tool_output_chars)
+
+                    run_tool_calls += 1
+                    state.tool_calls_executed += 1
+                    state.messages.append(Message.tool_result(result))
+
+                    yield ToolExecutionCompletedEvent(
+                        run_id=run_id,
+                        turn=run_turns,
+                        tool_name=call.name,
+                        result=result,
+                    )
+
+                incomplete_turn_start = None
+
+        except asyncio.CancelledError:
+            if incomplete_turn_start is not None:
+                del state.messages[incomplete_turn_start:]
+            state.status = "cancelled"
+            yield RunCancelledEvent(
+                run_id=run_id,
+                turns=run_turns,
+                total_usage=state.total_usage,
+            )
+            raise`,
+      },
+      {
+        path: "src/harness/cli.py",
+        language: "python",
+        change: "modified",
+        summary: "CLI migrated from raw provider.stream() to driving Agent + persistent AgentState.",
+        code: `import asyncio
+import os
+from contextlib import aclosing
+
+from dotenv import load_dotenv
+from pydantic import SecretStr
+
+from harness.agent import (
+    Agent,
+    AgentConfig,
+    AgentState,
+    AgentTextDeltaEvent,
+    RunCancelledEvent,
+    RunCompletedEvent,
+    RunFailedEvent,
+    ToolExecutionCompletedEvent,
+    ToolExecutionStartedEvent,
+)
+from harness.provider import ProviderConfig, create_default_registry
+from harness.tools import ToolRegistry
+
+_API_KEY_ENV = {
+    "openrouter": "OPENROUTER_API_KEY",
+    "openai": "OPENAI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+}
+
+
+async def _run() -> None:
+    load_dotenv()
+
+    provider_name = os.environ.get("PROVIDER", "openrouter").strip().lower()
+    api_key_env = _API_KEY_ENV.get(provider_name, "OPENROUTER_API_KEY")
+
+    try:
+        api_key = os.environ[api_key_env]
+        model_id = os.environ["MODEL_ID"]
+    except KeyError as e:
+        print(
+            f"Environment variable {e} not found. Please set it in your .env file."
+        )
+        return
+
+    registry = create_default_registry()
+    try:
+        provider = registry.create(
+            ProviderConfig(provider=provider_name, api_key=SecretStr(api_key))
+        )
+    except ValueError as e:
+        print(f"Configuration error: {e}")
+        return
+
+    agent = Agent(
+        provider=provider,
+        config=AgentConfig(model=model_id),
+        tools=ToolRegistry(),
+    )
+    state = AgentState()
+
+    async with provider:
+        print(
+            f"Connected to {provider.name} ({model_id}). "
+            "Type your prompt and press Enter. Type 'exit' to quit."
+        )
+
+        while True:
+            try:
+                prompt = input("\\nEnter your prompt (or 'exit' to quit): ")
+            except (KeyboardInterrupt, EOFError):
+                print("\\nExiting.")
+                break
+            if prompt.lower() == "exit":
+                break
+            if not prompt.strip():
+                continue
+
+            printed_header = False
+            try:
+                async with aclosing(agent.run(prompt, state=state)) as events:
+                    async for event in events:
+                        match event:
+                            case AgentTextDeltaEvent(text=text):
+                                if not printed_header:
+                                    print("\\nModel response: ", end="", flush=True)
+                                    printed_header = True
+                                print(text, end="", flush=True)
+                            case ToolExecutionStartedEvent(tool_call=call):
+                                if printed_header:
+                                    print()
+                                    printed_header = False
+                                print(f"\\n[Tool] {call.name}({call.arguments})")
+                            case ToolExecutionCompletedEvent(
+                                tool_name=name, result=res
+                            ):
+                                status = "error" if res.is_error else "ok"
+                                print(f"[Tool {name}: {status}]")
+                            case RunCompletedEvent(stop_reason=reason):
+                                if printed_header:
+                                    print()
+                                if reason != "completed":
+                                    print(f"\\n[Stopped: {reason}]")
+                            case RunFailedEvent(error=err):
+                                print(f"\\nRun failed: {err}")
+                            case RunCancelledEvent():
+                                print("\\n[Run cancelled]")
+            except asyncio.CancelledError:
+                print("\\n[Cancelled]")
+                raise
+
+
+def main() -> None:
+    asyncio.run(_run())
+
+
+if __name__ == "__main__":
+    main()`,
+      },
+      {
+        path: "tests/test_agent_loop.py (excerpt)",
+        language: "python",
+        change: "added",
+        summary: "Deterministic _ScriptedProvider tests for retries, budgets, and mid-tool cancellation rollback.",
+        code: `async def test_cancellation_during_tool_execution_preserves_valid_state() -> None:
+    tool_started = asyncio.Event()
+
+    async def hang_forever(_: EmptyArgs) -> str:
+        tool_started.set()
+        await asyncio.Event().wait()
+        return "unreachable"
+
+    reg = ToolRegistry()
+    reg.register(Tool(name="hang", description="", args_model=EmptyArgs, handler=hang_forever))
+
+    provider = _ScriptedProvider(
+        [
+            [
+                ToolCallStartEvent(id="c1", name="hang"),
+                ToolCallEndEvent(id="c1"),
+                MessageEndEvent(finish_reason="tool_use"),
+            ]
+        ]
+    )
+    state = AgentState()
+    agent = Agent(provider, AgentConfig(model="m"), tools=reg)
+    received: list[AgentEvent] = []
+
+    async def runner() -> None:
+        async with aclosing(agent.run("run hang", state=state)) as stream:
+            async for ev in stream:
+                received.append(ev)
+
+    task = asyncio.create_task(runner())
+    await tool_started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert state.status == "cancelled"
+    assert any(isinstance(e, RunCancelledEvent) for e in received)
+    # Assistant message with unanswered ToolCallBlock was rolled back cleanly
+    assert len(state.messages) == 1
+    assert state.messages[0].role == "user"`,
       },
     ],
   },

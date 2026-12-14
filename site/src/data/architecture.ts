@@ -12,9 +12,29 @@ export const MODULES: ModuleSpec[] = [
     layer: "Package Root",
     visibility: "Public API",
     responsibilities: [
-      "Re-exports 45 public symbols spanning domain types, ToolSpec, protocols, exceptions, OpenAI/Anthropic adapters, ProviderRegistry, harness.tools (Tool, ToolRegistry, StreamAccumulator, accumulate_stream), and backward-compatible LLMClient/StreamError.",
+      "Re-exports 61 public symbols spanning harness.agent (17), harness.types (19), harness.provider (17), harness.tools (6), and backward-compatible LLMClient/StreamError (2).",
     ],
-    exports: ["ModelProvider", "ProviderRegistry", "Tool", "ToolRegistry", "StreamAccumulator", "... (45 symbols)"],
+    exports: ["Agent", "AgentConfig", "AgentState", "AgentEvent", "ModelProvider", "ToolRegistry", "... (61 symbols)"],
+  },
+  {
+    path: "src/harness/agent/loop.py",
+    layer: "Layer 4: Agent Runtime",
+    visibility: "Public API",
+    responsibilities: [
+      "Implements event-driven Agent(provider, config, tools=None) with async def run(prompt, *, state=None) -> AsyncIterator[AgentEvent].",
+      "Forwards TextDeltaEvent live while feeding StreamAccumulator, enforces pre-turn and per-tool budgets, performs safe pre-output retries, truncates tool outputs, and rolls back incomplete_turn_start on interruption.",
+    ],
+    exports: ["Agent"],
+  },
+  {
+    path: "src/harness/agent/state.py & events.py",
+    layer: "Layer 4: State & Events",
+    visibility: "Public API",
+    responsibilities: [
+      "Defines frozen ExecutionBudget and AgentConfig alongside mutable AgentState (session_id, run_id, messages, status, turns, tool_calls_executed, total_usage, record_usage()).",
+      "Defines the 10-variant AgentEvent discriminated union and 5-value StopReason ('completed', 'max_turns', 'max_tool_calls', 'max_duration', 'max_tokens').",
+    ],
+    exports: ["AgentState", "AgentConfig", "ExecutionBudget", "AgentEvent", "StopReason", "RunStatus"],
   },
   {
     path: "src/harness/types.py",
@@ -22,87 +42,48 @@ export const MODULES: ModuleSpec[] = [
     visibility: "Public API",
     responsibilities: [
       "Defines immutable Pydantic v2 models (FrozenModel) for cross-provider messages, tool specs, and streaming events.",
-      "Provides ContentBlock and 8-variant StreamEvent discriminated unions, Usage with AliasChoices for OpenAI/Anthropic token field names, ToolSpec, ModelRequest (with tools: list[ToolSpec]), and ModelMetadata.",
+      "Provides ContentBlock and 8-variant StreamEvent discriminated unions, Usage with AliasChoices for OpenAI/Anthropic token field names, ToolSpec, ModelRequest, and ModelMetadata.",
     ],
     exports: ["Message", "ContentBlock", "StreamEvent", "Usage", "ToolSpec", "ModelRequest", "ModelMetadata"],
   },
   {
-    path: "src/harness/tools/base.py",
-    layer: "Layer 3: Tools",
+    path: "src/harness/tools/base.py, registry.py & accumulator.py",
+    layer: "Layer 3: Tools & Stream Assembly",
     visibility: "Public API",
     responsibilities: [
-      "Defines frozen slotted Tool dataclass pairing a Pydantic BaseModel (args_model) with a sync or async handler and optional timeout.",
-      "Enforces name regex (^[a-zA-Z0-9_-]{1,64}$), BaseModel subclass, and timeout > 0 invariants; derives .spec via args_model.model_json_schema(); normalizes outputs via _normalize_output().",
+      "Tool pairs a Pydantic BaseModel (args_model) with sync/async handlers and derives ToolSpec from model_json_schema().",
+      "ToolRegistry runs tools with sorted specs, asyncio.to_thread sync offloading, timeouts, error normalization into ToolResultBlock(is_error=True), and CancelledError propagation.",
+      "StreamAccumulator reassembles interleaved text deltas, parallel tool calls, and split usage into immutable AccumulatedResponse objects.",
     ],
-    exports: ["Tool"],
+    exports: ["Tool", "ToolRegistry", "StreamAccumulator", "AccumulatedResponse", "MalformedToolCall", "accumulate_stream()"],
   },
   {
-    path: "src/harness/tools/registry.py",
-    layer: "Layer 3: Tools",
+    path: "src/harness/provider/base.py, exceptions.py & registry.py",
+    layer: "Layer 3: Contracts, Errors & Registry",
     visibility: "Public API",
     responsibilities: [
-      "Stores Tools with duplicate protection, deterministic sorted list_tools() and to_specs(), and safe async execute(call, default_timeout=...).",
-      "Offloads sync handlers via asyncio.to_thread for timeout enforcement, normalizes recoverable failures into ToolResultBlock(is_error=True), and lets asyncio.CancelledError propagate untouched.",
+      "Defines @runtime_checkable ModelProvider (plain def stream -> AsyncIterator[StreamEvent]), optional MetadataProvider, and the 8-class ProviderError hierarchy.",
+      "Provides ProviderConfig (SecretStr API keys), ProviderRegistry, and create_default_registry() ('openai', 'openrouter', 'anthropic').",
     ],
-    exports: ["ToolRegistry"],
+    exports: ["ModelProvider", "MetadataProvider", "ProviderError", "ProviderConfig", "ProviderRegistry", "create_default_registry()"],
   },
   {
-    path: "src/harness/tools/accumulator.py",
-    layer: "Layer 3: Stream Assembly",
+    path: "src/harness/provider/openai.py & anthropic.py",
+    layer: "Layer 2: Provider Adapters",
     visibility: "Public API",
     responsibilities: [
-      "Pure StreamAccumulator state machine and accumulate_stream() helper returning immutable AccumulatedResponse objects.",
-      "Reassembles interleaved text deltas, parallel tool calls keyed by call_id, empty '' args as {}, split usage counts, and MalformedToolCall records.",
+      "OpenAICompatibleProvider (/chat/completions, function.parameters, _StreamNormalizer) + openrouter_provider().",
+      "AnthropicProvider (/v1/messages, x-api-key, top-level system, role merging, input_schema, _AnthropicStreamNormalizer).",
     ],
-    exports: ["StreamAccumulator", "AccumulatedResponse", "MalformedToolCall", "accumulate_stream()"],
-  },
-  {
-    path: "src/harness/provider/base.py & exceptions.py",
-    layer: "Layer 3: Contracts & Errors",
-    visibility: "Public API",
-    responsibilities: [
-      "Defines @runtime_checkable ModelProvider (plain def stream -> AsyncIterator[StreamEvent]) and optional MetadataProvider protocols.",
-      "Defines the 8-class ProviderError hierarchy (AuthenticationError, RateLimitError, ProviderUnavailableError, ProviderConnectionError, InvalidRequestError, ContextLengthError, UnsupportedCapabilityError) with retryable and retry_after metadata.",
-    ],
-    exports: ["ModelProvider", "MetadataProvider", "ProviderError", "RateLimitError", "... (8 errors)"],
-  },
-  {
-    path: "src/harness/provider/openai.py",
-    layer: "Layer 2: OpenAI / OpenRouter Adapter",
-    visibility: "Public API",
-    responsibilities: [
-      "Translates ModelRequest (including tools as type='function' with parameters) to OpenAI /chat/completions JSON.",
-      "Normalizes streaming text and indexed tool_calls via pure _StreamNormalizer, buffers HTTP 4xx/5xx error bodies inside client.stream(), and exposes openrouter_provider().",
-    ],
-    exports: ["OpenAICompatibleProvider", "openrouter_provider()", "message_to_openai()"],
-  },
-  {
-    path: "src/harness/provider/anthropic.py",
-    layer: "Layer 2: Anthropic Adapter",
-    visibility: "Public API",
-    responsibilities: [
-      "Translates ModelRequest (including tools with input_schema) to /v1/messages with x-api-key and anthropic-version headers, top-level system extraction, default max_tokens=4096, and consecutive same-role merging.",
-      "Normalizes typed SSE events (message_start, content_block_*, message_delta, message_stop, ping, error) and merges split input/output token counts via pure _AnthropicStreamNormalizer.",
-    ],
-    exports: ["AnthropicProvider"],
-  },
-  {
-    path: "src/harness/provider/registry.py",
-    layer: "Layer 3: Registry",
-    visibility: "Public API",
-    responsibilities: [
-      "Provides ProviderConfig with SecretStr API key masking and normalized provider names.",
-      "Maps provider names ('openai', 'openrouter', 'anthropic') to factory functions via ProviderRegistry and create_default_registry().",
-    ],
-    exports: ["ProviderConfig", "ProviderRegistry", "ProviderFactory", "create_default_registry()"],
+    exports: ["OpenAICompatibleProvider", "openrouter_provider()", "AnthropicProvider"],
   },
   {
     path: "src/harness/cli.py",
-    layer: "Layer 4: Consumer",
+    layer: "Layer 5: Consumer",
     visibility: "CLI Consumer",
     responsibilities: [
       "Entry point for the `harness` console script (`harness = 'harness.cli:main'`).",
-      "Zero httpx imports: creates a provider via create_default_registry(), sends ModelRequest, pattern-matches StreamEvent (TextDeltaEvent, ProviderErrorEvent, MessageEndEvent), and handles cancellation and rollback.",
+      "Drives Agent with a session-scoped AgentState and pattern-matches AgentEvent variants (AgentTextDeltaEvent, ToolExecutionStartedEvent, ToolExecutionCompletedEvent, RunCompletedEvent, RunFailedEvent, RunCancelledEvent).",
     ],
     exports: ["main()", "_run()"],
   },
@@ -126,13 +107,13 @@ export const MODULES: ModuleSpec[] = [
     exports: ["LLMClient", "StreamError", "parse_stream_payload()"],
   },
   {
-    path: "tests/ (10 test suites)",
+    path: "tests/ (11 test suites)",
     layer: "Verification",
     visibility: "Test Suite",
     responsibilities: [
-      "210 deterministic offline tests (0.61s runtime) covering types, tools, registry, accumulator, protocols, exceptions, OpenAI adapter, Anthropic adapter, SSE parser, legacy client, and cross-provider contract tests.",
+      "218 deterministic offline tests covering the agent loop, types, tools, registry, accumulator, protocols, exceptions, OpenAI adapter, Anthropic adapter, SSE parser, legacy client, and cross-provider contract tests.",
     ],
-    exports: ["210 passing tests"],
+    exports: ["218 passing tests"],
   },
 ];
 
@@ -170,27 +151,34 @@ export const ROADMAP_BRIDGE: RoadmapMilestone[] = [
     title: "Type system, ModelProvider protocol, OpenAI/Anthropic adapters, and registry",
     status: "Completed",
     summary:
-      "Immutable Pydantic v2 Message/StreamEvent unions, structural ModelProvider protocol, 8-class ProviderError hierarchy, OpenAI/OpenRouter and Anthropic adapters, ProviderRegistry, vendor-blind CLI, and shared contract tests.",
+      "Immutable Pydantic v2 Message/StreamEvent unions, structural ModelProvider protocol, 8-class ProviderError hierarchy, OpenAI/OpenRouter and Anthropic adapters, ProviderRegistry, and shared contract tests.",
   },
   {
     stage: "Stage 4",
     title: "Native tool calling, ToolRegistry, and StreamAccumulator",
     status: "Completed",
     summary:
-      "ToolSpec on ModelRequest with OpenAI/Anthropic serialization, Pydantic-backed Tool definitions, ToolRegistry with sync thread offloading, timeouts, and error normalization, plus StreamAccumulator for parallel tool calls (210 passing tests).",
+      "ToolSpec on ModelRequest with OpenAI/Anthropic serialization, Pydantic-backed Tool definitions, ToolRegistry with sync thread offloading, timeouts, and error normalization, plus StreamAccumulator for parallel tool calls.",
   },
   {
     stage: "Stage 5",
-    title: "Core agent loop and event-driven multi-turn runtime",
-    status: "Next",
+    title: "Core agent loop, execution budgets, retries, and cancellation rollback",
+    status: "Completed",
     summary:
-      "Combine ModelProvider, StreamAccumulator, and ToolRegistry into a multi-turn think/act/observe agent loop with iteration limits, state transitions, and task cancellation.",
+      "Event-driven Agent runtime emitting 10 typed AgentEvents, ExecutionBudget enforcement, pre-output provider retries, output truncation, incomplete_turn_start rollback, CLI migration, and 218 passing offline tests.",
   },
   {
-    stage: "Stage 6+",
-    title: "Runtime permissions, persistence, context compaction, and MCP/ACP",
+    stage: "Stage 6",
+    title: "Local execution runtime and built-in coding tools",
+    status: "Next",
+    summary:
+      "Workspace-confined Runtime protocol and LocalRuntime (path resolution, atomic writes, process-group shell timeouts) plus built-in coding tools (read_file, write_file, edit_file, list_files, grep, shell).",
+  },
+  {
+    stage: "Stage 7+",
+    title: "Permissions, session persistence, context compaction, and MCP/ACP",
     status: "Planned",
     summary:
-      "Human-in-the-loop approval hooks, JSONL session history persistence, context window compaction, and external tool server integrations.",
+      "Human-in-the-loop approval hooks, JSONL session persistence, context window compaction, and external tool server protocols.",
   },
 ];

@@ -10,10 +10,10 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
     <article className="prose">
       <h1 className="page-title">Architecture and evolution roadmap</h1>
       <p className="page-lead">
-        A complete inventory of every module in the repository after Stage 4, the
-        boundary between public APIs and internal wire helpers, and how the
-        multi-provider streaming and tool-calling layers converge into Stage 5's
-        core agent loop.
+        A complete inventory of every module in the repository after Stage 5, the
+        boundary between public APIs and internal wire helpers, and how the core
+        agent loop connects into Stage 6's local execution runtime and built-in
+        coding tools.
       </p>
 
       <ArchitectureDiagram />
@@ -21,11 +21,10 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
       <h2 className="section-heading">Module inventory</h2>
       <p>
         Every file under <code>src/harness/</code> and <code>tests/</code> owns one
-        narrow responsibility. Stage 4 adds <code>src/harness/tools/</code>{" "}
-        (<code>Tool</code>, <code>ToolRegistry</code>, <code>StreamAccumulator</code>)
-        and extends <code>types.py</code> and both provider adapters with{" "}
-        <code>ToolSpec</code> serialization while keeping <code>sse.py</code>{" "}
-        unchanged.
+        narrow responsibility. Stage 5 adds <code>src/harness/agent/</code>{" "}
+        (<code>Agent</code>, <code>AgentState</code>, <code>ExecutionBudget</code>,
+        and 10 <code>AgentEvent</code> models) and migrates{" "}
+        <code>src/harness/cli.py</code> to consume <code>AgentEvent</code>s directly.
       </p>
 
       <div className="table-wrap">
@@ -98,14 +97,14 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
               </td>
             </tr>
             <tr>
-              <td style={{ fontWeight: 500 }}>Schemas &amp; Tool Validation</td>
+              <td style={{ fontWeight: 500 }}>Schemas, Events &amp; Budgets</td>
               <td className="mono">pydantic&gt;=2.14.4</td>
               <td>
                 Powers <code>FrozenModel</code>, O(1) discriminated unions for{" "}
-                <code>ContentBlock</code> and <code>StreamEvent</code>,{" "}
-                <code>AliasChoices</code> on <code>Usage</code>,{" "}
-                <code>SecretStr</code> API key masking, and single-source JSON
-                Schema generation + runtime argument validation on <code>Tool</code>.
+                <code>ContentBlock</code>, <code>StreamEvent</code>, and{" "}
+                <code>AgentEvent</code>, <code>AliasChoices</code> on{" "}
+                <code>Usage</code>, <code>ExecutionBudget</code> validation, and{" "}
+                <code>Tool</code> JSON Schema generation.
               </td>
             </tr>
             <tr>
@@ -122,7 +121,7 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
               <td style={{ fontWeight: 500 }}>Quality &amp; Tests</td>
               <td className="mono">pytest, pytest-asyncio, ruff</td>
               <td>
-                210 offline tests running in 0.61s with{" "}
+                218 offline tests across 11 suites with{" "}
                 <code>asyncio_mode = "auto"</code>, function-scoped event loops, and{" "}
                 <code>line-length = 88</code> formatting.
               </td>
@@ -131,14 +130,12 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
         </table>
       </div>
 
-      <h2 className="section-heading">Roadmap bridge: Stage 0 through Stage 6+</h2>
+      <h2 className="section-heading">Roadmap bridge: Stage 0 through Stage 7+</h2>
       <p>
-        With Stage 4 complete, all building blocks of an agent turn exist as
-        independent, tested components: <code>ModelProvider</code> streams events,{" "}
-        <code>StreamAccumulator</code> turns them into an assistant{" "}
-        <code>Message</code> plus <code>ToolCallBlock</code>s, and{" "}
-        <code>ToolRegistry</code> executes calls into <code>ToolResultBlock</code>s.
-        Stage 5 connects them in a loop.
+        With Stage 5 complete, <code>harness</code> has a full end-to-end autonomous
+        agent loop backed by multi-provider streaming and typed tool execution.
+        Stage 6 equips the agent with a workspace-confined local runtime and
+        real coding tools.
       </p>
 
       <div className="table-wrap">
@@ -182,16 +179,17 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
       </div>
 
       <p>
-        Want to inspect how Pydantic schemas, sync thread-pool timeouts, parallel
-        stream accumulation, and the Stage 4 bug audit work in detail? Read{" "}
+        Want to inspect how execution budgets, pre-output retries,{" "}
+        <code>incomplete_turn_start</code> rollback, and the Stage 5 bug audit work
+        in detail? Read{" "}
         <a
-          href="#/deep-dives/native-tool-calling"
+          href="#/deep-dives/core-agent-loop"
           onClick={(e) => {
             e.preventDefault();
-            onNavigate("#/deep-dives/native-tool-calling");
+            onNavigate("#/deep-dives/core-agent-loop");
           }}
         >
-          Deep Dive 7: Native tool calling, safe execution, and stream accumulation
+          Deep Dive 8: Inside the core agent loop: budgets, safe retries, and rollback invariants
         </a>
         .
       </p>

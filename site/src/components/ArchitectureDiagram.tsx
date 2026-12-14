@@ -2,9 +2,9 @@ export function ArchitectureDiagram() {
   return (
     <figure className="diagram-frame">
       <svg
-        viewBox="0 0 880 486"
+        viewBox="0 0 880 578"
         role="img"
-        aria-label="Four-layer architecture of harness: CLI consumer, Tools and StreamAccumulator alongside ProviderRegistry and ModelProvider protocol, OpenAI and Anthropic adapters, and shared SSE wire framing"
+        aria-label="Five-layer architecture of harness: CLI consumer, Agent loop runtime, Tools and Provider contracts, OpenAI and Anthropic adapters, and shared SSE wire framing"
         style={{ width: "100%", height: "auto", display: "block" }}
       >
         <defs>
@@ -21,13 +21,13 @@ export function ArchitectureDiagram() {
           </marker>
         </defs>
 
-        {/* Layer 4: Consumer / CLI (future Stage 5 Agent Loop sits here) */}
+        {/* Layer 5: Consumer / CLI */}
         <g>
           <rect
             x="24"
             y="14"
             width="832"
-            height="72"
+            height="68"
             rx="5"
             fill="var(--bg)"
             stroke="var(--ink)"
@@ -35,22 +35,105 @@ export function ArchitectureDiagram() {
           />
           <text
             x="44"
-            y="40"
+            y="39"
             fill="var(--ink)"
             fontFamily="var(--font-mono)"
             fontSize="13.5"
             fontWeight="600"
           >
-            Layer 4: Vendor-Blind Consumer / CLI (src/harness/cli.py)
+            Layer 5: Consumer / CLI (src/harness/cli.py)
           </text>
           <text
             x="44"
-            y="63"
+            y="61"
             fill="var(--ink-secondary)"
             fontFamily="var(--font-sans)"
             fontSize="12.5"
           >
-            Zero httpx imports. Drives ProviderRegistry, ModelRequest, StreamEvent matching (and Stage 5 agent loop)
+            Zero httpx or protocol logic. Owns session AgentState and pattern-matches 10 AgentEvent variants
+          </text>
+        </g>
+
+        {/* Arrows Layer 5 <-> Layer 4 */}
+        <g color="var(--ink-muted)">
+          <line
+            x1="230"
+            y1="82"
+            x2="230"
+            y2="114"
+            stroke="currentColor"
+            strokeWidth="1.2"
+            markerEnd="url(#arrow-down)"
+          />
+          <text
+            x="241"
+            y="102"
+            fill="var(--ink-muted)"
+            fontFamily="var(--font-mono)"
+            fontSize="11.2"
+          >
+            agent.run(prompt, state=state)
+          </text>
+
+          <line
+            x1="645"
+            y1="114"
+            x2="645"
+            y2="82"
+            stroke="var(--accent-blue)"
+            strokeWidth="1.3"
+            markerEnd="url(#arrow-down)"
+          />
+          <text
+            x="656"
+            y="102"
+            fill="var(--accent-blue)"
+            fontFamily="var(--font-mono)"
+            fontSize="11.2"
+          >
+            AsyncIterator[AgentEvent]
+          </text>
+        </g>
+
+        {/* Layer 4: Core Agent Loop */}
+        <g>
+          <rect
+            x="24"
+            y="116"
+            width="832"
+            height="78"
+            rx="5"
+            fill="var(--bg)"
+            stroke="var(--ink)"
+            strokeWidth="1.4"
+          />
+          <text
+            x="44"
+            y="142"
+            fill="var(--ink)"
+            fontFamily="var(--font-mono)"
+            fontSize="13.5"
+            fontWeight="600"
+          >
+            Layer 4: Core Agent Loop (src/harness/agent/: loop.py, state.py, events.py)
+          </text>
+          <text
+            x="44"
+            y="163"
+            fill="var(--ink-secondary)"
+            fontFamily="var(--font-sans)"
+            fontSize="12.3"
+          >
+            Multi-turn think/act loop: ExecutionBudget checks, pre-output retries, output truncation, incomplete_turn_start rollback
+          </text>
+          <text
+            x="44"
+            y="182"
+            fill="var(--ink-muted)"
+            fontFamily="var(--font-mono)"
+            fontSize="11.2"
+          >
+            Forwards AgentTextDeltaEvent live while StreamAccumulator assembles tool calls &amp; usage
           </text>
         </g>
 
@@ -58,16 +141,16 @@ export function ArchitectureDiagram() {
         <g color="var(--ink-muted)">
           <line
             x1="225"
-            y1="86"
+            y1="194"
             x2="225"
-            y2="122"
+            y2="226"
             stroke="currentColor"
             strokeWidth="1.2"
             markerEnd="url(#arrow-down)"
           />
           <text
             x="236"
-            y="108"
+            y="214"
             fill="var(--ink-muted)"
             fontFamily="var(--font-mono)"
             fontSize="11.2"
@@ -77,21 +160,21 @@ export function ArchitectureDiagram() {
 
           <line
             x1="650"
-            y1="122"
+            y1="194"
             x2="650"
-            y2="86"
+            y2="226"
             stroke="var(--accent-blue)"
-            strokeWidth="1.3"
+            strokeWidth="1.2"
             markerEnd="url(#arrow-down)"
           />
           <text
             x="661"
-            y="108"
+            y="214"
             fill="var(--accent-blue)"
             fontFamily="var(--font-mono)"
             fontSize="11.2"
           >
-            AccumulatedResponse / ToolResult
+            ToolRegistry.execute() / Accumulator
           </text>
         </g>
 
@@ -99,9 +182,9 @@ export function ArchitectureDiagram() {
         <g>
           <rect
             x="24"
-            y="124"
+            y="228"
             width="404"
-            height="92"
+            height="86"
             rx="5"
             fill="var(--bg)"
             stroke="var(--ink)"
@@ -109,7 +192,7 @@ export function ArchitectureDiagram() {
           />
           <text
             x="40"
-            y="150"
+            y="253"
             fill="var(--ink)"
             fontFamily="var(--font-mono)"
             fontSize="13"
@@ -119,7 +202,7 @@ export function ArchitectureDiagram() {
           </text>
           <text
             x="40"
-            y="173"
+            y="275"
             fill="var(--ink-secondary)"
             fontFamily="var(--font-sans)"
             fontSize="12"
@@ -128,7 +211,7 @@ export function ArchitectureDiagram() {
           </text>
           <text
             x="40"
-            y="194"
+            y="296"
             fill="var(--ink-muted)"
             fontFamily="var(--font-mono)"
             fontSize="11.2"
@@ -138,9 +221,9 @@ export function ArchitectureDiagram() {
 
           <rect
             x="452"
-            y="124"
+            y="228"
             width="404"
-            height="92"
+            height="86"
             rx="5"
             fill="var(--bg)"
             stroke="var(--ink)"
@@ -148,7 +231,7 @@ export function ArchitectureDiagram() {
           />
           <text
             x="468"
-            y="150"
+            y="253"
             fill="var(--ink)"
             fontFamily="var(--font-mono)"
             fontSize="13"
@@ -158,7 +241,7 @@ export function ArchitectureDiagram() {
           </text>
           <text
             x="468"
-            y="173"
+            y="275"
             fill="var(--ink-secondary)"
             fontFamily="var(--font-sans)"
             fontSize="12"
@@ -167,7 +250,7 @@ export function ArchitectureDiagram() {
           </text>
           <text
             x="468"
-            y="194"
+            y="296"
             fill="var(--ink-muted)"
             fontFamily="var(--font-mono)"
             fontSize="11.2"
@@ -180,25 +263,25 @@ export function ArchitectureDiagram() {
         <g color="var(--ink-muted)">
           <line
             x1="225"
-            y1="216"
+            y1="314"
             x2="225"
-            y2="254"
+            y2="348"
             stroke="currentColor"
             strokeWidth="1.2"
             markerEnd="url(#arrow-down)"
           />
           <line
             x1="650"
-            y1="254"
+            y1="348"
             x2="650"
-            y2="216"
+            y2="314"
             stroke="var(--accent-blue)"
             strokeWidth="1.2"
             markerEnd="url(#arrow-down)"
           />
           <text
-            x="286"
-            y="240"
+            x="295"
+            y="335"
             fill="var(--ink-muted)"
             fontFamily="var(--font-mono)"
             fontSize="11.2"
@@ -211,9 +294,9 @@ export function ArchitectureDiagram() {
         <g>
           <rect
             x="24"
-            y="256"
+            y="350"
             width="404"
-            height="92"
+            height="88"
             rx="5"
             fill="var(--bg)"
             stroke="var(--ink)"
@@ -221,7 +304,7 @@ export function ArchitectureDiagram() {
           />
           <text
             x="40"
-            y="282"
+            y="375"
             fill="var(--ink)"
             fontFamily="var(--font-mono)"
             fontSize="13"
@@ -231,7 +314,7 @@ export function ArchitectureDiagram() {
           </text>
           <text
             x="40"
-            y="305"
+            y="397"
             fill="var(--ink-secondary)"
             fontFamily="var(--font-sans)"
             fontSize="12"
@@ -240,7 +323,7 @@ export function ArchitectureDiagram() {
           </text>
           <text
             x="40"
-            y="326"
+            y="418"
             fill="var(--ink-muted)"
             fontFamily="var(--font-mono)"
             fontSize="11.2"
@@ -250,9 +333,9 @@ export function ArchitectureDiagram() {
 
           <rect
             x="452"
-            y="256"
+            y="350"
             width="404"
-            height="92"
+            height="88"
             rx="5"
             fill="var(--bg)"
             stroke="var(--ink)"
@@ -260,7 +343,7 @@ export function ArchitectureDiagram() {
           />
           <text
             x="468"
-            y="282"
+            y="375"
             fill="var(--ink)"
             fontFamily="var(--font-mono)"
             fontSize="13"
@@ -270,7 +353,7 @@ export function ArchitectureDiagram() {
           </text>
           <text
             x="468"
-            y="305"
+            y="397"
             fill="var(--ink-secondary)"
             fontFamily="var(--font-sans)"
             fontSize="12"
@@ -279,7 +362,7 @@ export function ArchitectureDiagram() {
           </text>
           <text
             x="468"
-            y="326"
+            y="418"
             fill="var(--ink-muted)"
             fontFamily="var(--font-mono)"
             fontSize="11.2"
@@ -292,25 +375,25 @@ export function ArchitectureDiagram() {
         <g color="var(--ink-muted)">
           <line
             x1="225"
-            y1="348"
+            y1="438"
             x2="225"
-            y2="386"
+            y2="476"
             stroke="var(--accent-green)"
             strokeWidth="1.3"
             markerEnd="url(#arrow-down)"
           />
           <line
             x1="650"
-            y1="348"
+            y1="438"
             x2="650"
-            y2="386"
+            y2="476"
             stroke="var(--accent-green)"
             strokeWidth="1.3"
             markerEnd="url(#arrow-down)"
           />
           <text
             x="298"
-            y="372"
+            y="462"
             fill="var(--accent-green)"
             fontFamily="var(--font-mono)"
             fontSize="11.5"
@@ -323,7 +406,7 @@ export function ArchitectureDiagram() {
         <g>
           <rect
             x="24"
-            y="388"
+            y="478"
             width="832"
             height="82"
             rx="5"
@@ -333,7 +416,7 @@ export function ArchitectureDiagram() {
           />
           <text
             x="44"
-            y="415"
+            y="505"
             fill="var(--ink)"
             fontFamily="var(--font-mono)"
             fontSize="13.5"
@@ -343,7 +426,7 @@ export function ArchitectureDiagram() {
           </text>
           <text
             x="44"
-            y="437"
+            y="527"
             fill="var(--ink-secondary)"
             fontFamily="var(--font-sans)"
             fontSize="12.5"
@@ -352,7 +435,7 @@ export function ArchitectureDiagram() {
           </text>
           <text
             x="44"
-            y="456"
+            y="546"
             fill="var(--ink-muted)"
             fontFamily="var(--font-mono)"
             fontSize="11.2"
@@ -362,7 +445,7 @@ export function ArchitectureDiagram() {
         </g>
       </svg>
       <figcaption className="diagram-caption">
-        Current 4-layer architecture after Stage 4. ToolRegistry exports deterministic ToolSpecs into ModelRequest, providers serialize them to OpenAI or Anthropic wire formats, and StreamAccumulator reassembles streamed events into executable ToolCallBlocks.
+        Current 5-layer architecture after Stage 5. Agent orchestrates ModelProvider, StreamAccumulator, and ToolRegistry behind an event-driven AsyncIterator[AgentEvent] boundary.
       </figcaption>
     </figure>
   );

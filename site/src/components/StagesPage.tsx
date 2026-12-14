@@ -59,12 +59,12 @@ export function StagesPage({
               color: "var(--ink-muted)",
             }}
           >
-            Up next in Stage 5
+            Up next in Stage 6
           </div>
           <div style={{ fontSize: "0.8rem", color: "var(--ink-secondary)" }}>
-            Core agent loop combining <code>ModelProvider</code>,{" "}
-            <code>StreamAccumulator</code>, and <code>ToolRegistry</code> with
-            iteration budgets and cancellation.
+            Workspace-confined <code>LocalRuntime</code> and built-in coding tools
+            (<code>read_file</code>, <code>write_file</code>, <code>edit_file</code>,{" "}
+            <code>grep</code>, <code>shell</code>).
           </div>
         </div>
       </aside>

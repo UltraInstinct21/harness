@@ -497,9 +497,9 @@ assert raw_stream.closed is True`,
       },
       {
         id: "coverage-inventory",
-        heading: "Scaling from 27 Stage 2 tests to 210 tests across 10 suites",
+        heading: "Scaling from 27 Stage 2 tests to 218 tests across 11 suites",
         paragraphs: [
-          "Configured with pytest-asyncio (`asyncio_mode = 'auto'` and `asyncio_default_fixture_loop_scope = 'function'` in pyproject.toml), the full test suite now runs 210 deterministic tests in 0.61 seconds without a single live network call:",
+          "Configured with pytest-asyncio (`asyncio_mode = 'auto'` and `asyncio_default_fixture_loop_scope = 'function'` in pyproject.toml), the full test suite now runs 218 deterministic tests without a single live network call:",
         ],
         table: {
           headers: ["Suite", "Count", "Scenarios Verified"],
@@ -548,6 +548,11 @@ assert raw_stream.closed is True`,
               "tests/test_types.py",
               "9 tests",
               "ContentBlock and StreamEvent discriminated unions, Usage AliasChoices cross-provider parsing, Message factories, field validation, and FrozenModel immutability.",
+            ],
+            [
+              "tests/test_agent_loop.py",
+              "8 tests",
+              "Scripted ModelProvider tests covering direct text, parallel multi-step tool calls, malformed/unknown tool self-correction, tool output truncation, max_turns/max_tool_calls/max_total_tokens budgets, retries vs fatal errors, and mid-tool cancellation rollback.",
             ],
             [
               "tests/test_provider_contract.py",
@@ -842,6 +847,147 @@ class ModelProvider(Protocol):
               "tools/base.py:47 & registry.py:82",
               "timeout <= 0 evaluates to False for float('nan'), letting NaN pass into asyncio.wait_for; _normalize_output() also crashes with TypeError if a handler returns a dict/list containing BaseModel or datetime objects.",
               "Check math.isfinite(timeout) and timeout > 0, and pass default=str or Pydantic TypeAdapter to json.dumps().",
+            ],
+          ],
+        },
+      },
+    ],
+  },
+  {
+    id: "core-agent-loop",
+    title: "Inside the core agent loop: budgets, safe retries, and rollback invariants",
+    subtitle:
+      "Event-driven async orchestration without graph frameworks, pre-turn vs per-tool budgets, safe retry boundaries, and dangling tool-call rollback.",
+    readingTime: "10 min read",
+    sourceFiles: [
+      "src/harness/agent/loop.py",
+      "src/harness/agent/state.py",
+      "src/harness/agent/events.py",
+      "src/harness/cli.py",
+      "tests/test_agent_loop.py",
+    ],
+    lead: "An agent loop looks deceptively short on a whiteboard: call the model, run tools, repeat until done. The real engineering lives in what happens when a run hits a budget cap mid-turn, gets rate-limited after streaming half a sentence, or gets cancelled while a tool is suspended.",
+    sections: [
+      {
+        id: "event-driven-orchestration",
+        heading: "Why Agent.run() yields 10 typed AgentEvents instead of returning a string",
+        paragraphs: [
+          "Returning only a final string from an autonomous loop hides everything happening across multi-step tool execution: users stare at a frozen screen while tools run, and downstream systems cannot log token usage or display live progress. Instead, `Agent.run(prompt, *, state=None) -> AsyncIterator[AgentEvent]` streams a Pydantic v2 discriminated union (`events.py`) covering every lifecycle boundary: `RunStartedEvent`, `TurnStartedEvent`, `AgentTextDeltaEvent`, `MessageCompletedEvent`, `ToolExecutionStartedEvent`, `ToolExecutionCompletedEvent`, `UsageUpdatedEvent`, `RunCompletedEvent`, `RunCancelledEvent`, and `RunFailedEvent`.",
+          "Inside each turn (`loop.py:182-192`), `Agent` feeds every incoming `StreamEvent` into a fresh `StreamAccumulator` while immediately forwarding non-empty `TextDeltaEvent`s as `AgentTextDeltaEvent`s. That single loop gives callers live token rendering AND a cleanly assembled `AccumulatedResponse` once the stream ends.",
+        ],
+        table: {
+          headers: ["Budget Guard", "Where Checked", "Default", "StopReason / Effect"],
+          rows: [
+            [
+              "max_turns",
+              "Pre-turn (_check_pre_turn_budget)",
+              "10",
+              "StopReason='max_turns', state.status='budget_exceeded'",
+            ],
+            [
+              "max_tool_calls",
+              "Before each tool (_check_tool_budget)",
+              "25",
+              "Rolls back incomplete_turn_start, StopReason='max_tool_calls'",
+            ],
+            [
+              "max_duration_seconds",
+              "Pre-turn and before each tool",
+              "None",
+              "StopReason='max_duration' (checks elapsed time.monotonic())",
+            ],
+            [
+              "max_total_tokens",
+              "Pre-turn (_check_pre_turn_budget)",
+              "None",
+              "StopReason='max_tokens' when state.total_usage.total_tokens reaches limit",
+            ],
+            [
+              "max_tool_output_chars",
+              "After each tool / malformed call",
+              "16,000",
+              "Slices content[:max_chars] + '\\n...[truncated]' to protect context window",
+            ],
+          ],
+        },
+      },
+      {
+        id: "safe-retry-boundary",
+        heading: "Safe provider retries: only before the first emitted token",
+        paragraphs: [
+          "Retrying an LLM call blindly is dangerous. If a provider fails with HTTP 429 or 503 before yielding any text, re-sending the exact same `ModelRequest` is idempotent. If the stream fails after 20 tokens have already been forwarded as `AgentTextDeltaEvent`s to the user, silently retrying would print a duplicate or contradictory second reply on screen. And retrying an entire turn after tools have already run would replay side effects.",
+          "`Agent.run()` enforces this exact invariant with a single `yielded_text` boolean (`loop.py:180-206`): retries execute only when `exc.retryable and not yielded_text and attempt < max_provider_retries`. Backoff honors `exc.retry_after` (clamped to `>= 0.0`) when present, falling back to `retry_base_delay * (2 ** attempt)`.",
+        ],
+        code: {
+          title: "Idempotent retry guard in src/harness/agent/loop.py (lines 194 to 215)",
+          language: "python",
+          code: `except ProviderError as exc:
+    can_retry = (
+        exc.retryable
+        and not yielded_text
+        and attempt < self._config.max_provider_retries
+    )
+    if can_retry:
+        delay = _retry_delay(exc, attempt, self._config.retry_base_delay)
+        if delay > 0:
+            await asyncio.sleep(delay)
+        continue
+
+    state.status = "failed"
+    yield RunFailedEvent(
+        run_id=run_id,
+        error=exc.message,
+        retryable=exc.retryable,
+    )
+    return`,
+        },
+      },
+      {
+        id: "dangling-tool-call-rollback",
+        heading: "The incomplete_turn_start rollback invariant",
+        paragraphs: [
+          "Both OpenAI and Anthropic enforce a strict conversation-history invariant: every assistant `ToolCallBlock` (`tool_calls` / `tool_use`) MUST be followed by a matching `ToolResultBlock` (`role='tool'` / `tool_result`) before the next user message. If an agent turn requests two tools, runs tool 1, and then hits `max_tool_calls` or gets cancelled by `Ctrl+C` during tool 2, leaving that half-answered assistant message inside `state.messages` permanently poisons the session with HTTP 400 errors on every subsequent prompt.",
+          "`loop.py` prevents dangling tool calls by recording `incomplete_turn_start = len(state.messages)` right before appending an assistant message that contains tool calls (`line 243`), clearing it only after every tool call in the turn has appended its `Message.tool_result(result)` (`line 330`). On mid-turn budget stop or `asyncio.CancelledError`, `del state.messages[incomplete_turn_start:]` slices off the entire incomplete turn atomically.",
+        ],
+        callout: {
+          kind: "invariant",
+          title: "Avoiding orphan tool results for malformed calls",
+          body: "In Stage 4's audit we saw that StreamAccumulator omits malformed JSON tool calls from response.message.content. Stage 5 handles this directly in loop.py:272-283 by appending malformed.to_tool_result().content as a plain Message.user(...) instead of an orphan role='tool' message with an unmatched tool_call_id.",
+        },
+      },
+      {
+        id: "stage-5-audit",
+        heading: "Honest audit: real bugs and subtle edge cases found in Stage 5",
+        paragraphs: [
+          "Auditing `src/harness/agent/` and `src/harness/cli.py` alongside the provider adapters uncovered several subtle bugs that unit tests with `_ScriptedProvider` did not exercise because scripted tests skip wire-level provider validation:",
+        ],
+        table: {
+          headers: ["Location", "Observed Issue", "Fix / Mitigation"],
+          rows: [
+            [
+              "agent/loop.py:272-327",
+              "When one turn has BOTH a malformed tool call and a valid tool call, Step 9 appends Message.user(...) BEFORE Step 10 appends Message.tool_result(...), producing assistant -> user -> tool which OpenAI rejects with HTTP 400.",
+              "Execute valid tool calls (Step 10) first so role='tool' messages immediately follow the assistant message, then append malformed-call user feedback.",
+            ],
+            [
+              "agent/loop.py:245 & accumulator.py:199",
+              "A turn containing ONLY a malformed tool call (no text, no valid calls) appends Message.assistant(content=[]) to state.messages, which Anthropic rejects (content: []) and OpenAI rejects (content: null without tool_calls).",
+              "Skip appending an empty assistant message when only malformed calls occurred, or insert a minimal placeholder note.",
+            ],
+            [
+              "agent/loop.py:134, 209-227",
+              "Message.user(prompt) is appended before Turn 1; if Turn 1 fails with a fatal ProviderError, mid-stream error, pre-turn budget stop, or cancellation, the user prompt remains orphaned in state.messages.",
+              "Track initial_msg_count before appending Message.user(prompt) and roll back on Turn-1 failure if no assistant turn completed.",
+            ],
+            [
+              "agent/loop.py:124-150",
+              "max_turns, max_tool_calls, and max_duration_seconds reset per run(), while max_total_tokens checks session-cumulative state.total_usage (permanently tripping future REPL prompts on a reused AgentState).",
+              "Track per-run token usage separately from session totals, or name the budget explicitly as session vs run scope.",
+            ],
+            [
+              "agent/loop.py:332-342 & cli.py:104-108",
+              "Yielding RunCancelledEvent inside except CancelledError suspends before re-raise (a consumer breaking on RunCancelledEvent swallows CancelledError), and cli.py prints both '[Run cancelled]' and '[Cancelled]'.",
+              "Either handle CancelledError cleanly at one boundary or document that consumers must not break on RunCancelledEvent.",
             ],
           ],
         },
