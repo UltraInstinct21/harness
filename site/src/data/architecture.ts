@@ -12,9 +12,20 @@ export const MODULES: ModuleSpec[] = [
     layer: "Package Root",
     visibility: "Public API",
     responsibilities: [
-      "Re-exports 73 public symbols spanning harness.agent (17), harness.types (19), harness.provider (17), harness.tools (9), harness.permissions (6), harness.runtime (3), and backward-compatible LLMClient/StreamError (2).",
+      "Re-exports 73 UI-free public symbols spanning harness.agent (17), harness.types (19), harness.provider (17), harness.tools (9), harness.permissions (6), harness.runtime (3), and backward-compatible LLMClient/StreamError (2).",
     ],
     exports: ["Agent", "LocalRuntime", "PermissionPolicy", "ModelProvider", "ToolRegistry", "... (73 symbols)"],
+  },
+  {
+    path: "src/harness/cli/ (app, tui, render, commands, theme, headless)",
+    layer: "Layer 5: Terminal UI & Headless CLI",
+    visibility: "CLI Consumer",
+    responsibilities: [
+      "Typer entry point (app.py) handling flags (--prompt, --model, --provider, --workspace, --permission-mode, --output, --system, --max-turns), OpenRouter slug resolution, and piped stdin detection.",
+      "Full-screen monochrome HarnessTUI (tui.py) built on prompt_toolkit.Application with pinned bottom bar, live off-screen Rich ANSI Markdown (render.py + theme.py), 7 slash commands with autocomplete/auto-suggest (commands.py), inline asyncio.Future approvals, and per-turn Ctrl+C cancellation.",
+      "Headless runner (headless.py) writing text or JSONL AgentEvents to stdout, diagnostics to stderr, and POSIX exit codes (0, 1, 2, 130).",
+    ],
+    exports: ["app", "main()", "HarnessTUI", "run_headless()", "TerminalRenderer", "handle_slash_command()"],
   },
   {
     path: "src/harness/runtime/base.py & local.py",
@@ -87,16 +98,6 @@ export const MODULES: ModuleSpec[] = [
     exports: ["ModelProvider", "ProviderError", "ProviderRegistry", "OpenAICompatibleProvider", "AnthropicProvider"],
   },
   {
-    path: "src/harness/cli.py",
-    layer: "Layer 5: Consumer",
-    visibility: "CLI Consumer",
-    responsibilities: [
-      "Entry point for `harness` (`harness = 'harness.cli:main'`).",
-      "Binds LocalRuntime(Path.cwd()), registers built-in coding tools, reads PERMISSION_MODE with interactive `[y]es once / [s]ession / [n]o` approval, and drives Agent + AgentState.",
-    ],
-    exports: ["main()", "_run()"],
-  },
-  {
     path: "src/harness/sse.py",
     layer: "Layer 1: Shared Wire Framing",
     visibility: "Internal",
@@ -116,13 +117,13 @@ export const MODULES: ModuleSpec[] = [
     exports: ["LLMClient", "StreamError", "parse_stream_payload()"],
   },
   {
-    path: "tests/ (14 test suites)",
+    path: "tests/ (15 test suites)",
     layer: "Verification",
     visibility: "Test Suite",
     responsibilities: [
-      "237 deterministic offline tests (1.18s runtime) covering LocalRuntime, built-in coding tools, permissions, agent loop, types, tools, providers, SSE parser, legacy client, and cross-provider contracts.",
+      "247 deterministic offline tests (1.38s runtime) covering TUI/CLI/headless modes, UI-import isolation, LocalRuntime, built-in coding tools, permissions, agent loop, types, tools, providers, SSE parser, legacy client, and cross-provider contracts.",
     ],
-    exports: ["237 passing tests"],
+    exports: ["247 passing tests"],
   },
 ];
 
@@ -181,20 +182,27 @@ export const ROADMAP_BRIDGE: RoadmapMilestone[] = [
     title: "Local execution runtime, built-in coding tools, and permission policy",
     status: "Completed",
     summary:
-      "Swappable Runtime protocol, LocalRuntime (path confinement, atomic writes, process-group killpg), read_file/write_file/edit_file/shell, head/tail truncation with spill_dir, four-mode PermissionPolicy, and 237 passing tests.",
+      "Swappable Runtime protocol, LocalRuntime (path confinement, atomic writes, process-group killpg), read_file/write_file/edit_file/shell, head/tail truncation with spill_dir, and four-mode PermissionPolicy.",
   },
   {
     stage: "Stage 7",
-    title: "Polished CLI (Typer, Rich, Prompt Toolkit) and headless execution",
-    status: "Next",
+    title: "Monochrome interactive TUI, slash commands, and headless CLI",
+    status: "Completed",
     summary:
-      "Structured CLI flags (--model, --provider, --permission-mode, --workspace), Rich streaming output, Prompt Toolkit interactive input, and first-class headless mode (--prompt / stdin + exit codes).",
+      "Typer + Rich + Prompt Toolkit CLI package strictly isolated to src/harness/cli/: pinned-bar dark monochrome TUI, live ANSI Markdown, 7 slash commands with autocomplete/auto-suggest, inline Future approvals, headless text/JSONL modes, and 247 passing tests.",
   },
   {
-    stage: "Stage 8+",
-    title: "Session persistence, context compaction, and MCP/ACP integrations",
+    stage: "Stage 8",
+    title: "Session persistence, resumption, and conversation branching",
+    status: "Next",
+    summary:
+      "Append-only JSONL session storage with UUIDs and UTC timestamps, resuming prior sessions from disk, and branching conversations cleanly.",
+  },
+  {
+    stage: "Stage 9+",
+    title: "Context compaction and MCP/ACP integrations",
     status: "Planned",
     summary:
-      "JSONL session history persistence, context window compaction, and external tool server protocols.",
+      "Token-budget context window compaction/summarization and external tool server integrations.",
   },
 ];

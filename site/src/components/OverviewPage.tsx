@@ -9,6 +9,15 @@ interface OverviewPageProps {
   onNavigate: (hash: string) => void;
 }
 
+const CLI_USAGE_SNIPPET = `# Launch the pinned-bar monochrome TUI
+uv run harness --model anthropic/claude-sonnet-4-20250514 --workspace .
+
+# Run one prompt headlessly with text stdout / diagnostic stderr
+uv run harness -p "Summarize pyproject.toml" --permission-mode read_only
+
+# Stream structured JSONL AgentEvents from piped stdin (CI / scripting)
+echo "List every dependency in pyproject.toml" | uv run harness --output jsonl`;
+
 const LIBRARY_USAGE_SNIPPET = `import asyncio
 from contextlib import aclosing
 from pathlib import Path
@@ -31,7 +40,7 @@ from harness import (
 async def main() -> None:
     runtime = LocalRuntime(Path.cwd())
     tools = register_builtin_tools(ToolRegistry(), runtime)
-    policy = PermissionPolicy(mode="workspace")  # allows file tools; headless-denies shell
+    policy = PermissionPolicy(mode="workspace")
 
     provider = create_default_registry().create(
         ProviderConfig(provider="anthropic", api_key=SecretStr("..."))
@@ -67,7 +76,7 @@ const DEEP_DIVE_HOOKS: Record<string, string> = {
   "errors-and-real-bugs":
     "Transport errors, HTTP-200 mid-stream failures, atomic history rollback, and a real httpx.StreamClosed crash path uncovered in Stage 2 and fixed in Stage 3.",
   "deterministic-testing":
-    "How constructor-injected httpx.MockTransport, asyncio.Event gates, contract tests, and temporary workspaces verify 237 scenarios in 1.18s with zero live API calls.",
+    "How constructor-injected httpx.MockTransport, asyncio.Event gates, contract tests, and temporary workspaces verify 247 scenarios in 1.38s with zero live API calls.",
   "multi-provider-normalization":
     "Why ModelProvider.stream() must omit async in a Protocol, how OpenAI and Anthropic disagree on almost every wire detail, and how pure normalizers unify them.",
   "native-tool-calling":
@@ -76,6 +85,8 @@ const DEEP_DIVE_HOOKS: Record<string, string> = {
     "How incomplete_turn_start rollback protects OpenAI and Anthropic history on cancellation, why retries only fire before the first token, and five Stage 5 loop bugs caught in audit.",
   "local-runtime-permissions":
     "Atomic same-directory file writes, process-group SIGTERM/SIGKILL cleanup, permission modes vs real sandboxing, and six Stage 6 bugs and security gaps caught in audit.",
+  "monochrome-tui-headless-cli":
+    "Why Rich's built-in 'bw' theme breaks dark mode, how off-screen Rich ANSI composes inside prompt_toolkit without rich.live.Live, inline Future approvals, and Stage 7 edge cases.",
 };
 
 export function OverviewPage({ theme, onNavigate }: OverviewPageProps) {
@@ -86,9 +97,9 @@ export function OverviewPage({ theme, onNavigate }: OverviewPageProps) {
         Most agent libraries hide the most interesting engineering behind a single
         method call. <code>harness</code> strips that abstraction away: built in
         Python 3.14 directly over raw HTTP, async generators, Pydantic v2 unions,
-        wire protocols, typed tool execution, an event-driven agent loop, and a
-        workspace-confined local runtime, documenting every design decision and
-        failure mode along the way.
+        wire protocols, typed tool execution, an event-driven agent loop, a
+        workspace-confined local runtime, and a monochrome TUI + headless CLI,
+        documenting every design decision and failure mode along the way.
       </p>
 
       <div className="hero-actions">
@@ -124,18 +135,17 @@ export function OverviewPage({ theme, onNavigate }: OverviewPageProps) {
         collapse into an opaque black box. The moment something goes wrong in
         production, a multi-byte UTF-8 sequence splits across TCP packets, an
         upstream provider emits an error JSON payload after returning HTTP 200, a
-        cancelled tool leaves a dangling <code>tool_call_id</code>, or a timed-out
-        shell leaves orphan grandchild processes alive.
+        cancelled tool leaves a dangling <code>tool_call_id</code>, or a streaming
+        terminal renderer collides with interactive approval prompts.
       </p>
       <p>
         This project builds the harness layer by layer so every boundary is visible,
-        testable, and understood. Through Stage 6, <code>harness</code> is a working
-        local coding agent: combining a WHATWG SSE parser, OpenAI/OpenRouter and
-        Anthropic adapters, Pydantic-backed tools, an event-driven{" "}
-        <code>Agent</code> loop with execution budgets and rollback, a swappable{" "}
-        <code>LocalRuntime</code>, four coding tools (<code>read_file</code>,{" "}
-        <code>write_file</code>, <code>edit_file</code>, <code>shell</code>),{" "}
-        <code>PermissionPolicy</code> enforcement, and 237 offline tests.
+        testable, and understood. Through Stage 7, <code>harness</code> pairs a
+        UI-free core library (WHATWG SSE parser, OpenAI/OpenRouter and Anthropic
+        adapters, Pydantic-backed tools, event-driven <code>Agent</code> loop,{" "}
+        <code>LocalRuntime</code>, and <code>PermissionPolicy</code>) with a
+        pinned-bar monochrome TUI, slash commands, headless <code>text</code> /{" "}
+        <code>jsonl</code> automation, and 247 offline tests.
       </p>
 
       <ArchitectureDiagram />
@@ -182,9 +192,9 @@ export function OverviewPage({ theme, onNavigate }: OverviewPageProps) {
       <h2 className="section-heading">Follow the progressive build guide</h2>
       <p>
         Prefer to watch the codebase evolve one constraint at a time? The build guide
-        walks sequentially from the first raw streaming request to a permissioned
-        local coding agent, with the exact code from each stage readable side by
-        side.
+        walks sequentially from the first raw streaming request to a monochrome TUI
+        and headless coding CLI, with the exact code from each stage readable side
+        by side.
       </p>
 
       <div className="editorial-list">
@@ -218,24 +228,31 @@ export function OverviewPage({ theme, onNavigate }: OverviewPageProps) {
         ))}
       </div>
 
-      <h2 className="section-heading">What the library looks like today</h2>
+      <h2 className="section-heading">CLI and library surface today</h2>
       <p>
-        Bind <code>LocalRuntime</code> to a workspace directory, register the four
-        built-in coding tools, attach a <code>PermissionPolicy</code>, and stream
-        structured <code>AgentEvent</code>s while file confinement, atomic writes,
-        approval checks, and rollback stay cleanly layered underneath.
+        Run <code>harness</code> interactively in a pinned-bar monochrome TUI or
+        headlessly via <code>-p</code> and piped stdin, or embed the UI-free Python
+        library directly in your own application.
       </p>
 
       <CodeBlock
-        title="Running a workspace-scoped coding agent with PermissionPolicy (Stage 6)"
+        title="Interactive TUI and headless CLI invocations (Stage 7)"
+        language="bash"
+        code={CLI_USAGE_SNIPPET}
+        theme={theme}
+      />
+
+      <CodeBlock
+        title="Embedding the UI-free Python library directly"
         language="python"
         code={LIBRARY_USAGE_SNIPPET}
         theme={theme}
       />
 
       <p>
-        Curious how all 5 layers connect and what comes next in Stage 7 (Typer +
-        Rich + Prompt Toolkit CLI polish and headless mode)? Continue to{" "}
+        Curious how all 5 layers stay strictly separated and what comes next in
+        Stage 8 (append-only JSONL session persistence, resuming sessions, and
+        conversation branching)? Continue to{" "}
         <a
           href="#/architecture"
           onClick={(e) => {

@@ -4404,7 +4404,7 @@ if __name__ == "__main__":
   },
   {
     id: "chapter-8-runtime-tools-permissions",
-    chapterNumber: "Part 8 (Current)",
+    chapterNumber: "Part 8",
     title: "Local execution runtime, built-in coding tools, and permission policy",
     tagline:
       "Equip the agent with workspace-confined file I/O, atomic writes, process-group shell execution, four coding tools, head/tail truncation, and explicit permission modes.",
@@ -5189,6 +5189,497 @@ agent = Agent(
     tools=tools,
     permission_policy=policy,
 )`,
+      },
+    ],
+  },
+  {
+    id: "chapter-9-tui-and-headless-cli",
+    chapterNumber: "Part 9 (Current)",
+    title: "Monochrome TUI, slash commands, and headless CLI",
+    tagline:
+      "Replace the bare input() loop with a pinned-bar dark monochrome TUI, live Markdown rendering, slash autocomplete, and automation-ready text/JSONL headless execution.",
+    testCount: 247,
+    goal: "Deliver a clean interactive terminal UI and a scriptable headless CLI without leaking a single UI dependency into Agent, ModelProvider, ToolRegistry, or LocalRuntime.",
+    summary:
+      "Part 9 replaces the monolithic cli.py with a 6-module src/harness/cli/ package built on Typer, Rich, and Prompt Toolkit. Instead of fighting rich.live.Live over cursor ownership, HarnessTUI renders monochrome Rich Markdown into truecolor ANSI strings inside a full-screen prompt_toolkit Application with a permanently pinned bottom input bar, inline asyncio.Future tool approvals, per-turn Ctrl+C cancellation, and a headless mode supporting text, jsonl, and piped stdin.",
+    whatWasBuilt: [
+      "Added src/harness/cli/theme.py defining MONOCHROME_THEME, PROMPT_STYLE, a custom dark #161616 Pygments style (_MonochromeDarkPygmentsStyle, avoiding Rich's light-mode 'bw' background), and sanitize_terminal_text() to strip ANSI CSI/OSC and unsafe control characters from untrusted output.",
+      "Added src/harness/cli/render.py with build_markdown(), render_to_ansi(), and TerminalRenderer consuming AgentEvents (monochrome Markdown, compact tool summaries, unified diff panels for edit_file, approval boxes, usage footers, and hairline tables).",
+      "Added src/harness/cli/commands.py with SessionContext, 7 slash commands (/help, /model, /new, /tools, /usage, /permissions, /exit), context-aware SlashCommandCompleter, and fish-style inline SlashAutoSuggest.",
+      "Built HarnessTUI in src/harness/cli/tui.py on prompt_toolkit.Application(full_screen=True, mouse_support=True) with a pinned bottom chat bar (expanding up to 6 lines via Alt+Enter / Ctrl+J), mouse/PageUp/PageDown transcript scrolling with sticky auto-scroll, inline [y/s/n] approval via asyncio.Future, and per-turn Ctrl+C child-task cancellation.",
+      "Added Typer entry point in src/harness/cli/app.py (--prompt/-p, --model/-m, --provider, --workspace/-w, --permission-mode, --output/-o, --system, --max-turns, OpenRouter slug-aware resolve_provider_and_model(), piped stdin detection) and run_headless() in src/harness/cli/headless.py (text/jsonl modes, stdout/stderr separation, exit codes 0/1/2/130).",
+      "Added 10 tests in tests/test_cli.py (247 passed total), including test_core_library_has_no_ui_dependencies enforcing zero typer/rich/prompt_toolkit imports outside src/harness/cli/.",
+    ],
+    keyLearnings: [
+      {
+        title: "Rich's built-in 'bw' theme is light-mode",
+        detail:
+          "Rich's stock 'bw' Pygments style emits bright white backgrounds (48;2;255;255;255). Subclassing PygmentsStyle with a #161616 background keeps fenced code blocks dark monochrome.",
+      },
+      {
+        title: "Decoupling Rich rendering from prompt_toolkit layout avoids terminal fights",
+        detail:
+          "Rendering Rich Markdown and diffs to truecolor ANSI strings inside an in-memory StringIO and feeding them into prompt_toolkit's full-screen FloatContainer + HSplit keeps the input bar docked at the bottom and lets inline [y/s/n] approvals resolve via asyncio.Future without touching raw stdout.",
+      },
+      {
+        title: "Architectural boundaries hold when tests enforce them",
+        detail:
+          "Scanning src/harness/**/*.py outside cli/ for UI imports in pytest guarantees the core agent runtime stays embeddable in servers, notebooks, and tests with zero terminal dependencies.",
+      },
+    ],
+    limitationsAtStage: [
+      "Audit findings in headless and app dispatch: run_headless() prints '[cancelled]' twice in text mode (once on RunCancelledEvent and once in except CancelledError); empty piped stdin (e.g. < /dev/null) falls through and launches the full-screen TUI on a non-TTY; and a blank OPENAI_API_KEY='' in .env blocks OpenRouter fallback in resolve_provider_and_model().",
+      "Audit findings in TUI and commands: /model mutates ctx.model_id without switching HarnessTUI._provider (so picking OpenRouter-style suggestions under direct --provider anthropic fails); live Markdown + ANSI() re-renders unthrottled on every delta/repaint (O(N^2)); unhandled non-CancelledError exceptions inside _run_agent_turn() vanish silently; and tests currently write to real ~/.harness_history because history is not injected.",
+      "Intentional Stage 7 scope boundaries: conversation state is still purely in-memory until Stage 8 persistence lands, and /permissions <mode> intentionally resets session_approved.",
+    ],
+    bridgeToNext:
+      "The terminal UI and headless CLI are live and verified across 247 tests, but closing the terminal still discards the conversation. Stage 8 adds append-only JSONL session persistence with UUIDs and UTC timestamps, session resumption, and conversation branching.",
+    relatedDeepDive: {
+      id: "monochrome-tui-headless-cli",
+      label: "Building a monochrome TUI and headless CLI without polluting the core",
+    },
+    files: [
+      {
+        path: "src/harness/cli/theme.py",
+        language: "python",
+        change: "added",
+        summary: "Custom dark monochrome Pygments style (#161616), Rich/prompt_toolkit themes, and ANSI escape sanitizer.",
+        code: `"""Monochrome dark-mode styling and terminal sanitization helpers."""
+
+import re
+from typing import Any, ClassVar
+
+from prompt_toolkit.styles import Style as PromptStyle
+from pygments.style import Style as PygmentsStyle
+from pygments.token import (
+    Comment,
+    Generic,
+    Keyword,
+    Name,
+    Number,
+    Operator,
+    Punctuation,
+    String,
+    Token,
+)
+from rich.syntax import PygmentsSyntaxTheme
+from rich.theme import Theme
+
+
+class _MonochromeDarkPygmentsStyle(PygmentsStyle):
+    """Dark-mode monochrome Pygments style (black/grey/white only) for Markdown code."""
+
+    background_color = "#161616"
+    default_style = "#e5e5e5"
+
+    styles: ClassVar[dict[Any, str]] = {
+        Token: "#e5e5e5",
+        Comment: "italic #6e6e6e",
+        Keyword: "bold #ffffff",
+        Keyword.Type: "#d4d4d4",
+        Name: "#e5e5e5",
+        Name.Function: "bold #f5f5f5",
+        Name.Class: "bold #ffffff",
+        Name.Decorator: "#a3a3a3",
+        Name.Builtin: "#d4d4d4",
+        String: "#bdbdbd",
+        Number: "#d4d4d4",
+        Operator: "#a3a3a3",
+        Punctuation: "#8a8a8a",
+        Generic.Heading: "bold #ffffff",
+        Generic.Subheading: "bold #d4d4d4",
+        Generic.Inserted: "#ffffff",
+        Generic.Deleted: "#737373",
+    }
+
+
+MONOCHROME_CODE_THEME = PygmentsSyntaxTheme(_MonochromeDarkPygmentsStyle)
+
+MONOCHROME_THEME = Theme(
+    {
+        "primary": "#f2f2f2",
+        "secondary": "#a3a3a3",
+        "muted": "#6e6e6e",
+        "border": "#3a3a3a",
+        "accent": "bold #ffffff",
+        "tool.name": "bold #e5e5e5",
+        "tool.args": "#8a8a8a",
+        "status.ok": "#d4d4d4",
+        "status.warn": "bold #d4d4d4",
+        "status.error": "bold #ffffff on #2a2a2a",
+        "diff.add": "#ffffff",
+        "diff.remove": "#737373",
+        "diff.hunk": "bold #a3a3a3",
+        "diff.meta": "#6e6e6e",
+        "markdown.text": "#f2f2f2",
+        "markdown.paragraph": "#f2f2f2",
+        "markdown.h1": "bold #ffffff",
+        "markdown.h1.border": "#3a3a3a",
+        "markdown.h2": "bold #ededed",
+        "markdown.h3": "bold #d4d4d4",
+        "markdown.strong": "bold #ffffff",
+        "markdown.em": "italic #d4d4d4",
+        "markdown.code": "#ffffff on #222222",
+        "markdown.code_block": "#e5e5e5 on #161616",
+        "markdown.link": "underline #d4d4d4",
+        "markdown.block_quote": "italic #a3a3a3",
+        "markdown.hr": "#3a3a3a",
+    }
+)
+
+_OSC_RE = re.compile(r"\\x1b\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)")
+_CSI_RE = re.compile(r"\\x1b\\[[0-?]*[ -/]*[@-~]")
+_OTHER_ESC_RE = re.compile(r"\\x1b[@-Z\\\\-_]")
+_CTRL_RE = re.compile(r"[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f]")
+
+
+def sanitize_terminal_text(text: str) -> str:
+    """Strip ANSI escape sequences and unsafe control chars from untrusted output."""
+    cleaned = _OSC_RE.sub("", text)
+    cleaned = _CSI_RE.sub("", cleaned)
+    cleaned = _OTHER_ESC_RE.sub("", cleaned)
+    cleaned = cleaned.replace("\\r\\n", "\\n").replace("\\r", "\\n")
+    return _CTRL_RE.sub("", cleaned)`,
+      },
+      {
+        path: "src/harness/cli/commands.py",
+        language: "python",
+        change: "added",
+        summary: "SessionContext, 7 slash commands, SlashCommandCompleter dropdown, and inline SlashAutoSuggest.",
+        code: `"""Interactive slash commands, autocompletion, and inline auto-suggestions."""
+
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from typing import cast
+
+from prompt_toolkit.auto_suggest import AutoSuggest, Suggestion
+from prompt_toolkit.buffer import Buffer
+from prompt_toolkit.completion import CompleteEvent, Completer, Completion
+from prompt_toolkit.document import Document
+
+from harness.agent import AgentState
+from harness.cli.render import TerminalRenderer
+from harness.permissions import ApprovalHandler, PermissionMode, PermissionPolicy
+from harness.tools import ToolRegistry
+
+COMMAND_DESCRIPTIONS: dict[str, str] = {
+    "/help": "Show commands and keybindings",
+    "/model": "Show or switch the active model",
+    "/new": "Start a fresh conversation",
+    "/tools": "List available tools",
+    "/usage": "Show session token usage",
+    "/permissions": "Show or switch permission mode",
+    "/exit": "Exit harness",
+}
+
+SLASH_COMMANDS: tuple[str, ...] = tuple(COMMAND_DESCRIPTIONS.keys())
+
+PERMISSION_MODE_DESCRIPTIONS: dict[str, str] = {
+    "read_only": "Read files only; writes and shell denied",
+    "ask": "Ask before writes and shell commands",
+    "workspace": "Allow workspace files; ask before shell",
+    "unrestricted": "Allow all tools without asking",
+}
+
+VALID_PERMISSION_MODES: frozenset[str] = frozenset(PERMISSION_MODE_DESCRIPTIONS.keys())
+
+
+@dataclass
+class SessionContext:
+    """Mutable interactive session settings updated by slash commands."""
+
+    provider_name: str
+    model_id: str
+    state: AgentState
+    policy: PermissionPolicy
+    tools: ToolRegistry
+    approval_handler: ApprovalHandler | None = None
+    recent_models: list[str] = field(default_factory=list)
+
+
+def handle_slash_command(
+    raw_line: str,
+    ctx: SessionContext,
+    renderer: TerminalRenderer,
+) -> bool:
+    """Handle one slash command line; returns False to exit."""
+    parts = raw_line.strip().split(maxsplit=1)
+    cmd = parts[0].lower()
+    arg = parts[1].strip() if len(parts) > 1 else ""
+
+    if cmd == "/exit":
+        return False
+    if cmd == "/help":
+        renderer.render_help()
+        return True
+    if cmd == "/new":
+        ctx.state = AgentState()
+        renderer.render_info("Started a new conversation.")
+        return True
+    if cmd == "/tools":
+        renderer.render_tools(ctx.tools)
+        return True
+    if cmd == "/usage":
+        renderer.render_usage_summary(
+            ctx.state.total_usage,
+            turns=ctx.state.turns,
+            tool_calls=ctx.state.tool_calls_executed,
+            message_count=len(ctx.state.messages),
+        )
+        return True
+    if cmd == "/model":
+        if not arg:
+            renderer.render_info(f"active model: {ctx.provider_name}/{ctx.model_id}")
+            return True
+        ctx.model_id = arg
+        if arg not in ctx.recent_models:
+            ctx.recent_models.insert(0, arg)
+        renderer.render_info(f"switched model to {ctx.provider_name}/{ctx.model_id}")
+        return True
+    if cmd == "/permissions":
+        if not arg:
+            renderer.render_permissions(ctx.policy)
+            return True
+        mode_name = arg.lower()
+        if mode_name not in VALID_PERMISSION_MODES:
+            renderer.render_error(
+                f"Invalid permission mode {arg!r}. "
+                f"Valid modes: {', '.join(sorted(VALID_PERMISSION_MODES))}"
+            )
+            return True
+        ctx.policy = PermissionPolicy(
+            mode=cast(PermissionMode, mode_name),
+            approval_handler=ctx.approval_handler,
+        )
+        renderer.render_permissions(ctx.policy)
+        return True
+
+    renderer.render_error(f"Unknown command {cmd!r}. Type /help for available commands.")
+    return True`,
+      },
+      {
+        path: "src/harness/cli/headless.py",
+        language: "python",
+        change: "added",
+        summary: "Non-interactive runner supporting text and JSONL output modes with strict stdout/stderr separation and POSIX exit codes.",
+        code: `"""Non-interactive headless runner with text and JSONL output modes."""
+
+import asyncio
+import sys
+from contextlib import aclosing
+from typing import Literal, TextIO
+
+from harness.agent import (
+    Agent,
+    AgentState,
+    AgentTextDeltaEvent,
+    RunCancelledEvent,
+    RunCompletedEvent,
+    RunFailedEvent,
+    ToolExecutionCompletedEvent,
+    ToolExecutionStartedEvent,
+)
+
+OutputFormat = Literal["text", "jsonl"]
+
+EXIT_OK = 0
+EXIT_ERROR = 1
+EXIT_BUDGET = 2
+EXIT_CANCELLED = 130
+
+
+async def run_headless(
+    agent: Agent,
+    prompt: str,
+    *,
+    output_format: OutputFormat = "text",
+    stdout: TextIO | None = None,
+    stderr: TextIO | None = None,
+    state: AgentState | None = None,
+) -> int:
+    """Execute one agent run non-interactively and return a POSIX exit code."""
+    out = stdout if stdout is not None else sys.stdout
+    err = stderr if stderr is not None else sys.stderr
+
+    exit_code = EXIT_OK
+    wrote_text = False
+    ends_with_newline = True
+
+    try:
+        async with aclosing(agent.run(prompt, state=state)) as events:
+            async for event in events:
+                if output_format == "jsonl":
+                    out.write(event.model_dump_json() + "\\n")
+                    out.flush()
+
+                match event:
+                    case AgentTextDeltaEvent(text=text):
+                        if output_format == "text" and text:
+                            out.write(text)
+                            out.flush()
+                            wrote_text = True
+                            ends_with_newline = text.endswith("\\n")
+
+                    case ToolExecutionStartedEvent(tool_call=call):
+                        if output_format == "text":
+                            err.write(f"[tool] {call.name}\\n")
+                            err.flush()
+
+                    case ToolExecutionCompletedEvent(tool_name=name, result=res):
+                        if output_format == "text" and res.is_error:
+                            err.write(f"[tool error] {name}: {res.content}\\n")
+                            err.flush()
+
+                    case RunCompletedEvent(stop_reason=reason):
+                        if reason != "completed":
+                            exit_code = EXIT_BUDGET
+                            if output_format == "text":
+                                err.write(f"[stopped] {reason}\\n")
+                                err.flush()
+
+                    case RunFailedEvent(error=message):
+                        exit_code = EXIT_ERROR
+                        if output_format == "text":
+                            err.write(f"[error] {message}\\n")
+                            err.flush()
+
+                    case RunCancelledEvent():
+                        exit_code = EXIT_CANCELLED
+                        if output_format == "text":
+                            err.write("[cancelled]\\n")
+                            err.flush()
+
+    except asyncio.CancelledError:
+        exit_code = EXIT_CANCELLED
+        if output_format == "text":
+            err.write("[cancelled]\\n")
+            err.flush()
+
+    if output_format == "text" and wrote_text and not ends_with_newline:
+        out.write("\\n")
+        out.flush()
+
+    return exit_code`,
+      },
+      {
+        path: "src/harness/cli/tui.py (core layout & approval)",
+        language: "python",
+        change: "added",
+        summary: "Full-screen prompt_toolkit Application keeping chat bar pinned, streaming Rich ANSI Markdown, and inline Future approvals.",
+        code: `async def _request_approval(self, call: ToolCallBlock) -> ApprovalOutcome:
+    renderer, buf = self._capture_renderer()
+    renderer.render_approval_box(call)
+    self._append_ansi(buf.getvalue())
+
+    loop = asyncio.get_running_loop()
+    self._approval_future = loop.create_future()
+    self._input_buffer.reset()
+    self._auto_scroll = True
+    self._app.invalidate()
+    try:
+        return await self._approval_future
+    finally:
+        self._approval_future = None
+        self._app.invalidate()
+
+
+def _rebuild_transcript(self) -> None:
+    parts = list(self._committed_blocks)
+    if self._streaming_md.strip():
+        parts.append(
+            "\\n"
+            + render_to_ansi(
+                build_markdown(self._streaming_md),
+                width=self._terminal_width(),
+            )
+        )
+    self._cached_ansi = "".join(parts)
+    self._cached_line_count = self._cached_ansi.count("\\n") + 1
+    self._app.invalidate()
+
+
+def _build_application(self) -> Application[int]:
+    header = Window(content=FormattedTextControl(self._get_header_text), height=1, style="class:header")
+    top_divider = Window(height=1, char="─", style="class:divider")
+    self._transcript_window = Window(
+        content=_ScrollableControl(lambda: ANSI(self._cached_ansi), on_scroll=self._scroll_by),
+        get_vertical_scroll=self._get_vertical_scroll,
+        wrap_lines=False,
+        style="class:transcript",
+    )
+    input_divider = Window(height=1, char="─", style="class:divider")
+    chat_bar = VSplit(
+        [
+            Window(content=FormattedTextControl(self._get_prompt_prefix), dont_extend_width=True, style="class:input"),
+            Window(
+                content=BufferControl(
+                    buffer=self._input_buffer,
+                    input_processors=[AppendAutoSuggestion(style="class:auto-suggestion")],
+                ),
+                height=Dimension(min=1, max=6),
+                wrap_lines=True,
+                style="class:input",
+            ),
+        ],
+        style="class:input",
+    )
+    status_bar = Window(content=FormattedTextControl(self._get_status_text), height=1, style="class:status")
+
+    root = FloatContainer(
+        content=HSplit([header, top_divider, self._transcript_window, input_divider, chat_bar, status_bar]),
+        floats=[Float(xcursor=True, ycursor=True, content=CompletionsMenu(max_height=8, scroll_offset=1))],
+    )
+    return Application(
+        layout=Layout(root, focused_element=chat_bar.children[1]),
+        key_bindings=self._build_key_bindings(),
+        style=PROMPT_STYLE,
+        full_screen=True,
+        mouse_support=True,
+    )`,
+      },
+      {
+        path: "src/harness/cli/app.py (dispatch excerpt)",
+        language: "python",
+        change: "added",
+        summary: "Typer entry point with provider/model resolution, piped stdin detection, and headless vs TUI dispatch.",
+        code: `def resolve_provider_and_model(
+    *,
+    model_arg: str | None,
+    provider_arg: str | None,
+    env: Mapping[str, str],
+) -> tuple[str, str, str]:
+    """Resolve (provider_name, model_id, api_key) preserving OpenRouter vendor/model slugs."""
+    raw_model = (model_arg or env.get("MODEL_ID") or "").strip()
+    if not raw_model:
+        raise ValueError("No model specified. Pass --model <model> or set MODEL_ID in your .env file.")
+
+    explicit_provider = (provider_arg or "").strip().lower()
+    env_provider = env.get("PROVIDER", "").strip().lower()
+
+    if explicit_provider:
+        provider_name, model_id = explicit_provider, raw_model
+    elif "/" in raw_model:
+        prefix, rest = raw_model.split("/", 1)
+        prefix_lower = prefix.strip().lower()
+        if prefix_lower in _API_KEY_ENV and rest.strip():
+            if prefix_lower == "openrouter" or (
+                not env_provider and _API_KEY_ENV[prefix_lower] in env
+            ):
+                provider_name, model_id = prefix_lower, rest.strip()
+            else:
+                provider_name, model_id = env_provider or "openrouter", raw_model
+        else:
+            provider_name, model_id = env_provider or "openrouter", raw_model
+    else:
+        provider_name, model_id = env_provider or "openrouter", raw_model
+
+    key_var = _API_KEY_ENV.get(provider_name)
+    if key_var is None:
+        raise ValueError(f"Unknown provider {provider_name!r}.")
+    api_key = env.get(key_var, "").strip()
+    if not api_key:
+        raise ValueError(f"Environment variable {key_var} is required for provider {provider_name!r}.")
+    return provider_name, model_id, api_key`,
       },
     ],
   },

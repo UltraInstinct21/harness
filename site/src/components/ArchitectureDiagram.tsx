@@ -2,9 +2,9 @@ export function ArchitectureDiagram() {
   return (
     <figure className="diagram-frame">
       <svg
-        viewBox="0 0 880 584"
+        viewBox="0 0 880 594"
         role="img"
-        aria-label="Five-layer architecture of harness: CLI consumer, Agent loop runtime, Provider contracts alongside Tools, Permissions, and LocalRuntime, OpenAI and Anthropic adapters, and shared SSE wire framing"
+        aria-label="Five-layer architecture of harness: CLI package with monochrome TUI and headless runner, Agent loop runtime, Provider contracts alongside Tools, Permissions, and LocalRuntime, OpenAI and Anthropic adapters, and shared SSE wire framing"
         style={{ width: "100%", height: "auto", display: "block" }}
       >
         <defs>
@@ -21,13 +21,13 @@ export function ArchitectureDiagram() {
           </marker>
         </defs>
 
-        {/* Layer 5: Consumer / CLI */}
+        {/* Layer 5: CLI Package (Interactive TUI + Headless) */}
         <g>
           <rect
             x="24"
             y="14"
             width="832"
-            height="68"
+            height="78"
             rx="5"
             fill="var(--bg)"
             stroke="var(--ink)"
@@ -35,22 +35,31 @@ export function ArchitectureDiagram() {
           />
           <text
             x="44"
-            y="39"
+            y="40"
             fill="var(--ink)"
             fontFamily="var(--font-mono)"
             fontSize="13.5"
             fontWeight="600"
           >
-            Layer 5: Consumer / Interactive Coding CLI (src/harness/cli.py)
+            Layer 5: CLI Package (src/harness/cli/: app, tui, render, commands, theme, headless)
           </text>
           <text
             x="44"
-            y="61"
+            y="62"
             fill="var(--ink-secondary)"
             fontFamily="var(--font-sans)"
-            fontSize="12.5"
+            fontSize="12.3"
           >
-            Binds LocalRuntime(cwd), built-in tools, PermissionPolicy + approval prompt, and pattern-matches AgentEvents
+            Typer flags + piped stdin -&gt; monochrome HarnessTUI (pinned bar, Rich ANSI, inline Future approvals) or headless text/JSONL
+          </text>
+          <text
+            x="44"
+            y="80"
+            fill="var(--ink-muted)"
+            fontFamily="var(--font-mono)"
+            fontSize="11.2"
+          >
+            Strictly isolated UI boundary: zero typer / rich / prompt_toolkit imports in Layers 1 to 4 (verified by pytest)
           </text>
         </g>
 
@@ -58,16 +67,16 @@ export function ArchitectureDiagram() {
         <g color="var(--ink-muted)">
           <line
             x1="230"
-            y1="82"
+            y1="92"
             x2="230"
-            y2="114"
+            y2="124"
             stroke="currentColor"
             strokeWidth="1.2"
             markerEnd="url(#arrow-down)"
           />
           <text
             x="241"
-            y="102"
+            y="112"
             fill="var(--ink-muted)"
             fontFamily="var(--font-mono)"
             fontSize="11.2"
@@ -77,16 +86,16 @@ export function ArchitectureDiagram() {
 
           <line
             x1="645"
-            y1="114"
+            y1="124"
             x2="645"
-            y2="82"
+            y2="92"
             stroke="var(--accent-blue)"
             strokeWidth="1.3"
             markerEnd="url(#arrow-down)"
           />
           <text
             x="656"
-            y="102"
+            y="112"
             fill="var(--accent-blue)"
             fontFamily="var(--font-mono)"
             fontSize="11.2"
@@ -99,7 +108,7 @@ export function ArchitectureDiagram() {
         <g>
           <rect
             x="24"
-            y="116"
+            y="126"
             width="832"
             height="78"
             rx="5"
@@ -109,7 +118,7 @@ export function ArchitectureDiagram() {
           />
           <text
             x="44"
-            y="142"
+            y="152"
             fill="var(--ink)"
             fontFamily="var(--font-mono)"
             fontSize="13.5"
@@ -119,7 +128,7 @@ export function ArchitectureDiagram() {
           </text>
           <text
             x="44"
-            y="163"
+            y="173"
             fill="var(--ink-secondary)"
             fontFamily="var(--font-sans)"
             fontSize="12.3"
@@ -128,7 +137,7 @@ export function ArchitectureDiagram() {
           </text>
           <text
             x="44"
-            y="182"
+            y="192"
             fill="var(--ink-muted)"
             fontFamily="var(--font-mono)"
             fontSize="11.2"
@@ -141,16 +150,16 @@ export function ArchitectureDiagram() {
         <g color="var(--ink-muted)">
           <line
             x1="225"
-            y1="194"
+            y1="204"
             x2="225"
-            y2="226"
+            y2="236"
             stroke="currentColor"
             strokeWidth="1.2"
             markerEnd="url(#arrow-down)"
           />
           <text
             x="236"
-            y="214"
+            y="224"
             fill="var(--ink-muted)"
             fontFamily="var(--font-mono)"
             fontSize="11.2"
@@ -160,16 +169,16 @@ export function ArchitectureDiagram() {
 
           <line
             x1="650"
-            y1="194"
+            y1="204"
             x2="650"
-            y2="226"
+            y2="236"
             stroke="var(--accent-blue)"
             strokeWidth="1.2"
             markerEnd="url(#arrow-down)"
           />
           <text
             x="661"
-            y="214"
+            y="224"
             fill="var(--accent-blue)"
             fontFamily="var(--font-mono)"
             fontSize="11.2"
@@ -182,7 +191,7 @@ export function ArchitectureDiagram() {
         <g>
           <rect
             x="24"
-            y="228"
+            y="238"
             width="404"
             height="92"
             rx="5"
@@ -192,7 +201,7 @@ export function ArchitectureDiagram() {
           />
           <text
             x="40"
-            y="253"
+            y="263"
             fill="var(--ink)"
             fontFamily="var(--font-mono)"
             fontSize="13"
@@ -202,7 +211,7 @@ export function ArchitectureDiagram() {
           </text>
           <text
             x="40"
-            y="275"
+            y="285"
             fill="var(--ink-secondary)"
             fontFamily="var(--font-sans)"
             fontSize="12"
@@ -211,7 +220,7 @@ export function ArchitectureDiagram() {
           </text>
           <text
             x="40"
-            y="296"
+            y="306"
             fill="var(--ink-muted)"
             fontFamily="var(--font-mono)"
             fontSize="11.2"
@@ -221,7 +230,7 @@ export function ArchitectureDiagram() {
 
           <rect
             x="452"
-            y="228"
+            y="238"
             width="404"
             height="92"
             rx="5"
@@ -231,7 +240,7 @@ export function ArchitectureDiagram() {
           />
           <text
             x="468"
-            y="253"
+            y="263"
             fill="var(--ink)"
             fontFamily="var(--font-mono)"
             fontSize="13"
@@ -241,7 +250,7 @@ export function ArchitectureDiagram() {
           </text>
           <text
             x="468"
-            y="275"
+            y="285"
             fill="var(--ink-secondary)"
             fontFamily="var(--font-sans)"
             fontSize="12"
@@ -250,7 +259,7 @@ export function ArchitectureDiagram() {
           </text>
           <text
             x="468"
-            y="296"
+            y="306"
             fill="var(--ink-muted)"
             fontFamily="var(--font-mono)"
             fontSize="11.2"
@@ -263,25 +272,25 @@ export function ArchitectureDiagram() {
         <g color="var(--ink-muted)">
           <line
             x1="225"
-            y1="320"
+            y1="330"
             x2="225"
-            y2="354"
+            y2="364"
             stroke="currentColor"
             strokeWidth="1.2"
             markerEnd="url(#arrow-down)"
           />
           <line
             x1="650"
-            y1="354"
+            y1="364"
             x2="650"
-            y2="320"
+            y2="330"
             stroke="var(--accent-blue)"
             strokeWidth="1.2"
             markerEnd="url(#arrow-down)"
           />
           <text
             x="295"
-            y="341"
+            y="351"
             fill="var(--ink-muted)"
             fontFamily="var(--font-mono)"
             fontSize="11.2"
@@ -294,7 +303,7 @@ export function ArchitectureDiagram() {
         <g>
           <rect
             x="24"
-            y="356"
+            y="366"
             width="404"
             height="88"
             rx="5"
@@ -304,7 +313,7 @@ export function ArchitectureDiagram() {
           />
           <text
             x="40"
-            y="381"
+            y="391"
             fill="var(--ink)"
             fontFamily="var(--font-mono)"
             fontSize="13"
@@ -314,7 +323,7 @@ export function ArchitectureDiagram() {
           </text>
           <text
             x="40"
-            y="403"
+            y="413"
             fill="var(--ink-secondary)"
             fontFamily="var(--font-sans)"
             fontSize="12"
@@ -323,7 +332,7 @@ export function ArchitectureDiagram() {
           </text>
           <text
             x="40"
-            y="424"
+            y="434"
             fill="var(--ink-muted)"
             fontFamily="var(--font-mono)"
             fontSize="11.2"
@@ -333,7 +342,7 @@ export function ArchitectureDiagram() {
 
           <rect
             x="452"
-            y="356"
+            y="366"
             width="404"
             height="88"
             rx="5"
@@ -343,7 +352,7 @@ export function ArchitectureDiagram() {
           />
           <text
             x="468"
-            y="381"
+            y="391"
             fill="var(--ink)"
             fontFamily="var(--font-mono)"
             fontSize="13"
@@ -353,7 +362,7 @@ export function ArchitectureDiagram() {
           </text>
           <text
             x="468"
-            y="403"
+            y="413"
             fill="var(--ink-secondary)"
             fontFamily="var(--font-sans)"
             fontSize="12"
@@ -362,7 +371,7 @@ export function ArchitectureDiagram() {
           </text>
           <text
             x="468"
-            y="424"
+            y="434"
             fill="var(--ink-muted)"
             fontFamily="var(--font-mono)"
             fontSize="11.2"
@@ -375,25 +384,25 @@ export function ArchitectureDiagram() {
         <g color="var(--ink-muted)">
           <line
             x1="225"
-            y1="444"
+            y1="454"
             x2="225"
-            y2="482"
+            y2="492"
             stroke="var(--accent-green)"
             strokeWidth="1.3"
             markerEnd="url(#arrow-down)"
           />
           <line
             x1="650"
-            y1="444"
+            y1="454"
             x2="650"
-            y2="482"
+            y2="492"
             stroke="var(--accent-green)"
             strokeWidth="1.3"
             markerEnd="url(#arrow-down)"
           />
           <text
             x="298"
-            y="468"
+            y="478"
             fill="var(--accent-green)"
             fontFamily="var(--font-mono)"
             fontSize="11.5"
@@ -406,7 +415,7 @@ export function ArchitectureDiagram() {
         <g>
           <rect
             x="24"
-            y="484"
+            y="494"
             width="832"
             height="82"
             rx="5"
@@ -416,7 +425,7 @@ export function ArchitectureDiagram() {
           />
           <text
             x="44"
-            y="511"
+            y="521"
             fill="var(--ink)"
             fontFamily="var(--font-mono)"
             fontSize="13.5"
@@ -426,7 +435,7 @@ export function ArchitectureDiagram() {
           </text>
           <text
             x="44"
-            y="533"
+            y="543"
             fill="var(--ink-secondary)"
             fontFamily="var(--font-sans)"
             fontSize="12.5"
@@ -435,7 +444,7 @@ export function ArchitectureDiagram() {
           </text>
           <text
             x="44"
-            y="552"
+            y="562"
             fill="var(--ink-muted)"
             fontFamily="var(--font-mono)"
             fontSize="11.2"
@@ -445,7 +454,7 @@ export function ArchitectureDiagram() {
         </g>
       </svg>
       <figcaption className="diagram-caption">
-        Current 5-layer architecture after Stage 6. Agent orchestrates ModelProvider, PermissionPolicy, built-in coding tools, and LocalRuntime behind clean structural protocols.
+        Current 5-layer architecture after Stage 7. All terminal UI dependencies (Typer, Rich, Prompt Toolkit) live strictly inside Layer 5 (src/harness/cli/), verified by an automated import-boundary test.
       </figcaption>
     </figure>
   );

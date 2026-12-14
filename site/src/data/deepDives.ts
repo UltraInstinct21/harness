@@ -497,9 +497,9 @@ assert raw_stream.closed is True`,
       },
       {
         id: "coverage-inventory",
-        heading: "Scaling from 27 Stage 2 tests to 237 tests across 14 suites",
+        heading: "Scaling from 27 Stage 2 tests to 247 tests across 15 suites",
         paragraphs: [
-          "Configured with pytest-asyncio (`asyncio_mode = 'auto'` and `asyncio_default_fixture_loop_scope = 'function'` in pyproject.toml), the full test suite now runs 237 deterministic tests in 1.18 seconds without a single live API call:",
+          "Configured with pytest-asyncio (`asyncio_mode = 'auto'` and `asyncio_default_fixture_loop_scope = 'function'` in pyproject.toml), the full test suite now runs 247 deterministic tests in 1.38 seconds without a single live API call:",
         ],
         table: {
           headers: ["Suite", "Count", "Scenarios Verified"],
@@ -528,6 +528,11 @@ assert raw_stream.closed is True`,
               "tests/test_provider_registry.py",
               "11 tests",
               "ProviderConfig name normalization, SecretStr masking, register/overwrite rules, unknown provider errors, and built-in openai/openrouter/anthropic factories.",
+            ],
+            [
+              "tests/test_cli.py",
+              "10 tests",
+              "ANSI escape sanitization, provider/model slug resolution, all 7 slash commands, SlashCommandCompleter & SlashAutoSuggest, dark monochrome Markdown ANSI output, HarnessTUI live streaming, headless text/jsonl + exit codes, Typer flags, and zero-UI-imports library boundary enforcement.",
             ],
             [
               "tests/test_sse.py",
@@ -1151,6 +1156,108 @@ finally:
               "runtime/local.py:92-103, 134-157",
               "New files created by NamedTemporaryFile get mode 0o600 (ignoring process umask), and _read_file_sync checks not is_dir() instead of is_file(), letting a FIFO wedge a worker thread forever.",
               "Apply default umask permissions for new files and verify stat.S_ISREG before reading.",
+            ],
+          ],
+        },
+      },
+    ],
+  },
+  {
+    id: "monochrome-tui-headless-cli",
+    title: "Building a monochrome TUI and headless CLI without polluting the core",
+    subtitle:
+      "Rich ANSI inside prompt_toolkit Application, custom dark Pygments styling, inline Future approvals, per-turn Ctrl+C cancellation, and Stage 7 edge cases.",
+    readingTime: "10 min read",
+    sourceFiles: [
+      "src/harness/cli/tui.py",
+      "src/harness/cli/render.py",
+      "src/harness/cli/theme.py",
+      "src/harness/cli/headless.py",
+      "src/harness/cli/app.py",
+    ],
+    lead: "Most Python CLIs break down as soon as you combine streaming Markdown, interactive tool approvals, and a permanently pinned input bar: rich.live.Live fights prompt_toolkit over cursor state, and blocking input() freezes the asyncio event loop. Stage 7 solves this cleanly by giving prompt_toolkit sole ownership of the screen while using Rich purely as an off-screen ANSI renderer.",
+    sections: [
+      {
+        id: "rich-inside-prompt-toolkit",
+        heading: "Why HarnessTUI skips rich.live.Live and uses off-screen Rich ANSI",
+        paragraphs: [
+          "When `rich.live.Live` and `prompt_toolkit` both write to stdout, live refreshes overwrite the prompt line and approval prompts corrupt the scrollback buffer. `HarnessTUI` (`src/harness/cli/tui.py`) avoids that conflict completely by running `prompt_toolkit.Application(full_screen=True, mouse_support=True)` as the single screen compositor (`FloatContainer` + `HSplit` docking header, scrollable transcript, divider, 1-to-6-line chat bar, and status bar).",
+          "Rich never prints to stdout during a TUI session. Instead, `render_to_ansi()` (`render.py:48-60`) and `_capture_renderer()` (`tui.py:156-173`) print Markdown, diffs, tables, and approval boxes into an in-memory `io.StringIO` with `force_terminal=True, color_system='truecolor'`, producing ANSI strings rendered inside `prompt_toolkit` via `ANSI(self._cached_ansi)`.",
+          "One non-obvious snag caught while building the monochrome theme: Rich's built-in `'bw'` Pygments style is light-mode and emits white background codes (`48;2;255;255;255`). Subclassing `PygmentsStyle` (`_MonochromeDarkPygmentsStyle` in `theme.py:23-50`) with `background_color = '#161616'` keeps fenced code blocks dark monochrome, and `tests/test_cli.py:383-394` asserts both the presence of `48;2;22;22;22` and the absence of `48;2;255;255;255`.",
+        ],
+      },
+      {
+        id: "inline-approvals-and-ctrl-c",
+        heading: "Inline asyncio.Future approvals and per-turn Ctrl+C cancellation",
+        paragraphs: [
+          "In Stage 6, `_prompt_approval()` called blocking `input()` directly on the event loop thread, and pressing `Ctrl+C` during streaming killed the whole REPL. Stage 7 fixes both with two async primitives:",
+        ],
+        bullets: [
+          "Child-task turn isolation (`tui.py:402`): submitting a regular prompt spawns `self._turn_task = asyncio.create_task(self._run_agent_turn(prompt))`. Pressing `Ctrl+C` (`@kb.add('c-c')`, `tui.py:457-468`) cancels ONLY `self._turn_task`, triggering `Agent.run()`'s `incomplete_turn_start` rollback while keeping the TUI session alive. Pressing `Ctrl+D` exits `Application` and awaits the cancelled `_turn_task` inside `async with self._provider:` (`tui.py:551-560`) so HTTP connections close cleanly.",
+          "Inline `asyncio.Future` approvals (`tui.py:272-286, 359-370`): `HarnessTUI._request_approval(call)` appends an approval box to the transcript, creates `self._approval_future = loop.create_future()`, flips the bottom bar prefix to `' allow [y/s/n] › '`, and awaits the future. Only the child agent task suspends while the UI remains fully interactive; pressing `y`, `s`, or `n` + `Enter` resolves the future right from the pinned bar.",
+          "Sanitizing untrusted output (`theme.py:119-132`): `sanitize_terminal_text()` strips ANSI CSI, OSC (such as malicious window title or hyperlink escapes), and C0/C1 control characters before model or tool output ever reaches Rich.",
+        ],
+      },
+      {
+        id: "headless-and-boundary",
+        heading: "Headless execution contract and library boundary enforcement",
+        paragraphs: [
+          "When `-p/--prompt` is passed or `not sys.stdin.isatty()` with piped input (`app.py:217-223`), `cli()` bypasses `HarnessTUI` and calls `run_headless()` (`headless.py:27-102`) with `PermissionPolicy(mode=mode, approval_handler=None)`. Because `approval_handler` is `None`, tools requiring approval fail fast with a non-blocking denial instead of hanging CI jobs.",
+        ],
+        table: {
+          headers: ["Mode / Outcome", "stdout", "stderr", "Exit Code"],
+          rows: [
+            ["text + completed", "Raw assistant text deltas (+ final newline)", "[tool] / [tool error] diagnostics only", "0 (EXIT_OK)"],
+            ["jsonl + completed", "One JSON-serialized AgentEvent per line", "Silent (empty)", "0 (EXIT_OK)"],
+            ["Budget exhausted", "Same as above", "[stopped] <reason> (in text mode)", "2 (EXIT_BUDGET)"],
+            ["RunFailed / CLI config error", "Empty (or prior deltas)", "[error] <message>", "1 (EXIT_ERROR)"],
+            ["Cancelled / KeyboardInterrupt", "Empty (or prior deltas)", "[cancelled]", "130 (EXIT_CANCELLED)"],
+          ],
+        },
+        callout: {
+          kind: "invariant",
+          title: "Automated zero-UI-imports boundary check",
+          body: "test_core_library_has_no_ui_dependencies in tests/test_cli.py:433-442 scans every Python file under src/harness/ outside cli/ and fails if typer, rich, or prompt_toolkit is ever imported into agent/, provider/, tools/, runtime/, or permissions.py.",
+        },
+      },
+      {
+        id: "stage-7-audit",
+        heading: "Honest audit: real bugs and performance traps found in Stage 7",
+        paragraphs: [
+          "Auditing all 6 `src/harness/cli/` modules uncovered several real edge cases and performance bottlenecks to tighten in future polish:",
+        ],
+        table: {
+          headers: ["Location", "Observed Issue", "Fix / Mitigation"],
+          rows: [
+            [
+              "cli/headless.py:86-96",
+              "Agent.run() yields RunCancelledEvent and then re-raises CancelledError, causing run_headless() in text mode to write '[cancelled]\\n' to stderr twice.",
+              "Track a printed_cancelled flag (or let only one branch write the notice).",
+            ],
+            [
+              "cli/commands.py:38-42, 228-236",
+              "/model updates ctx.model_id while HarnessTUI._provider stays fixed from startup; picking an OpenRouter slug like 'openai/gpt-4o' from autocomplete when running direct --provider anthropic sends an invalid model ID.",
+              "Filter model suggestions by active provider or rebuild/swap the provider when provider/model syntax is entered.",
+            ],
+            [
+              "cli/app.py:217-223, 249",
+              "Empty piped stdin (echo '' | harness or harness < /dev/null) leaves headless_prompt=None and launches full-screen HarnessTUI on a non-TTY.",
+              "When not sys.stdin.isatty() and piped is empty, print a clean error to stderr and exit with EXIT_ERROR instead of starting the TUI.",
+            ],
+            [
+              "cli/app.py:72",
+              "Checks _API_KEY_ENV[prefix] in env rather than checking non-empty value; a blank OPENAI_API_KEY='' placeholder in .env blocks fallback to OPENROUTER_API_KEY.",
+              "Check bool(env.get(_API_KEY_ENV[prefix], '').strip()).",
+            ],
+            [
+              "cli/tui.py:175-187, 290-295, 490",
+              "Every single token delta re-renders the entire _streaming_md through Rich + Pygments with zero throttling (O(N^2)), and lambda: ANSI(self._cached_ansi) re-parses the whole transcript on every keystroke or scroll.",
+              "Throttle live Markdown rebuilds (~15-30 fps) and cache the parsed ANSI FormattedText object instead of re-parsing inside the render lambda.",
+            ],
+            [
+              "cli/tui.py:82-86, 342-353, 391",
+              "HarnessTUI unconditionally writes to real ~/.harness_history (even during pytest), unhandled non-CancelledError exceptions inside _run_agent_turn() vanish silently, and '/new foo' resets AgentState without clearing _committed_blocks.",
+              "Inject optional history into HarnessTUI, catch and render unexpected exceptions in _run_agent_turn(), and check cmd == '/new' cleanly.",
             ],
           ],
         },

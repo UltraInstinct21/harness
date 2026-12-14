@@ -59,12 +59,11 @@ export function StagesPage({
               color: "var(--ink-muted)",
             }}
           >
-            Up next in Stage 7
+            Up next in Stage 8
           </div>
           <div style={{ fontSize: "0.8rem", color: "var(--ink-secondary)" }}>
-            Typer + Rich + Prompt Toolkit CLI, structured flags (
-            <code>--workspace</code>, <code>--permission-mode</code>), and headless{" "}
-            <code>--prompt</code> execution.
+            Append-only JSONL session persistence with UUIDs and UTC timestamps,
+            session resumption, and conversation branching.
           </div>
         </div>
       </aside>
