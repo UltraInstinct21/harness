@@ -5,18 +5,19 @@ from contextlib import aclosing
 from dotenv import load_dotenv
 from pydantic import SecretStr
 
-from harness.provider import (
-    ProviderConfig,
-    ProviderError,
-    create_default_registry,
+from harness.agent import (
+    Agent,
+    AgentConfig,
+    AgentState,
+    AgentTextDeltaEvent,
+    RunCancelledEvent,
+    RunCompletedEvent,
+    RunFailedEvent,
+    ToolExecutionCompletedEvent,
+    ToolExecutionStartedEvent,
 )
-from harness.types import (
-    Message,
-    MessageEndEvent,
-    ModelRequest,
-    ProviderErrorEvent,
-    TextDeltaEvent,
-)
+from harness.provider import ProviderConfig, create_default_registry
+from harness.tools import ToolRegistry
 
 _API_KEY_ENV = {
     "openrouter": "OPENROUTER_API_KEY",
@@ -49,7 +50,13 @@ async def _run() -> None:
         print(f"Configuration error: {e}")
         return
 
-    messages: list[Message] = []
+    agent = Agent(
+        provider=provider,
+        config=AgentConfig(model=model_id),
+        tools=ToolRegistry(),
+    )
+    state = AgentState()
+
     async with provider:
         print(
             f"Connected to {provider.name} ({model_id}). "
@@ -67,43 +74,38 @@ async def _run() -> None:
             if not prompt.strip():
                 continue
 
-            messages.append(Message.user(prompt))
-            request = ModelRequest(model=model_id, messages=list(messages))
-            chunks: list[str] = []
-            had_error = False
-
+            printed_header = False
             try:
-                print("\nModel response: ", end="", flush=True)
-                async with aclosing(provider.stream(request)) as stream:
-                    async for event in stream:
+                async with aclosing(agent.run(prompt, state=state)) as events:
+                    async for event in events:
                         match event:
-                            case TextDeltaEvent(text=text):
-                                chunks.append(text)
+                            case AgentTextDeltaEvent(text=text):
+                                if not printed_header:
+                                    print("\nModel response: ", end="", flush=True)
+                                    printed_header = True
                                 print(text, end="", flush=True)
-                            case ProviderErrorEvent(message=msg, code=code):
-                                suffix = f" ({code})" if code else ""
-                                print(f"\nProvider error{suffix}: {msg}")
-                                had_error = True
-                                break
-                            case MessageEndEvent():
-                                pass
-                print()
+                            case ToolExecutionStartedEvent(tool_call=call):
+                                if printed_header:
+                                    print()
+                                    printed_header = False
+                                print(f"\n[Tool] {call.name}({call.arguments})")
+                            case ToolExecutionCompletedEvent(
+                                tool_name=name, result=res
+                            ):
+                                status = "error" if res.is_error else "ok"
+                                print(f"[Tool {name}: {status}]")
+                            case RunCompletedEvent(stop_reason=reason):
+                                if printed_header:
+                                    print()
+                                if reason != "completed":
+                                    print(f"\n[Stopped: {reason}]")
+                            case RunFailedEvent(error=err):
+                                print(f"\nRun failed: {err}")
+                            case RunCancelledEvent():
+                                print("\n[Run cancelled]")
             except asyncio.CancelledError:
-                print("\n[Stream cancelled]")
-                if chunks:
-                    messages.append(Message.assistant("".join(chunks)))
-                else:
-                    messages.pop()
+                print("\n[Cancelled]")
                 raise
-            except ProviderError as e:
-                status = f" ({e.status_code})" if e.status_code else ""
-                print(f"\nProvider error{status}: {e.message}")
-                messages.pop()
-            else:
-                if had_error:
-                    messages.pop()
-                else:
-                    messages.append(Message.assistant("".join(chunks)))
 
 
 def main() -> None:
