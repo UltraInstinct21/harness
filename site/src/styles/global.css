@@ -804,6 +804,8 @@ td code,
   overflow: hidden;
   background-color: #0e0e0e;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.08);
+  touch-action: pan-y;
+  user-select: none;
 }
 
 [data-theme="dark"] .cli-image-frame {
@@ -811,7 +813,18 @@ td code,
   box-shadow: 0 12px 34px rgba(0, 0, 0, 0.45);
 }
 
-.cli-image-frame img {
+.cli-carousel-track {
+  display: flex;
+  will-change: transform;
+  transition: transform 520ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cli-slide {
+  flex: 0 0 100%;
+  min-width: 100%;
+}
+
+.cli-slide img {
   display: block;
   width: 100%;
   height: auto;
@@ -823,6 +836,27 @@ td code,
   line-height: 1.55;
   color: var(--ink-muted);
   max-width: 72ch;
+  animation: cli-caption-in 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes cli-caption-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cli-carousel-track {
+    transition: none;
+  }
+  .cli-caption {
+    animation: none;
+  }
 }
 
 /* Architecture Stack Diagram (HTML/CSS - zero SVG clipping) */

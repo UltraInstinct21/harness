@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as Tabs from "@radix-ui/react-tabs";
 import cliApprovalImg from "../assets/cli/cli-inline-approval.png";
 import cliDiffImg from "../assets/cli/cli-unified-diff.png";
@@ -15,6 +15,7 @@ interface CliShot {
 }
 
 const CYCLE_INTERVAL_MS = 4500;
+const SWIPE_THRESHOLD_PX = 40;
 
 const CLI_SHOTS: CliShot[] = [
   {
@@ -58,6 +59,13 @@ const CLI_SHOTS: CliShot[] = [
 export function CliShowcase() {
   const [activeId, setActiveId] = useState(CLI_SHOTS[0].id);
   const [paused, setPaused] = useState(false);
+  const touchStartX = useRef<number | null>(null);
+
+  const activeIndex = Math.max(
+    0,
+    CLI_SHOTS.findIndex((shot) => shot.id === activeId)
+  );
+  const activeShot = CLI_SHOTS[activeIndex];
 
   useEffect(() => {
     if (paused) return;
@@ -73,6 +81,12 @@ export function CliShowcase() {
 
     return () => window.clearInterval(timer);
   }, [paused, activeId]);
+
+  const stepBy = (delta: number) => {
+    const nextIdx =
+      (activeIndex + delta + CLI_SHOTS.length) % CLI_SHOTS.length;
+    setActiveId(CLI_SHOTS[nextIdx].id);
+  };
 
   return (
     <section
@@ -109,21 +123,58 @@ export function CliShowcase() {
           ))}
         </Tabs.List>
 
-        {CLI_SHOTS.map((shot) => (
-          <Tabs.Content key={shot.id} value={shot.id} className="cli-tab-panel">
-            <figure className="cli-figure">
-              <div className="cli-image-frame">
-                <img
-                  src={shot.src}
-                  alt={shot.alt}
-                  width={1808}
-                  height={1248}
-                />
-              </div>
-              <figcaption className="cli-caption">{shot.caption}</figcaption>
-            </figure>
-          </Tabs.Content>
-        ))}
+        <figure className="cli-figure">
+          <div
+            className="cli-image-frame"
+            onTouchStart={(e) => {
+              touchStartX.current = e.touches[0]?.clientX ?? null;
+              setPaused(true);
+            }}
+            onTouchEnd={(e) => {
+              const startX = touchStartX.current;
+              const endX = e.changedTouches[0]?.clientX ?? null;
+              touchStartX.current = null;
+              if (startX !== null && endX !== null) {
+                const diff = startX - endX;
+                if (Math.abs(diff) >= SWIPE_THRESHOLD_PX) {
+                  stepBy(diff > 0 ? 1 : -1);
+                }
+              }
+              setPaused(false);
+            }}
+          >
+            <div
+              className="cli-carousel-track"
+              style={{
+                transform: `translate3d(-${activeIndex * 100}%, 0, 0)`,
+              }}
+            >
+              {CLI_SHOTS.map((shot, idx) => (
+                <div
+                  key={shot.id}
+                  className="cli-slide"
+                  aria-hidden={idx !== activeIndex}
+                >
+                  <img
+                    src={shot.src}
+                    alt={shot.alt}
+                    width={1808}
+                    height={1248}
+                    draggable={false}
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <figcaption
+            key={activeShot.id}
+            className="cli-caption"
+            aria-live="polite"
+          >
+            {activeShot.caption}
+          </figcaption>
+        </figure>
       </Tabs.Root>
     </section>
   );
