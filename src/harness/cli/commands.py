@@ -1,0 +1,257 @@
+"""Interactive slash commands, autocompletion, and inline auto-suggestions."""
+
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from typing import cast
+
+from prompt_toolkit.auto_suggest import AutoSuggest, Suggestion
+from prompt_toolkit.buffer import Buffer
+from prompt_toolkit.completion import CompleteEvent, Completer, Completion
+from prompt_toolkit.document import Document
+
+from harness.agent import AgentState
+from harness.cli.render import TerminalRenderer
+from harness.permissions import ApprovalHandler, PermissionMode, PermissionPolicy
+from harness.tools import ToolRegistry
+
+COMMAND_DESCRIPTIONS: dict[str, str] = {
+    "/help": "Show commands and keybindings",
+    "/model": "Show or switch the active model",
+    "/new": "Start a fresh conversation",
+    "/tools": "List available tools",
+    "/usage": "Show session token usage",
+    "/permissions": "Show or switch permission mode",
+    "/exit": "Exit harness",
+}
+
+SLASH_COMMANDS: tuple[str, ...] = tuple(COMMAND_DESCRIPTIONS.keys())
+
+PERMISSION_MODE_DESCRIPTIONS: dict[str, str] = {
+    "read_only": "Read files only; writes and shell denied",
+    "ask": "Ask before writes and shell commands",
+    "workspace": "Allow workspace files; ask before shell",
+    "unrestricted": "Allow all tools without asking",
+}
+
+VALID_PERMISSION_MODES: frozenset[str] = frozenset(PERMISSION_MODE_DESCRIPTIONS.keys())
+
+DEFAULT_MODEL_SUGGESTIONS: tuple[str, ...] = (
+    "anthropic/claude-sonnet-4-20250514",
+    "openai/gpt-4o",
+    "openai/gpt-4o-mini",
+)
+
+
+@dataclass
+class SessionContext:
+    """Mutable interactive session settings updated by slash commands."""
+
+    provider_name: str
+    model_id: str
+    state: AgentState
+    policy: PermissionPolicy
+    tools: ToolRegistry
+    approval_handler: ApprovalHandler | None = None
+    recent_models: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if self.model_id and self.model_id not in self.recent_models:
+            self.recent_models.append(self.model_id)
+
+    def model_candidates(self) -> list[str]:
+        candidates: list[str] = []
+        for item in (*self.recent_models, *DEFAULT_MODEL_SUGGESTIONS):
+            if item not in candidates:
+                candidates.append(item)
+        return candidates
+
+
+class SlashCommandCompleter(Completer):
+    """Context-aware completer for slash commands and their arguments."""
+
+    def __init__(
+        self,
+        *,
+        model_candidates: Callable[[], list[str]] | None = None,
+    ) -> None:
+        self._model_candidates = model_candidates
+
+    def get_completions(
+        self,
+        document: Document,
+        complete_event: CompleteEvent,
+    ) -> Iterable[Completion]:
+        text = document.text_before_cursor
+        if not text.startswith("/"):
+            return
+
+        # 1. Completing the command name itself (no whitespace yet)
+        if " " not in text:
+            prefix = text.lower()
+            for cmd, desc in COMMAND_DESCRIPTIONS.items():
+                if cmd.startswith(prefix):
+                    yield Completion(
+                        text=cmd,
+                        start_position=-len(text),
+                        display=cmd,
+                        display_meta=desc,
+                    )
+            return
+
+        # 2. Completing command arguments
+        cmd_part, _, arg_part = text.partition(" ")
+        cmd = cmd_part.lower()
+        arg = arg_part.lstrip()
+
+        if cmd == "/permissions":
+            lowered = arg.lower()
+            for mode, desc in PERMISSION_MODE_DESCRIPTIONS.items():
+                if mode.startswith(lowered):
+                    yield Completion(
+                        text=mode,
+                        start_position=-len(arg),
+                        display=mode,
+                        display_meta=desc,
+                    )
+            return
+
+        if cmd == "/model":
+            candidates = (
+                self._model_candidates()
+                if self._model_candidates is not None
+                else list(DEFAULT_MODEL_SUGGESTIONS)
+            )
+            lowered = arg.lower()
+            for candidate in candidates:
+                if candidate.lower().startswith(lowered):
+                    yield Completion(
+                        text=candidate,
+                        start_position=-len(arg),
+                        display=candidate,
+                        display_meta="model",
+                    )
+
+
+class SlashAutoSuggest(AutoSuggest):
+    """Fish-style inline grey ghost auto-suggestions for slash commands & args."""
+
+    def __init__(
+        self,
+        *,
+        model_candidates: Callable[[], list[str]] | None = None,
+    ) -> None:
+        self._model_candidates = model_candidates
+
+    def get_suggestion(
+        self,
+        buffer: Buffer,
+        document: Document,
+    ) -> Suggestion | None:
+        text = document.text_before_cursor
+        if not text.startswith("/") or "\n" in text:
+            return None
+
+        if " " not in text:
+            lowered = text.lower()
+            for cmd in SLASH_COMMANDS:
+                if cmd.startswith(lowered) and cmd != lowered:
+                    suffix = cmd[len(text) :]
+                    if cmd in ("/permissions", "/model"):
+                        suffix += " "
+                    return Suggestion(suffix)
+            return None
+
+        cmd_part, _, arg_part = text.partition(" ")
+        cmd = cmd_part.lower()
+        arg = arg_part.lstrip()
+
+        if cmd == "/permissions":
+            lowered = arg.lower()
+            for mode in PERMISSION_MODE_DESCRIPTIONS:
+                if mode.startswith(lowered) and mode != lowered:
+                    return Suggestion(mode[len(arg) :])
+            return None
+
+        if cmd == "/model":
+            candidates = (
+                self._model_candidates()
+                if self._model_candidates is not None
+                else list(DEFAULT_MODEL_SUGGESTIONS)
+            )
+            lowered = arg.lower()
+            for candidate in candidates:
+                if candidate.lower().startswith(lowered) and candidate.lower() != lowered:
+                    return Suggestion(candidate[len(arg) :])
+            return None
+
+        return None
+
+
+def handle_slash_command(
+    raw_line: str,
+    ctx: SessionContext,
+    renderer: TerminalRenderer,
+) -> bool:
+    """Handle one slash command line.
+
+    Returns ``True`` to keep the interactive loop running, or ``False`` to exit.
+    """
+    parts = raw_line.strip().split(maxsplit=1)
+    cmd = parts[0].lower()
+    arg = parts[1].strip() if len(parts) > 1 else ""
+
+    if cmd == "/exit":
+        return False
+
+    if cmd == "/help":
+        renderer.render_help()
+        return True
+
+    if cmd == "/new":
+        ctx.state = AgentState()
+        renderer.render_info("Started a new conversation.")
+        return True
+
+    if cmd == "/tools":
+        renderer.render_tools(ctx.tools)
+        return True
+
+    if cmd == "/usage":
+        renderer.render_usage_summary(
+            ctx.state.total_usage,
+            turns=ctx.state.turns,
+            tool_calls=ctx.state.tool_calls_executed,
+            message_count=len(ctx.state.messages),
+        )
+        return True
+
+    if cmd == "/model":
+        if not arg:
+            renderer.render_info(f"active model: {ctx.provider_name}/{ctx.model_id}")
+            return True
+        ctx.model_id = arg
+        if arg not in ctx.recent_models:
+            ctx.recent_models.insert(0, arg)
+        renderer.render_info(f"switched model to {ctx.provider_name}/{ctx.model_id}")
+        return True
+
+    if cmd == "/permissions":
+        if not arg:
+            renderer.render_permissions(ctx.policy)
+            return True
+        mode_name = arg.lower()
+        if mode_name not in VALID_PERMISSION_MODES:
+            renderer.render_error(
+                f"Invalid permission mode {arg!r}. "
+                f"Valid modes: {', '.join(sorted(VALID_PERMISSION_MODES))}"
+            )
+            return True
+        ctx.policy = PermissionPolicy(
+            mode=cast(PermissionMode, mode_name),
+            approval_handler=ctx.approval_handler,
+        )
+        renderer.render_permissions(ctx.policy)
+        return True
+
+    renderer.render_error(f"Unknown command {cmd!r}. Type /help for available commands.")
+    return True

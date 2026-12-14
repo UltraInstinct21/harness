@@ -10,10 +10,10 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
     <article className="prose">
       <h1 className="page-title">Architecture and evolution roadmap</h1>
       <p className="page-lead">
-        A complete inventory of every module in the repository after Stage 6, the
-        boundary between public APIs, execution runtimes, and permission policies,
-        and how the local coding agent prepares for Stage 7's polished CLI and
-        headless execution mode.
+        A complete inventory of every module in the repository after Stage 7, the
+        strict boundary isolating terminal UI libraries inside{" "}
+        <code>src/harness/cli/</code>, and how the coding agent prepares for Stage
+        8's append-only JSONL session persistence.
       </p>
 
       <ArchitectureDiagram />
@@ -21,12 +21,10 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
       <h2 className="section-heading">Module inventory</h2>
       <p>
         Every file under <code>src/harness/</code> and <code>tests/</code> owns one
-        narrow responsibility. Stage 6 adds <code>src/harness/runtime/</code>{" "}
-        (<code>Runtime</code>, <code>LocalRuntime</code>),{" "}
-        <code>src/harness/tools/builtin.py</code> (four coding primitives +{" "}
-        <code>truncate_head_tail</code>), and <code>src/harness/permissions.py</code>{" "}
-        (<code>PermissionPolicy</code>), wiring all three into{" "}
-        <code>ToolRegistry</code>, <code>Agent</code>, and <code>cli.py</code>.
+        narrow responsibility. Stage 7 replaces the single{" "}
+        <code>src/harness/cli.py</code> file with the 6-module{" "}
+        <code>src/harness/cli/</code> package while leaving all 73 UI-free core
+        library exports intact.
       </p>
 
       <div className="table-wrap">
@@ -105,7 +103,7 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
                 Powers <code>FrozenModel</code>, O(1) discriminated unions for{" "}
                 <code>ContentBlock</code>, <code>StreamEvent</code>, and{" "}
                 <code>AgentEvent</code>, <code>extra="forbid"</code> built-in tool
-                args, and single-source JSON Schema generation.
+                args, and JSONL event serialization in headless mode.
               </td>
             </tr>
             <tr>
@@ -118,10 +116,19 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
               </td>
             </tr>
             <tr>
+              <td style={{ fontWeight: 500 }}>CLI &amp; TUI (cli/ only)</td>
+              <td className="mono">typer, rich, prompt-toolkit</td>
+              <td>
+                Strictly confined to <code>src/harness/cli/</code> (enforced by
+                pytest): Typer flags, off-screen monochrome Rich Markdown/diff ANSI
+                rendering, and a full-screen pinned-bar Prompt Toolkit application.
+              </td>
+            </tr>
+            <tr>
               <td style={{ fontWeight: 500 }}>Quality &amp; Tests</td>
               <td className="mono">pytest, pytest-asyncio, ruff</td>
               <td>
-                237 offline tests across 14 suites (1.18s runtime) with{" "}
+                247 offline tests across 15 suites (1.38s runtime) with{" "}
                 <code>asyncio_mode = "auto"</code>, temporary workspaces, and{" "}
                 <code>line-length = 88</code> formatting.
               </td>
@@ -130,11 +137,11 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
         </table>
       </div>
 
-      <h2 className="section-heading">Roadmap bridge: Stage 0 through Stage 8+</h2>
+      <h2 className="section-heading">Roadmap bridge: Stage 0 through Stage 9+</h2>
       <p>
-        With Stage 6 complete, <code>harness</code> operates as a full local coding
-        agent behind swappable provider and runtime protocols. Stage 7 focuses on
-        CLI ergonomics and first-class headless scripting.
+        With Stage 7 complete, <code>harness</code> ships both an interactive
+        monochrome terminal UI and a scriptable headless CLI over a completely
+        UI-free core library. Stage 8 adds durable session storage.
       </p>
 
       <div className="table-wrap">
@@ -178,16 +185,17 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
       </div>
 
       <p>
-        Want to inspect how atomic writes, process-group cleanup, permission modes,
-        and the Stage 6 security/bug audit work in detail? Read{" "}
+        Want to inspect how Rich ANSI composes inside <code>prompt_toolkit</code>{" "}
+        without <code>rich.live.Live</code>, how inline <code>asyncio.Future</code>{" "}
+        approvals work, and the Stage 7 audit findings? Read{" "}
         <a
-          href="#/deep-dives/local-runtime-permissions"
+          href="#/deep-dives/monochrome-tui-headless-cli"
           onClick={(e) => {
             e.preventDefault();
-            onNavigate("#/deep-dives/local-runtime-permissions");
+            onNavigate("#/deep-dives/monochrome-tui-headless-cli");
           }}
         >
-          Deep Dive 9: Local runtime mechanics, coding tools, and permission boundaries
+          Deep Dive 10: Building a monochrome TUI and headless CLI without polluting the core
         </a>
         .
       </p>
