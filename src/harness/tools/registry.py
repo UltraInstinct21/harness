@@ -3,6 +3,7 @@ import inspect
 
 from pydantic import ValidationError
 
+from harness.permissions import PermissionPolicy
 from harness.tools.base import Tool, _normalize_output
 from harness.types import ToolCallBlock, ToolResultBlock, ToolSpec
 
@@ -77,6 +78,7 @@ class ToolRegistry:
         call: ToolCallBlock,
         *,
         default_timeout: float | None = None,
+        permission_policy: PermissionPolicy | None = None,
     ) -> ToolResultBlock:
         """Execute a ToolCallBlock, normalizing all recoverable errors into ToolResultBlock."""
         if default_timeout is not None and default_timeout <= 0:
@@ -92,7 +94,17 @@ class ToolRegistry:
                 is_error=True,
             )
 
-        # 2. Effective timeout: tool-specific timeout wins over registry default
+        # 2. Enforce permission policy before running any tool code
+        if permission_policy is not None:
+            decision = await permission_policy.authorize(call)
+            if not decision.allowed:
+                return ToolResultBlock(
+                    tool_call_id=call.id,
+                    content=f"Permission denied: {decision.reason}",
+                    is_error=True,
+                )
+
+        # 3. Effective timeout: tool-specific timeout wins over registry default
         effective_timeout = (
             tool.timeout if tool.timeout is not None else default_timeout
         )

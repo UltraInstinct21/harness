@@ -18,6 +18,14 @@ from harness.agent import (
     UsageUpdatedEvent,
 )
 from harness.client import LLMClient, StreamError
+from harness.permissions import (
+    ApprovalHandler,
+    ApprovalOutcome,
+    PermissionDecision,
+    PermissionMode,
+    PermissionPolicy,
+    PolicyAction,
+)
 from harness.provider import (
     AnthropicProvider,
     AuthenticationError,
@@ -37,6 +45,7 @@ from harness.provider import (
     create_default_registry,
     openrouter_provider,
 )
+from harness.runtime import CommandResult, LocalRuntime, Runtime
 from harness.tools import (
     AccumulatedResponse,
     MalformedToolCall,
@@ -44,6 +53,9 @@ from harness.tools import (
     Tool,
     ToolRegistry,
     accumulate_stream,
+    create_builtin_tools,
+    register_builtin_tools,
+    truncate_head_tail,
 )
 from harness.types import (
     ContentBlock,
@@ -75,12 +87,16 @@ __all__ = [
     "AgentState",
     "AgentTextDeltaEvent",
     "AnthropicProvider",
+    "ApprovalHandler",
+    "ApprovalOutcome",
     "AuthenticationError",
+    "CommandResult",
     "ContentBlock",
     "ContextLengthError",
     "ExecutionBudget",
     "InvalidRequestError",
     "LLMClient",
+    "LocalRuntime",
     "MalformedToolCall",
     "Message",
     "MessageCompletedEvent",
@@ -91,6 +107,10 @@ __all__ = [
     "ModelProvider",
     "ModelRequest",
     "OpenAICompatibleProvider",
+    "PermissionDecision",
+    "PermissionMode",
+    "PermissionPolicy",
+    "PolicyAction",
     "ProviderConfig",
     "ProviderConnectionError",
     "ProviderError",
@@ -105,6 +125,7 @@ __all__ = [
     "RunFailedEvent",
     "RunStartedEvent",
     "RunStatus",
+    "Runtime",
     "StopReason",
     "StreamAccumulator",
     "StreamError",
@@ -127,6 +148,9 @@ __all__ = [
     "UsageEvent",
     "UsageUpdatedEvent",
     "accumulate_stream",
+    "create_builtin_tools",
     "create_default_registry",
     "openrouter_provider",
+    "register_builtin_tools",
+    "truncate_head_tail",
 ]
