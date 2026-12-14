@@ -11,6 +11,12 @@ interface StagesPageProps {
   onOpenDeepDive: (id: string) => void;
 }
 
+function shortTabLabel(path: string): string {
+  const clean = path.replace(/\s*\([^)]*\)\s*$/, "").trim();
+  const parts = clean.split("/");
+  return parts.length > 1 ? parts[parts.length - 1] : clean;
+}
+
 export function StagesPage({
   selectedId,
   theme,
@@ -83,12 +89,6 @@ export function StagesPage({
           <p className="page-lead">{chapter.summary}</p>
 
           <div className="meta-strip tabular">
-            <span className="meta-item">
-              Part {index + 1} of {BUILD_CHAPTERS.length}
-            </span>
-            <span className="spec-dot" aria-hidden="true">
-              /
-            </span>
             <span className="meta-item">{chapter.files.length} files</span>
             <span className="spec-dot" aria-hidden="true">
               /
@@ -100,7 +100,7 @@ export function StagesPage({
               onClick={() => onOpenDeepDive(chapter.relatedDeepDive.id)}
             >
               <BookOpen size={13} strokeWidth={1.6} aria-hidden="true" />
-              Deep dive: {chapter.relatedDeepDive.label}
+              <span>Deep dive: {chapter.relatedDeepDive.label}</span>
             </button>
           </div>
         </header>
@@ -134,9 +134,10 @@ export function StagesPage({
                 key={file.path}
                 value={file.path}
                 className="code-tabs-trigger mono"
+                title={file.path}
               >
                 <span className={`file-dot ${file.change}`} aria-hidden="true" />
-                {file.path}
+                {shortTabLabel(file.path)}
               </Tabs.Trigger>
             ))}
           </Tabs.List>
