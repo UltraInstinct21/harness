@@ -1,13 +1,5 @@
 import { useEffect, useState } from "react";
-import {
-  BookOpen,
-  Compass,
-  ExternalLink,
-  Layers,
-  Moon,
-  Sun,
-  Terminal,
-} from "lucide-react";
+import { ArrowUpRight, Moon, Sun } from "lucide-react";
 import { DEEP_DIVES } from "./data/deepDives";
 import { BUILD_CHAPTERS, REPO_URL } from "./data/stages";
 import { ArchitecturePage } from "./components/ArchitecturePage";
@@ -47,6 +39,17 @@ function parseHash(hash: string): RouteState {
 
   return { page: "overview" };
 }
+
+const NAV_ITEMS: Array<{
+  page: RouteState["page"];
+  href: string;
+  label: string;
+}> = [
+  { page: "overview", href: "#/overview", label: "Overview" },
+  { page: "guide", href: "#/guide", label: "Build Guide" },
+  { page: "deep-dives", href: "#/deep-dives", label: "Deep Dives" },
+  { page: "architecture", href: "#/architecture", label: "Architecture" },
+];
 
 export function App() {
   const [route, setRoute] = useState<RouteState>(() =>
@@ -96,70 +99,35 @@ export function App() {
               h
             </span>
             <span>harness</span>
-            <span className="brand-meta">engineering notes</span>
           </a>
 
           <nav className="site-nav" aria-label="Primary">
-            <a
-              href="#/overview"
-              className="nav-link"
-              data-active={route.page === "overview"}
-              onClick={(e) => {
-                e.preventDefault();
-                navigate("#/overview");
-              }}
-            >
-              <Terminal size={14} strokeWidth={1.6} aria-hidden="true" />
-              Overview
-            </a>
-            <a
-              href="#/guide"
-              className="nav-link"
-              data-active={route.page === "guide"}
-              onClick={(e) => {
-                e.preventDefault();
-                navigate("#/guide");
-              }}
-            >
-              <Compass size={14} strokeWidth={1.6} aria-hidden="true" />
-              Build Guide
-            </a>
-            <a
-              href="#/deep-dives"
-              className="nav-link"
-              data-active={route.page === "deep-dives"}
-              onClick={(e) => {
-                e.preventDefault();
-                navigate("#/deep-dives");
-              }}
-            >
-              <BookOpen size={14} strokeWidth={1.6} aria-hidden="true" />
-              Deep Dives
-            </a>
-            <a
-              href="#/architecture"
-              className="nav-link"
-              data-active={route.page === "architecture"}
-              onClick={(e) => {
-                e.preventDefault();
-                navigate("#/architecture");
-              }}
-            >
-              <Layers size={14} strokeWidth={1.6} aria-hidden="true" />
-              Architecture
-            </a>
+            {NAV_ITEMS.map((item) => (
+              <a
+                key={item.page}
+                href={item.href}
+                className="nav-link"
+                data-active={route.page === item.page}
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigate(item.href);
+                }}
+              >
+                {item.label}
+              </a>
+            ))}
           </nav>
 
           <div className="header-actions">
             <a
-              className="icon-btn"
+              className="header-repo-link"
               href={REPO_URL}
               target="_blank"
               rel="noreferrer"
               aria-label="Open harness repository on GitHub"
             >
               GitHub
-              <ExternalLink size={13} strokeWidth={1.6} aria-hidden="true" />
+              <ArrowUpRight size={13} strokeWidth={1.7} aria-hidden="true" />
             </a>
             <button
               type="button"
@@ -208,9 +176,7 @@ export function App() {
 
       <footer className="site-footer">
         <div className="site-footer-inner">
-          <span>
-            harness: building a Python agent harness from first principles.
-          </span>
+          <span>harness: building an LLM agent harness from first principles.</span>
           <span className="mono">
             <a href={REPO_URL} target="_blank" rel="noreferrer">
               UltraInstinct21/harness

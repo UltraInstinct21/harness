@@ -29,9 +29,28 @@ export function StagesPage({
   return (
     <div className="two-col">
       <aside className="sidebar" aria-label="Build progression">
-        <p className="sidebar-heading">Build progression</p>
+        <p className="sidebar-heading">Build guide</p>
+
+        <div className="mobile-picker">
+          <label className="sr-only" htmlFor="stage-select">
+            Select build guide part
+          </label>
+          <select
+            id="stage-select"
+            className="mobile-select"
+            value={chapter.id}
+            onChange={(e) => onSelectStage(e.target.value)}
+          >
+            {BUILD_CHAPTERS.map((item, idx) => (
+              <option key={item.id} value={item.id}>
+                {String(idx).padStart(2, "0")}. {item.title}
+              </option>
+            ))}
+          </select>
+        </div>
+
         <ul className="sidebar-list">
-          {BUILD_CHAPTERS.map((item) => (
+          {BUILD_CHAPTERS.map((item, idx) => (
             <li key={item.id}>
               <button
                 type="button"
@@ -39,58 +58,59 @@ export function StagesPage({
                 data-active={item.id === chapter.id}
                 onClick={() => onSelectStage(item.id)}
               >
-                <span>
-                  {item.chapterNumber}: {item.title}
+                <span className="sidebar-num mono tabular">
+                  {String(idx).padStart(2, "0")}
                 </span>
-                <span className="sidebar-btn-meta tabular">
-                  <span>{item.files.length} files</span>
-                  <span>{item.testCount} tests</span>
-                </span>
+                <span className="sidebar-label">{item.title}</span>
               </button>
             </li>
           ))}
         </ul>
 
-        <div className="sidebar-sublist">
-          <div
-            style={{
-              fontSize: "0.75rem",
-              fontFamily: "var(--font-mono)",
-              color: "var(--ink-muted)",
-            }}
-          >
-            Up next in Stage 8
-          </div>
-          <div style={{ fontSize: "0.8rem", color: "var(--ink-secondary)" }}>
-            Append-only JSONL session persistence with UUIDs and UTC timestamps,
-            session resumption, and conversation branching.
-          </div>
+        <div className="sidebar-note">
+          <div className="sidebar-note-title mono">Next: Stage 8</div>
+          <p className="sidebar-note-body">
+            Append-only JSONL session persistence, resumption, and branching.
+          </p>
         </div>
       </aside>
 
-      <article className="prose">
-        <h1 className="page-title">
-          {chapter.chapterNumber}: {chapter.title}
-        </h1>
-        <p className="page-lead">{chapter.summary}</p>
+      <article className="prose reading-col">
+        <header className="article-header">
+          <h1 className="page-title reading-title">
+            {chapter.chapterNumber}: {chapter.title}
+          </h1>
+          <p className="page-lead">{chapter.summary}</p>
 
-        <div className="meta-strip tabular">
-          <span className="meta-item">{chapter.files.length} snapshot files</span>
-          <span className="meta-item">{chapter.testCount} automated tests</span>
-          <button
-            type="button"
-            className="meta-link-btn"
-            onClick={() => onOpenDeepDive(chapter.relatedDeepDive.id)}
-          >
-            <BookOpen size={13} strokeWidth={1.6} aria-hidden="true" />
-            Deep dive: {chapter.relatedDeepDive.label}
-          </button>
+          <div className="meta-strip tabular">
+            <span className="meta-item">
+              Part {index + 1} of {BUILD_CHAPTERS.length}
+            </span>
+            <span className="spec-dot" aria-hidden="true">
+              /
+            </span>
+            <span className="meta-item">{chapter.files.length} files</span>
+            <span className="spec-dot" aria-hidden="true">
+              /
+            </span>
+            <span className="meta-item">{chapter.testCount} tests</span>
+            <button
+              type="button"
+              className="meta-link-btn"
+              onClick={() => onOpenDeepDive(chapter.relatedDeepDive.id)}
+            >
+              <BookOpen size={13} strokeWidth={1.6} aria-hidden="true" />
+              Deep dive: {chapter.relatedDeepDive.label}
+            </button>
+          </div>
+        </header>
+
+        <div className="goal-box">
+          <span className="goal-label mono">Goal</span>
+          <p>{chapter.goal}</p>
         </div>
 
-        <h2 className="section-heading first">Goal and what was built</h2>
-        <p>
-          <strong>Goal:</strong> {chapter.goal}
-        </p>
+        <h2 className="section-heading">What was built</h2>
         <ul>
           {chapter.whatWasBuilt.map((bullet, i) => (
             <li key={i}>{bullet}</li>
@@ -99,21 +119,21 @@ export function StagesPage({
 
         <h2 className="section-heading">Code at this stage</h2>
         <p>
-          Inspect the exact source and test files as they stood at the end of{" "}
+          Verbatim source and test snapshots from the end of{" "}
           {chapter.chapterNumber}.
         </p>
 
         <Tabs.Root
           key={chapter.id}
           defaultValue={chapter.files[0].path}
-          className="tabs-root"
+          className="code-tabs"
         >
-          <Tabs.List className="tabs-list" aria-label="Files at this stage">
+          <Tabs.List className="code-tabs-list" aria-label="Files at this stage">
             {chapter.files.map((file) => (
               <Tabs.Trigger
                 key={file.path}
                 value={file.path}
-                className="tabs-trigger"
+                className="code-tabs-trigger mono"
               >
                 <span className={`file-dot ${file.change}`} aria-hidden="true" />
                 {file.path}
@@ -138,6 +158,8 @@ export function StagesPage({
                         : "neutral",
                 }}
                 theme={theme}
+                collapsible
+                embedded
               />
             </Tabs.Content>
           ))}
@@ -145,13 +167,18 @@ export function StagesPage({
 
         <Accordion.Root
           type="multiple"
-          defaultValue={["learnings", "limitations"]}
+          defaultValue={["learnings"]}
           className="accordion-root"
         >
           <Accordion.Item value="learnings" className="accordion-item">
             <Accordion.Header className="accordion-header">
               <Accordion.Trigger className="accordion-trigger">
-                <span>Key engineering learnings</span>
+                <span>
+                  Key engineering learnings{" "}
+                  <span className="count-muted mono tabular">
+                    ({chapter.keyLearnings.length})
+                  </span>
+                </span>
                 <ChevronDown
                   size={16}
                   strokeWidth={1.6}
@@ -161,7 +188,7 @@ export function StagesPage({
               </Accordion.Trigger>
             </Accordion.Header>
             <Accordion.Content className="accordion-content">
-              <ul style={{ marginBottom: 0 }}>
+              <ul className="accordion-list">
                 {chapter.keyLearnings.map((item) => (
                   <li key={item.title}>
                     <strong>{item.title}:</strong> {item.detail}
@@ -174,7 +201,12 @@ export function StagesPage({
           <Accordion.Item value="limitations" className="accordion-item">
             <Accordion.Header className="accordion-header">
               <Accordion.Trigger className="accordion-trigger">
-                <span>Limitations and open edges at this stage</span>
+                <span>
+                  Limitations and open edges{" "}
+                  <span className="count-muted mono tabular">
+                    ({chapter.limitationsAtStage.length})
+                  </span>
+                </span>
                 <ChevronDown
                   size={16}
                   strokeWidth={1.6}
@@ -184,7 +216,7 @@ export function StagesPage({
               </Accordion.Trigger>
             </Accordion.Header>
             <Accordion.Content className="accordion-content">
-              <ul style={{ marginBottom: 0 }}>
+              <ul className="accordion-list">
                 {chapter.limitationsAtStage.map((lim, i) => (
                   <li key={i}>{lim}</li>
                 ))}
@@ -195,7 +227,7 @@ export function StagesPage({
 
         <div className="callout note">
           <div className="callout-title">
-            <ArrowRight size={15} strokeWidth={1.7} aria-hidden="true" />
+            <ArrowRight size={14} strokeWidth={1.7} aria-hidden="true" />
             Why move to the next step
           </div>
           <p>{chapter.bridgeToNext}</p>
@@ -209,9 +241,7 @@ export function StagesPage({
               onClick={() => onSelectStage(prevChapter.id)}
             >
               <span className="pager-dir">Previous part</span>
-              <span className="pager-label">
-                {prevChapter.chapterNumber}: {prevChapter.title}
-              </span>
+              <span className="pager-label">{prevChapter.title}</span>
             </button>
           )}
           {nextChapter && (
@@ -221,9 +251,7 @@ export function StagesPage({
               onClick={() => onSelectStage(nextChapter.id)}
             >
               <span className="pager-dir">Next part</span>
-              <span className="pager-label">
-                {nextChapter.chapterNumber}: {nextChapter.title}
-              </span>
+              <span className="pager-label">{nextChapter.title}</span>
             </button>
           )}
         </nav>

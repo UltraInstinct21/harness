@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Highlight, type PrismTheme } from "prism-react-renderer";
-import { Check, Copy, FileCode } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, Copy } from "lucide-react";
 
 const LIGHT_PRISM_THEME: PrismTheme = {
   plain: {
@@ -82,7 +82,11 @@ interface CodeBlockProps {
   language?: "python" | "toml" | "text" | "bash";
   badge?: { label: string; kind: "added" | "modified" | "deleted" | "neutral" };
   theme: "light" | "dark";
+  collapsible?: boolean;
+  embedded?: boolean;
 }
+
+const COLLAPSE_LINE_THRESHOLD = 36;
 
 export function CodeBlock({
   title,
@@ -90,8 +94,15 @@ export function CodeBlock({
   language = "python",
   badge,
   theme,
+  collapsible = false,
+  embedded = false,
 }: CodeBlockProps) {
   const [copied, setCopied] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+
+  const trimmed = code.trimEnd();
+  const lineCount = trimmed.split("\n").length;
+  const shouldClamp = collapsible && lineCount > COLLAPSE_LINE_THRESHOLD && !expanded;
 
   const handleCopy = async () => {
     try {
@@ -103,19 +114,20 @@ export function CodeBlock({
     }
   };
 
-  const prismLang = language === "toml" ? "ini" : language === "text" ? "markup" : language;
+  const prismLang =
+    language === "toml" ? "ini" : language === "text" ? "markup" : language;
 
   return (
-    <div className="code-block">
+    <div className={`code-block${embedded ? " embedded" : ""}`}>
       <div className="code-header">
         <div className="code-header-left">
-          <FileCode size={14} strokeWidth={1.6} aria-hidden="true" />
           <span className="code-filename">{title}</span>
           {badge && (
             <span className={`badge ${badge.kind === "neutral" ? "" : badge.kind}`}>
               {badge.label}
             </span>
           )}
+          <span className="code-line-count tabular">{lineCount} lines</span>
         </div>
         <button
           type="button"
@@ -136,10 +148,10 @@ export function CodeBlock({
           )}
         </button>
       </div>
-      <div className="code-scroll">
+      <div className={`code-scroll${shouldClamp ? " clamped" : ""}`}>
         <Highlight
           theme={theme === "dark" ? DARK_PRISM_THEME : LIGHT_PRISM_THEME}
-          code={code.trimEnd()}
+          code={trimmed}
           language={prismLang}
         >
           {({ className, style, tokens, getLineProps, getTokenProps }) => (
@@ -157,7 +169,27 @@ export function CodeBlock({
             </pre>
           )}
         </Highlight>
+        {shouldClamp && <div className="code-fade" aria-hidden="true" />}
       </div>
+      {collapsible && lineCount > COLLAPSE_LINE_THRESHOLD && (
+        <button
+          type="button"
+          className="code-expand-btn"
+          onClick={() => setExpanded((e) => !e)}
+        >
+          {expanded ? (
+            <>
+              <ChevronUp size={14} strokeWidth={1.6} aria-hidden="true" />
+              Collapse code
+            </>
+          ) : (
+            <>
+              <ChevronDown size={14} strokeWidth={1.6} aria-hidden="true" />
+              Show all {lineCount} lines
+            </>
+          )}
+        </button>
+      )}
     </div>
   );
 }

@@ -26,7 +26,26 @@ export function DeepDivesPage({
   return (
     <div className="two-col">
       <aside className="sidebar" aria-label="Deep dive chapters">
-        <p className="sidebar-heading">Deep dive monographs</p>
+        <p className="sidebar-heading">Deep dives</p>
+
+        <div className="mobile-picker">
+          <label className="sr-only" htmlFor="deep-dive-select">
+            Select deep dive monograph
+          </label>
+          <select
+            id="deep-dive-select"
+            className="mobile-select"
+            value={chapter.id}
+            onChange={(e) => onSelectChapter(e.target.value)}
+          >
+            {DEEP_DIVES.map((item, idx) => (
+              <option key={item.id} value={item.id}>
+                {String(idx + 1).padStart(2, "0")}. {item.title}
+              </option>
+            ))}
+          </select>
+        </div>
+
         <ul className="sidebar-list">
           {DEEP_DIVES.map((item, idx) => (
             <li key={item.id}>
@@ -36,59 +55,53 @@ export function DeepDivesPage({
                 data-active={item.id === chapter.id}
                 onClick={() => onSelectChapter(item.id)}
               >
-                <span>
-                  {idx + 1}. {item.title}
+                <span className="sidebar-num mono tabular">
+                  {String(idx + 1).padStart(2, "0")}
                 </span>
-                <span className="sidebar-btn-meta">
-                  <span>{item.readingTime}</span>
-                </span>
+                <span className="sidebar-label">{item.title}</span>
               </button>
             </li>
           ))}
         </ul>
 
-        <ul className="sidebar-sublist" aria-label="Sections on this page">
-          <li
-            style={{
-              fontSize: "0.74rem",
-              fontFamily: "var(--font-mono)",
-              color: "var(--ink-muted)",
-              marginBottom: "2px",
-            }}
-          >
-            On this page
-          </li>
-          {chapter.sections.map((sec) => (
-            <li key={sec.id}>
-              <a
-                className="sidebar-sublink"
-                href={`#section-${sec.id}`}
-                onClick={(e) => {
-                  e.preventDefault();
-                  document
-                    .getElementById(`section-${sec.id}`)
-                    ?.scrollIntoView({ behavior: "smooth" });
-                }}
-              >
-                {sec.heading}
-              </a>
-            </li>
-          ))}
-        </ul>
+        <div className="sidebar-toc">
+          <p className="sidebar-toc-heading mono">On this page</p>
+          <ul className="sidebar-toc-list" aria-label="Sections on this page">
+            {chapter.sections.map((sec) => (
+              <li key={sec.id}>
+                <a
+                  className="sidebar-sublink"
+                  href={`#section-${sec.id}`}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    document
+                      .getElementById(`section-${sec.id}`)
+                      ?.scrollIntoView({ behavior: "smooth" });
+                  }}
+                >
+                  {sec.heading}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
       </aside>
 
-      <article className="prose">
-        <h1 className="page-title">{chapter.title}</h1>
-        <p className="page-lead">{chapter.subtitle}</p>
+      <article className="prose reading-col">
+        <header className="article-header">
+          <h1 className="page-title reading-title">{chapter.title}</h1>
+          <p className="page-lead">{chapter.subtitle}</p>
 
-        <div className="meta-strip">
-          <span className="meta-item">{chapter.readingTime}</span>
-          {chapter.sourceFiles.map((file) => (
-            <span key={file} className="badge">
-              {file}
+          <div className="meta-strip">
+            <span className="meta-item">{chapter.readingTime}</span>
+            <span className="spec-dot" aria-hidden="true">
+              /
             </span>
-          ))}
-        </div>
+            <span className="meta-item meta-files">
+              {chapter.sourceFiles.join(", ")}
+            </span>
+          </div>
+        </header>
 
         <p>{chapter.lead}</p>
 
@@ -98,11 +111,12 @@ export function DeepDivesPage({
               Interactive trace: 6 real OpenRouter SSE frames
             </h2>
             <p>
-              Step through an actual OpenRouter streaming sequence frame by frame to
-              see how wire bytes, <code>SSEParser._buffer</code>,{" "}
-              <code>SSEEvent</code> dispatch, <code>parse_stream_payload()</code>, and
-              CLI stdout behave across keep-alives, split <code>\r</code> |{" "}
-              <code>\n</code> packets, and dual completion signals.
+              Step through an actual OpenRouter streaming sequence frame by
+              frame to see how wire bytes, <code>SSEParser._buffer</code>,{" "}
+              <code>SSEEvent</code> dispatch,{" "}
+              <code>parse_stream_payload()</code>, and CLI stdout behave across
+              keep-alives, split <code>\r</code> | <code>\n</code> packets, and
+              dual completion signals.
             </p>
             <PipelineExplorer />
           </>
@@ -147,7 +161,10 @@ export function DeepDivesPage({
                     {section.table.rows.map((row, rIdx) => (
                       <tr key={rIdx}>
                         {row.map((cell, cIdx) => (
-                          <td key={cIdx} style={cIdx === 0 ? { fontWeight: 500 } : undefined}>
+                          <td
+                            key={cIdx}
+                            className={cIdx === 0 ? "cell-primary" : undefined}
+                          >
                             {cell}
                           </td>
                         ))}
@@ -162,11 +179,19 @@ export function DeepDivesPage({
               <div className={`callout ${section.callout.kind}`}>
                 <div className="callout-title">
                   {section.callout.kind === "trap" ? (
-                    <AlertTriangle size={15} strokeWidth={1.7} aria-hidden="true" />
+                    <AlertTriangle
+                      size={14}
+                      strokeWidth={1.7}
+                      aria-hidden="true"
+                    />
                   ) : section.callout.kind === "invariant" ? (
-                    <ShieldCheck size={15} strokeWidth={1.7} aria-hidden="true" />
+                    <ShieldCheck
+                      size={14}
+                      strokeWidth={1.7}
+                      aria-hidden="true"
+                    />
                   ) : (
-                    <BookOpen size={15} strokeWidth={1.7} aria-hidden="true" />
+                    <BookOpen size={14} strokeWidth={1.7} aria-hidden="true" />
                   )}
                   {section.callout.title}
                 </div>
