@@ -10,10 +10,10 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
     <article className="prose">
       <h1 className="page-title">Architecture and evolution roadmap</h1>
       <p className="page-lead">
-        A complete inventory of every module in the repository after Stage 5, the
-        boundary between public APIs and internal wire helpers, and how the core
-        agent loop connects into Stage 6's local execution runtime and built-in
-        coding tools.
+        A complete inventory of every module in the repository after Stage 6, the
+        boundary between public APIs, execution runtimes, and permission policies,
+        and how the local coding agent prepares for Stage 7's polished CLI and
+        headless execution mode.
       </p>
 
       <ArchitectureDiagram />
@@ -21,10 +21,12 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
       <h2 className="section-heading">Module inventory</h2>
       <p>
         Every file under <code>src/harness/</code> and <code>tests/</code> owns one
-        narrow responsibility. Stage 5 adds <code>src/harness/agent/</code>{" "}
-        (<code>Agent</code>, <code>AgentState</code>, <code>ExecutionBudget</code>,
-        and 10 <code>AgentEvent</code> models) and migrates{" "}
-        <code>src/harness/cli.py</code> to consume <code>AgentEvent</code>s directly.
+        narrow responsibility. Stage 6 adds <code>src/harness/runtime/</code>{" "}
+        (<code>Runtime</code>, <code>LocalRuntime</code>),{" "}
+        <code>src/harness/tools/builtin.py</code> (four coding primitives +{" "}
+        <code>truncate_head_tail</code>), and <code>src/harness/permissions.py</code>{" "}
+        (<code>PermissionPolicy</code>), wiring all three into{" "}
+        <code>ToolRegistry</code>, <code>Agent</code>, and <code>cli.py</code>.
       </p>
 
       <div className="table-wrap">
@@ -97,32 +99,30 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
               </td>
             </tr>
             <tr>
-              <td style={{ fontWeight: 500 }}>Schemas, Events &amp; Budgets</td>
+              <td style={{ fontWeight: 500 }}>Schemas, Events &amp; Tools</td>
               <td className="mono">pydantic&gt;=2.14.4</td>
               <td>
                 Powers <code>FrozenModel</code>, O(1) discriminated unions for{" "}
                 <code>ContentBlock</code>, <code>StreamEvent</code>, and{" "}
-                <code>AgentEvent</code>, <code>AliasChoices</code> on{" "}
-                <code>Usage</code>, <code>ExecutionBudget</code> validation, and{" "}
-                <code>Tool</code> JSON Schema generation.
+                <code>AgentEvent</code>, <code>extra="forbid"</code> built-in tool
+                args, and single-source JSON Schema generation.
               </td>
             </tr>
             <tr>
-              <td style={{ fontWeight: 500 }}>HTTP &amp; Streaming</td>
-              <td className="mono">httpx&gt;=0.29.0</td>
+              <td style={{ fontWeight: 500 }}>HTTP &amp; Local OS Execution</td>
+              <td className="mono">httpx&gt;=0.29.0, asyncio subprocesses</td>
               <td>
-                Native async connection pooling, incremental UTF-8 decoding via{" "}
-                <code>aiter_text()</code>, and constructor-injected{" "}
-                <code>httpx.MockTransport</code> for offline adapter, tool, and
-                contract tests.
+                Pooled async HTTP streaming with <code>httpx.MockTransport</code>{" "}
+                for tests, paired with <code>asyncio.to_thread</code> atomic file
+                I/O and <code>start_new_session=True</code> process-group control.
               </td>
             </tr>
             <tr>
               <td style={{ fontWeight: 500 }}>Quality &amp; Tests</td>
               <td className="mono">pytest, pytest-asyncio, ruff</td>
               <td>
-                218 offline tests across 11 suites with{" "}
-                <code>asyncio_mode = "auto"</code>, function-scoped event loops, and{" "}
+                237 offline tests across 14 suites (1.18s runtime) with{" "}
+                <code>asyncio_mode = "auto"</code>, temporary workspaces, and{" "}
                 <code>line-length = 88</code> formatting.
               </td>
             </tr>
@@ -130,12 +130,11 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
         </table>
       </div>
 
-      <h2 className="section-heading">Roadmap bridge: Stage 0 through Stage 7+</h2>
+      <h2 className="section-heading">Roadmap bridge: Stage 0 through Stage 8+</h2>
       <p>
-        With Stage 5 complete, <code>harness</code> has a full end-to-end autonomous
-        agent loop backed by multi-provider streaming and typed tool execution.
-        Stage 6 equips the agent with a workspace-confined local runtime and
-        real coding tools.
+        With Stage 6 complete, <code>harness</code> operates as a full local coding
+        agent behind swappable provider and runtime protocols. Stage 7 focuses on
+        CLI ergonomics and first-class headless scripting.
       </p>
 
       <div className="table-wrap">
@@ -179,17 +178,16 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
       </div>
 
       <p>
-        Want to inspect how execution budgets, pre-output retries,{" "}
-        <code>incomplete_turn_start</code> rollback, and the Stage 5 bug audit work
-        in detail? Read{" "}
+        Want to inspect how atomic writes, process-group cleanup, permission modes,
+        and the Stage 6 security/bug audit work in detail? Read{" "}
         <a
-          href="#/deep-dives/core-agent-loop"
+          href="#/deep-dives/local-runtime-permissions"
           onClick={(e) => {
             e.preventDefault();
-            onNavigate("#/deep-dives/core-agent-loop");
+            onNavigate("#/deep-dives/local-runtime-permissions");
           }}
         >
-          Deep Dive 8: Inside the core agent loop: budgets, safe retries, and rollback invariants
+          Deep Dive 9: Local runtime mechanics, coding tools, and permission boundaries
         </a>
         .
       </p>

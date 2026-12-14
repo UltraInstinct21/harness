@@ -1,6 +1,8 @@
 import asyncio
 import os
 from contextlib import aclosing
+from pathlib import Path
+from typing import cast
 
 from dotenv import load_dotenv
 from pydantic import SecretStr
@@ -16,14 +18,34 @@ from harness.agent import (
     ToolExecutionCompletedEvent,
     ToolExecutionStartedEvent,
 )
+from harness.permissions import ApprovalOutcome, PermissionMode, PermissionPolicy
 from harness.provider import ProviderConfig, create_default_registry
-from harness.tools import ToolRegistry
+from harness.runtime import LocalRuntime
+from harness.tools import ToolRegistry, register_builtin_tools
+from harness.types import ToolCallBlock
 
 _API_KEY_ENV = {
     "openrouter": "OPENROUTER_API_KEY",
     "openai": "OPENAI_API_KEY",
     "anthropic": "ANTHROPIC_API_KEY",
 }
+_VALID_MODES: frozenset[str] = frozenset(
+    {"read_only", "ask", "workspace", "unrestricted"}
+)
+
+
+def _prompt_approval(call: ToolCallBlock) -> ApprovalOutcome:
+    """Interactive terminal approval prompt for guarded tool calls."""
+    print(f"\n[Approval required] {call.name}({call.arguments})")
+    try:
+        answer = input("Allow? [y]es once / [s]ession / [n]o: ").strip().lower()
+    except (KeyboardInterrupt, EOFError):
+        return "deny"
+    if answer in ("y", "yes"):
+        return "allow_once"
+    if answer in ("s", "session"):
+        return "allow_session"
+    return "deny"
 
 
 async def _run() -> None:
@@ -41,6 +63,15 @@ async def _run() -> None:
         )
         return
 
+    raw_mode = os.environ.get("PERMISSION_MODE", "workspace").strip().lower()
+    if raw_mode not in _VALID_MODES:
+        print(
+            f"Invalid PERMISSION_MODE {raw_mode!r}. "
+            f"Choose from: {', '.join(sorted(_VALID_MODES))}"
+        )
+        return
+    mode = cast(PermissionMode, raw_mode)
+
     registry = create_default_registry()
     try:
         provider = registry.create(
@@ -50,16 +81,22 @@ async def _run() -> None:
         print(f"Configuration error: {e}")
         return
 
+    runtime = LocalRuntime(Path.cwd())
+    tools = register_builtin_tools(ToolRegistry(), runtime)
+    policy = PermissionPolicy(mode=mode, approval_handler=_prompt_approval)
+
     agent = Agent(
         provider=provider,
         config=AgentConfig(model=model_id),
-        tools=ToolRegistry(),
+        tools=tools,
+        permission_policy=policy,
     )
     state = AgentState()
 
     async with provider:
         print(
-            f"Connected to {provider.name} ({model_id}). "
+            f"Connected to {provider.name} ({model_id}) | "
+            f"workspace={runtime.workspace_root} | mode={policy.mode}\n"
             "Type your prompt and press Enter. Type 'exit' to quit."
         )
 

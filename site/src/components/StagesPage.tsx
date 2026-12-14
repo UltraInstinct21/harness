@@ -59,12 +59,12 @@ export function StagesPage({
               color: "var(--ink-muted)",
             }}
           >
-            Up next in Stage 6
+            Up next in Stage 7
           </div>
           <div style={{ fontSize: "0.8rem", color: "var(--ink-secondary)" }}>
-            Workspace-confined <code>LocalRuntime</code> and built-in coding tools
-            (<code>read_file</code>, <code>write_file</code>, <code>edit_file</code>,{" "}
-            <code>grep</code>, <code>shell</code>).
+            Typer + Rich + Prompt Toolkit CLI, structured flags (
+            <code>--workspace</code>, <code>--permission-mode</code>), and headless{" "}
+            <code>--prompt</code> execution.
           </div>
         </div>
       </aside>

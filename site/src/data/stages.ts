@@ -3653,7 +3653,7 @@ __all__ = [
   },
   {
     id: "chapter-7-core-agent-loop",
-    chapterNumber: "Part 7 (Current)",
+    chapterNumber: "Part 7",
     title: "Core agent loop, execution budgets, retries, and cancellation",
     tagline:
       "Wire ModelProvider, StreamAccumulator, and ToolRegistry into an event-driven autonomous Agent with hard budgets, safe retries, and history rollback.",
@@ -4399,6 +4399,796 @@ if __name__ == "__main__":
     # Assistant message with unanswered ToolCallBlock was rolled back cleanly
     assert len(state.messages) == 1
     assert state.messages[0].role == "user"`,
+      },
+    ],
+  },
+  {
+    id: "chapter-8-runtime-tools-permissions",
+    chapterNumber: "Part 8 (Current)",
+    title: "Local execution runtime, built-in coding tools, and permission policy",
+    tagline:
+      "Equip the agent with workspace-confined file I/O, atomic writes, process-group shell execution, four coding tools, head/tail truncation, and explicit permission modes.",
+    testCount: 237,
+    goal: "Transform the general tool-calling loop into a local coding agent behind a swappable Runtime protocol and configurable execution policies.",
+    summary:
+      "Part 8 connects the autonomous agent loop to a real local workspace. A structural Runtime protocol and LocalRuntime isolate filesystem confinement, atomic writes, binary sniffing, and process-group shell cleanup. Four built-in coding tools (read_file, write_file, edit_file, shell) bind to that runtime, truncate_head_tail preserves both opening context and final tracebacks with optional spillover files, and PermissionPolicy enforces read_only, ask, workspace, or unrestricted execution modes in both interactive and headless runs.",
+    whatWasBuilt: [
+      "Defined @runtime_checkable class Runtime(Protocol) and frozen CommandResult in src/harness/runtime/base.py, plus LocalRuntime in src/harness/runtime/local.py with Path.resolve() + is_relative_to() workspace confinement, 8 KiB NUL-byte binary sniffing, same-directory atomic writes (NamedTemporaryFile + fsync + existing mode preservation + os.replace), and start_new_session=True + os.killpg process-group termination on timeout or cancellation.",
+      "Implemented four built-in coding tools in src/harness/tools/builtin.py (all using extra='forbid' Pydantic args models): read_file (1-based line numbers + slicing), write_file (atomic create/overwrite), edit_file (exact match rejecting missing/ambiguous edits, CRLF line-ending preservation, unified diff summary), and shell (workspace cwd, timeout buffer max_timeout + 5.0), plus truncate_head_tail (60% head / 40% tail + optional spill_dir).",
+      "Implemented PermissionPolicy in src/harness/permissions.py with four modes (read_only, ask, workspace, unrestricted), per-tool tool_overrides, sync/async approval_handler returning allow_once / allow_session / deny, and safe non-blocking denial in headless mode when approval_handler is None.",
+      "Wired permission_policy into ToolRegistry.execute(), Agent.__init__(), and src/harness/cli.py (binding LocalRuntime(Path.cwd()), registering all 4 built-in tools, reading PERMISSION_MODE, and prompting '[y]es once / [s]ession / [n]o' interactively), expanding top-level exports to 73 symbols.",
+      "Added 19 tests across tests/test_runtime.py (7), tests/test_builtin_tools.py (6), and tests/test_permissions.py (6) covering symlink escapes, atomic permissions, process-group killpg, CRLF edits, spill_dir, headless denial, and an end-to-end coding workflow (237 passed).",
+    ],
+    keyLearnings: [
+      {
+        title: "Path confinement is not shell sandboxing",
+        detail:
+          "resolve_path() reliably prevents file tools from escaping workspace_root, including via symlinks or prefix collisions, while a local shell executes with the OS user's permissions. Permission modes are execution policies rather than OS sandboxes, which is why read_only explicitly denies shell.",
+      },
+      {
+        title: "Process groups prevent leaked background children",
+        detail:
+          "Spawning subprocesses with start_new_session=True makes proc.pid a process group leader so os.killpg(proc.pid, SIGTERM/SIGKILL) tears down grandchildren alongside the shell on timeout or cancellation.",
+      },
+      {
+        title: "Same-directory temp files make overwrites atomic",
+        detail:
+          "Writing into tempfile.NamedTemporaryFile(dir=target.parent) guarantees the temp file lives on the same filesystem as the target so os.replace() swaps atomically without corrupting files on crash.",
+      },
+    ],
+    limitationsAtStage: [
+      "Audit findings in LocalRuntime: if a background child holds stdout/stderr open after the shell exits, proc.returncode becomes 0 so _terminate_process_group returns early without calling os.killpg; proc.communicate() buffers unbounded stdout/stderr in memory before truncation; newly created files get 0o600 instead of respecting umask; and shell inherits os.environ (including API keys) and parent stdin.",
+      "Audit findings in PermissionPolicy and tools: resolve_action checks tool_overrides before _session_approved (so allow_session cannot quiet a tool overridden to 'ask'); truncate_head_tail appends its marker on top of max_chars (16,000), causing Agent.run's second _truncate_tool_result pass to slice off the preserved tail; and an unhandled exception inside approval_handler bypasses ToolRegistry's try/except.",
+      "Intentional Stage 6 scope boundaries: 4 core tools only (no list_files/glob or grep tool yet), POSIX-only process-group cleanup, workspace hardcoded to Path.cwd() in cli.py, and non-zero shell exit codes returned as normal ToolResultBlock(is_error=False) observations.",
+    ],
+    bridgeToNext:
+      "The agent can now inspect, edit, and run commands inside a workspace under explicit policies. Stage 7 upgrades the developer experience with a polished Typer + Rich + Prompt Toolkit CLI, structured flags (--model, --provider, --permission-mode, --workspace), and first-class headless (--prompt / stdin) execution.",
+    relatedDeepDive: {
+      id: "local-runtime-permissions",
+      label: "Local runtime mechanics, coding tools, and permission boundaries",
+    },
+    files: [
+      {
+        path: "src/harness/runtime/base.py",
+        language: "python",
+        change: "added",
+        summary: "Swappable @runtime_checkable Runtime protocol and frozen CommandResult.",
+        code: `from dataclasses import dataclass
+from pathlib import Path
+from typing import Protocol, runtime_checkable
+
+
+@dataclass(frozen=True, slots=True)
+class CommandResult:
+    """Structured result from executing a shell command."""
+
+    exit_code: int
+    stdout: str
+    stderr: str
+    timed_out: bool = False
+
+
+@runtime_checkable
+class Runtime(Protocol):
+    """Execution environment interface (local filesystem, Docker, remote, or fake)."""
+
+    @property
+    def workspace_root(self) -> Path:
+        """Resolved root directory of the workspace."""
+        ...
+
+    async def read_file(self, path: str) -> str:
+        """Read a UTF-8 text file inside the workspace."""
+        ...
+
+    async def write_file(
+        self,
+        path: str,
+        content: str,
+        *,
+        create_parents: bool = True,
+    ) -> None:
+        """Atomically write UTF-8 text to a file inside the workspace."""
+        ...
+
+    async def execute(
+        self,
+        command: str,
+        *,
+        timeout: float = 30.0,
+        cwd: str | None = None,
+    ) -> CommandResult:
+        """Run a shell command inside the workspace with timeout and cleanup."""
+        ...`,
+      },
+      {
+        path: "src/harness/runtime/local.py",
+        language: "python",
+        change: "added",
+        summary: "LocalRuntime with workspace path confinement, binary sniffing, atomic writes, and process-group killpg.",
+        code: `import asyncio
+import os
+import signal
+import stat
+import tempfile
+from pathlib import Path
+
+from harness.runtime.base import CommandResult
+
+_BINARY_SNIFF_BYTES = 8192
+_KILL_GRACE_SECONDS = 1.0
+
+
+def _decode_output(data: bytes | None, max_bytes: int) -> str:
+    """Decode subprocess bytes safely (replacing invalid UTF-8) and cap size."""
+    if not data:
+        return ""
+    truncated = len(data) > max_bytes
+    chunk = data[:max_bytes]
+    text = chunk.decode("utf-8", errors="replace")
+    if truncated:
+        text += "\\n...[output truncated]"
+    return text
+
+
+async def _terminate_process_group(proc: asyncio.subprocess.Process) -> None:
+    """Kill the subprocess and all its descendants cleanly, reaping the zombie."""
+    if proc.returncode is not None:
+        return
+
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=_KILL_GRACE_SECONDS)
+        return
+    except TimeoutError:
+        pass
+
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+    await proc.wait()
+
+
+class LocalRuntime:
+    """Local OS execution runtime confined to workspace_root for file operations."""
+
+    def __init__(
+        self,
+        workspace_root: str | Path,
+        *,
+        max_file_bytes: int = 2 * 1024 * 1024,
+        max_output_bytes: int = 256 * 1024,
+    ) -> None:
+        root = Path(workspace_root).resolve()
+        if not root.exists() or not root.is_dir():
+            raise ValueError(f"Workspace root must be an existing directory: {root}")
+        if max_file_bytes <= 0:
+            raise ValueError("max_file_bytes must be greater than 0")
+        if max_output_bytes <= 0:
+            raise ValueError("max_output_bytes must be greater than 0")
+
+        self._workspace_root = root
+        self._max_file_bytes = max_file_bytes
+        self._max_output_bytes = max_output_bytes
+
+    @property
+    def workspace_root(self) -> Path:
+        return self._workspace_root
+
+    def resolve_path(self, path: str | Path) -> Path:
+        """Resolve a path and verify it stays inside workspace_root."""
+        if not str(path).strip():
+            raise ValueError("Path must not be empty.")
+        target = (self._workspace_root / path).resolve()
+        if not target.is_relative_to(self._workspace_root):
+            raise PermissionError(f"Path escapes workspace: {path!r}")
+        return target
+
+    def _read_file_sync(self, path: str) -> str:
+        target = self.resolve_path(path)
+        if not target.exists():
+            raise FileNotFoundError(f"File not found: {path}")
+        if target.is_dir():
+            raise IsADirectoryError(f"Path is a directory, not a file: {path}")
+
+        size = target.stat().st_size
+        if size > self._max_file_bytes:
+            raise ValueError(
+                f"File {path!r} is too large ({size} bytes; limit is {self._max_file_bytes} bytes)"
+            )
+
+        raw = target.read_bytes()
+        if b"\\x00" in raw[:_BINARY_SNIFF_BYTES]:
+            raise ValueError(f"Cannot read binary file as text: {path}")
+
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"File {path!r} is not valid UTF-8 text: {exc}") from exc
+
+    async def read_file(self, path: str) -> str:
+        return await asyncio.to_thread(self._read_file_sync, path)
+
+    def _write_file_sync(
+        self,
+        path: str,
+        content: str,
+        *,
+        create_parents: bool = True,
+    ) -> None:
+        target = self.resolve_path(path)
+        if target.exists() and target.is_dir():
+            raise IsADirectoryError(f"Cannot overwrite directory with file: {path}")
+
+        parent = target.parent
+        if not parent.exists():
+            if create_parents:
+                parent.mkdir(parents=True, exist_ok=True)
+            else:
+                raise FileNotFoundError(f"Parent directory does not exist: {parent}")
+
+        existing_mode: int | None = None
+        if target.exists():
+            existing_mode = stat.S_IMODE(target.stat().st_mode)
+
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=parent,
+                prefix=f".{target.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp:
+                tmp_path = Path(tmp.name)
+                tmp.write(content)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+
+            if existing_mode is not None:
+                os.chmod(tmp_path, existing_mode)
+
+            os.replace(tmp_path, target)
+            tmp_path = None
+        finally:
+            if tmp_path is not None and tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+
+    async def write_file(
+        self,
+        path: str,
+        content: str,
+        *,
+        create_parents: bool = True,
+    ) -> None:
+        await asyncio.to_thread(
+            self._write_file_sync, path, content, create_parents=create_parents
+        )
+
+    async def execute(
+        self,
+        command: str,
+        *,
+        timeout: float = 30.0,
+        cwd: str | None = None,
+    ) -> CommandResult:
+        if not command.strip():
+            raise ValueError("Command must not be empty.")
+        if timeout <= 0:
+            raise ValueError("timeout must be greater than 0")
+
+        work_dir = (
+            self._workspace_root if cwd is None else self.resolve_path(cwd)
+        )
+        if not work_dir.exists() or not work_dir.is_dir():
+            raise FileNotFoundError(f"Working directory does not exist: {work_dir}")
+
+        proc = await asyncio.create_subprocess_shell(
+            command,
+            cwd=str(work_dir),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+        )
+
+        try:
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(
+                proc.communicate(), timeout=timeout
+            )
+            return CommandResult(
+                exit_code=proc.returncode if proc.returncode is not None else -1,
+                stdout=_decode_output(stdout_bytes, self._max_output_bytes),
+                stderr=_decode_output(stderr_bytes, self._max_output_bytes),
+                timed_out=False,
+            )
+        except TimeoutError:
+            await _terminate_process_group(proc)
+            return CommandResult(
+                exit_code=-1,
+                stdout="",
+                stderr=f"Command timed out after {timeout}s.",
+                timed_out=True,
+            )
+        except asyncio.CancelledError:
+            await _terminate_process_group(proc)
+            raise`,
+      },
+      {
+        path: "src/harness/tools/builtin.py",
+        language: "python",
+        change: "added",
+        summary: "Four coding tools (read_file, write_file, edit_file, shell) and head/tail truncation with spill_dir.",
+        code: `import difflib
+from pathlib import Path
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from harness.runtime.base import CommandResult, Runtime
+from harness.tools.base import Tool
+from harness.tools.registry import ToolRegistry
+
+_DEFAULT_MAX_OUTPUT_CHARS = 16_000
+
+
+def truncate_head_tail(
+    text: str,
+    max_chars: int = _DEFAULT_MAX_OUTPUT_CHARS,
+    *,
+    spill_dir: Path | None = None,
+    label: str = "output",
+) -> str:
+    """Keep the head (~60%) and tail (~40%) of oversized output with a clear marker."""
+    if len(text) <= max_chars:
+        return text
+
+    saved_note = ""
+    if spill_dir is not None:
+        spill_dir.mkdir(parents=True, exist_ok=True)
+        spill_path = spill_dir / f"{label}-{uuid4().hex[:8]}.txt"
+        spill_path.write_text(text, encoding="utf-8")
+        saved_note = f"; full output saved to {spill_path}"
+
+    head_chars = int(max_chars * 0.6)
+    tail_chars = max_chars - head_chars
+    omitted = len(text) - max_chars
+    marker = f"\\n... [truncated {omitted} chars{saved_note}] ...\\n"
+
+    if tail_chars <= 0:
+        return text[:max_chars] + marker
+    return text[:head_chars] + marker + text[-tail_chars:]
+
+
+class ReadFileArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(min_length=1, description="Relative path to the file inside the workspace.")
+    start_line: int | None = Field(default=None, ge=1)
+    end_line: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def _check_range(self) -> ReadFileArgs:
+        if (
+            self.start_line is not None
+            and self.end_line is not None
+            and self.end_line < self.start_line
+        ):
+            raise ValueError("end_line must be greater than or equal to start_line")
+        return self
+
+
+def make_read_file_tool(
+    runtime: Runtime,
+    *,
+    max_output_chars: int = _DEFAULT_MAX_OUTPUT_CHARS,
+    spill_dir: Path | None = None,
+) -> Tool:
+    async def _handle(args: ReadFileArgs) -> str:
+        content = await runtime.read_file(args.path)
+        if content == "":
+            return f"{args.path} (empty file)"
+
+        lines = content.splitlines()
+        total_lines = len(lines)
+        start = args.start_line if args.start_line is not None else 1
+        end = min(args.end_line, total_lines) if args.end_line is not None else total_lines
+
+        if start > total_lines:
+            raise ValueError(
+                f"start_line ({start}) exceeds file length ({total_lines} lines)"
+            )
+
+        selected = lines[start - 1 : end]
+        width = len(str(end))
+        numbered = "\\n".join(
+            f"{line_no:>{width}} | {line}"
+            for line_no, line in enumerate(selected, start=start)
+        )
+        header = f"{args.path} (lines {start}-{end} of {total_lines}):\\n"
+        return truncate_head_tail(
+            header + numbered, max_output_chars, spill_dir=spill_dir, label="read_file"
+        )
+
+    return Tool(
+        name="read_file",
+        description="Read a UTF-8 text file from the workspace with 1-based line numbers.",
+        args_model=ReadFileArgs,
+        handler=_handle,
+    )
+
+
+class WriteFileArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(min_length=1)
+    content: str
+    create_parents: bool = True
+
+
+def make_write_file_tool(runtime: Runtime) -> Tool:
+    async def _handle(args: WriteFileArgs) -> str:
+        await runtime.write_file(args.path, args.content, create_parents=args.create_parents)
+        line_count = len(args.content.splitlines())
+        byte_count = len(args.content.encode("utf-8"))
+        return f"Wrote {line_count} lines ({byte_count} bytes) to {args.path}"
+
+    return Tool(
+        name="write_file",
+        description="Create or atomically overwrite a UTF-8 text file in the workspace.",
+        args_model=WriteFileArgs,
+        handler=_handle,
+    )
+
+
+class EditFileArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(min_length=1)
+    old_text: str = Field(min_length=1)
+    new_text: str
+    replace_all: bool = False
+
+
+def _apply_edit(
+    original: str,
+    old_text: str,
+    new_text: str,
+    *,
+    replace_all: bool,
+    path: str,
+) -> tuple[str, int]:
+    """Perform exact search-and-replace, handling CRLF files cleanly."""
+    if old_text == new_text:
+        raise ValueError("old_text and new_text are identical; nothing to change.")
+
+    target_old = old_text
+    target_new = new_text
+
+    if target_old not in original and "\\r\\n" in original and "\\r\\n" not in target_old:
+        crlf_old = target_old.replace("\\n", "\\r\\n")
+        if crlf_old in original:
+            target_old = crlf_old
+            target_new = target_new.replace("\\n", "\\r\\n")
+
+    count = original.count(target_old)
+    if count == 0:
+        raise ValueError(f"old_text not found in {path!r}.")
+    if count > 1 and not replace_all:
+        raise ValueError(
+            f"Ambiguous edit in {path!r}: old_text matched {count} times. "
+            "Include more surrounding context or set replace_all=True."
+        )
+
+    if replace_all:
+        return original.replace(target_old, target_new), count
+    return original.replace(target_old, target_new, 1), 1
+
+
+def _build_unified_diff(path: str, before: str, after: str) -> str:
+    return "".join(
+        difflib.unified_diff(
+            before.splitlines(keepends=True),
+            after.splitlines(keepends=True),
+            fromfile=f"a/{path}",
+            tofile=f"b/{path}",
+            n=3,
+        )
+    )
+
+
+def make_edit_file_tool(
+    runtime: Runtime,
+    *,
+    max_output_chars: int = _DEFAULT_MAX_OUTPUT_CHARS,
+    spill_dir: Path | None = None,
+) -> Tool:
+    async def _handle(args: EditFileArgs) -> str:
+        original = await runtime.read_file(args.path)
+        updated, replacements = _apply_edit(
+            original,
+            args.old_text,
+            args.new_text,
+            replace_all=args.replace_all,
+            path=args.path,
+        )
+        await runtime.write_file(args.path, updated, create_parents=False)
+        diff = _build_unified_diff(args.path, original, updated)
+        summary = f"Applied {replacements} replacement(s) in {args.path}:\\n{diff}"
+        return truncate_head_tail(
+            summary, max_output_chars, spill_dir=spill_dir, label="edit_file"
+        )
+
+    return Tool(
+        name="edit_file",
+        description="Edit an existing workspace file using exact text replacement.",
+        args_model=EditFileArgs,
+        handler=_handle,
+    )
+
+
+class ShellArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    command: str = Field(min_length=1)
+    cwd: str | None = None
+    timeout: float = Field(default=30.0, gt=0, le=300.0)
+
+
+def _format_command_result(
+    result: CommandResult,
+    max_output_chars: int,
+    *,
+    spill_dir: Path | None = None,
+) -> str:
+    parts = [f"exit_code: {result.exit_code}"]
+    if result.timed_out:
+        parts.append("timed_out: true")
+    if result.stdout:
+        parts.append(f"stdout:\\n{result.stdout.rstrip()}")
+    if result.stderr:
+        parts.append(f"stderr:\\n{result.stderr.rstrip()}")
+    if not result.stdout and not result.stderr and not result.timed_out:
+        parts.append("(no output)")
+    return truncate_head_tail(
+        "\\n".join(parts), max_output_chars, spill_dir=spill_dir, label="shell"
+    )
+
+
+def make_shell_tool(
+    runtime: Runtime,
+    *,
+    max_timeout: float = 300.0,
+    max_output_chars: int = _DEFAULT_MAX_OUTPUT_CHARS,
+    spill_dir: Path | None = None,
+) -> Tool:
+    async def _handle(args: ShellArgs) -> str:
+        effective_timeout = min(args.timeout, max_timeout)
+        result = await runtime.execute(args.command, timeout=effective_timeout, cwd=args.cwd)
+        return _format_command_result(result, max_output_chars, spill_dir=spill_dir)
+
+    return Tool(
+        name="shell",
+        description="Execute a shell command in the workspace and return exit code, stdout, and stderr.",
+        args_model=ShellArgs,
+        handler=_handle,
+        timeout=max_timeout + 5.0,
+    )
+
+
+def create_builtin_tools(
+    runtime: Runtime,
+    *,
+    max_output_chars: int = _DEFAULT_MAX_OUTPUT_CHARS,
+    shell_max_timeout: float = 300.0,
+    spill_dir: Path | None = None,
+) -> list[Tool]:
+    return [
+        make_read_file_tool(runtime, max_output_chars=max_output_chars, spill_dir=spill_dir),
+        make_write_file_tool(runtime),
+        make_edit_file_tool(runtime, max_output_chars=max_output_chars, spill_dir=spill_dir),
+        make_shell_tool(
+            runtime,
+            max_timeout=shell_max_timeout,
+            max_output_chars=max_output_chars,
+            spill_dir=spill_dir,
+        ),
+    ]
+
+
+def register_builtin_tools(
+    registry: ToolRegistry,
+    runtime: Runtime,
+    *,
+    overwrite: bool = False,
+    max_output_chars: int = _DEFAULT_MAX_OUTPUT_CHARS,
+    shell_max_timeout: float = 300.0,
+    spill_dir: Path | None = None,
+) -> ToolRegistry:
+    for tool in create_builtin_tools(
+        runtime,
+        max_output_chars=max_output_chars,
+        shell_max_timeout=shell_max_timeout,
+        spill_dir=spill_dir,
+    ):
+        registry.register(tool, overwrite=overwrite)
+    return registry`,
+      },
+      {
+        path: "src/harness/permissions.py",
+        language: "python",
+        change: "added",
+        summary: "Four-mode PermissionPolicy with overrides, session approvals, and safe headless denial.",
+        code: `"""Execution permission policies for tool calls.
+
+Security boundary notes:
+- A local shell can access anything permitted by the current OS user.
+- Workspace path validation guards file tools, not arbitrary shell commands.
+- Permission modes are execution policies, not strong security sandboxes.
+- read_only mode explicitly denies shell execution because shell
+  commands are not read-only.
+"""
+
+import inspect
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Literal
+
+from harness.types import ToolCallBlock
+
+PermissionMode = Literal["read_only", "ask", "workspace", "unrestricted"]
+PolicyAction = Literal["allow", "deny", "ask"]
+ApprovalOutcome = Literal["allow_once", "allow_session", "deny"]
+ApprovalHandler = Callable[
+    [ToolCallBlock], ApprovalOutcome | Awaitable[ApprovalOutcome]
+]
+
+DEFAULT_READ_ONLY_TOOLS: frozenset[str] = frozenset({"read_file"})
+DEFAULT_WORKSPACE_WRITE_TOOLS: frozenset[str] = frozenset({"write_file", "edit_file"})
+
+
+@dataclass(frozen=True, slots=True)
+class PermissionDecision:
+    """Result of authorizing a single tool call against a PermissionPolicy."""
+
+    allowed: bool
+    reason: str = ""
+
+
+class PermissionPolicy:
+    """Configurable permission policy supporting headless and interactive modes."""
+
+    def __init__(
+        self,
+        mode: PermissionMode = "workspace",
+        *,
+        tool_overrides: dict[str, PolicyAction] | None = None,
+        read_only_tools: set[str] | frozenset[str] | None = None,
+        workspace_write_tools: set[str] | frozenset[str] | None = None,
+        approval_handler: ApprovalHandler | None = None,
+    ) -> None:
+        self._mode: PermissionMode = mode
+        self._tool_overrides: dict[str, PolicyAction] = dict(tool_overrides or {})
+        self._read_only_tools: frozenset[str] = (
+            frozenset(read_only_tools)
+            if read_only_tools is not None
+            else DEFAULT_READ_ONLY_TOOLS
+        )
+        self._workspace_write_tools: frozenset[str] = (
+            frozenset(workspace_write_tools)
+            if workspace_write_tools is not None
+            else DEFAULT_WORKSPACE_WRITE_TOOLS
+        )
+        self._approval_handler = approval_handler
+        self._session_approved: set[str] = set()
+
+    @property
+    def mode(self) -> PermissionMode:
+        return self._mode
+
+    @property
+    def session_approved(self) -> frozenset[str]:
+        return frozenset(self._session_approved)
+
+    def resolve_action(self, tool_name: str) -> PolicyAction:
+        if tool_name in self._tool_overrides:
+            return self._tool_overrides[tool_name]
+
+        if tool_name in self._session_approved:
+            return "allow"
+
+        if self._mode == "unrestricted":
+            return "allow"
+
+        if self._mode == "read_only":
+            return "allow" if tool_name in self._read_only_tools else "deny"
+
+        if self._mode == "workspace":
+            if (
+                tool_name in self._read_only_tools
+                or tool_name in self._workspace_write_tools
+            ):
+                return "allow"
+            return "ask"
+
+        # mode == "ask"
+        return "allow" if tool_name in self._read_only_tools else "ask"
+
+    async def authorize(self, call: ToolCallBlock) -> PermissionDecision:
+        """Authorize a ToolCallBlock. Never blocks in headless mode."""
+        action = self.resolve_action(call.name)
+
+        if action == "allow":
+            return PermissionDecision(allowed=True)
+
+        if action == "deny":
+            return PermissionDecision(
+                allowed=False,
+                reason=f"Tool '{call.name}' is denied by '{self._mode}' permission policy.",
+            )
+
+        if self._approval_handler is None:
+            return PermissionDecision(
+                allowed=False,
+                reason=(
+                    f"Tool '{call.name}' requires approval, but no approval handler "
+                    "is configured (headless mode)."
+                ),
+            )
+
+        outcome = self._approval_handler(call)
+        if inspect.isawaitable(outcome):
+            outcome = await outcome
+
+        if outcome == "allow_once":
+            return PermissionDecision(allowed=True)
+        if outcome == "allow_session":
+            self._session_approved.add(call.name)
+            return PermissionDecision(allowed=True)
+
+        return PermissionDecision(
+            allowed=False,
+            reason=f"Execution of tool '{call.name}' was denied.",
+        )`,
+      },
+      {
+        path: "src/harness/cli.py (Stage 6 wiring)",
+        language: "python",
+        change: "modified",
+        summary: "Wires LocalRuntime(Path.cwd()), register_builtin_tools(), and interactive PermissionPolicy approval prompt.",
+        code: `def _prompt_approval(call: ToolCallBlock) -> ApprovalOutcome:
+    """Interactive terminal approval prompt for guarded tool calls."""
+    print(f"\\n[Approval required] {call.name}({call.arguments})")
+    try:
+        answer = input("Allow? [y]es once / [s]ession / [n]o: ").strip().lower()
+    except (KeyboardInterrupt, EOFError):
+        return "deny"
+    if answer in ("y", "yes"):
+        return "allow_once"
+    if answer in ("s", "session"):
+        return "allow_session"
+    return "deny"
+
+# Inside _run():
+runtime = LocalRuntime(Path.cwd())
+tools = register_builtin_tools(ToolRegistry(), runtime)
+policy = PermissionPolicy(mode=mode, approval_handler=_prompt_approval)
+
+agent = Agent(
+    provider=provider,
+    config=AgentConfig(model=model_id),
+    tools=tools,
+    permission_policy=policy,
+)`,
       },
     ],
   },

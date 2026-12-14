@@ -19,6 +19,7 @@ from harness.agent.events import (
     UsageUpdatedEvent,
 )
 from harness.agent.state import AgentConfig, AgentState, ExecutionBudget
+from harness.permissions import PermissionPolicy
 from harness.provider.base import ModelProvider, ProviderError
 from harness.tools.accumulator import AccumulatedResponse, StreamAccumulator
 from harness.tools.registry import ToolRegistry
@@ -103,11 +104,13 @@ class Agent:
         config: AgentConfig,
         *,
         tools: ToolRegistry | None = None,
+        permission_policy: PermissionPolicy | None = None,
     ) -> None:
         self._provider = provider
         self._config = config
         # Empty registry by default -> works cleanly as a pure chat agent too
         self._tools = tools if tools is not None else ToolRegistry()
+        self._permission_policy = permission_policy
 
     async def run(
         self,
@@ -311,7 +314,9 @@ class Agent:
                     )
 
                     result = await self._tools.execute(
-                        call, default_timeout=self._config.tool_timeout
+                        call,
+                        default_timeout=self._config.tool_timeout,
+                        permission_policy=self._permission_policy,
                     )
                     result = _truncate_tool_result(result, budget.max_tool_output_chars)
 
