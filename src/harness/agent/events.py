@@ -1,0 +1,116 @@
+from typing import Annotated, Literal
+
+from pydantic import Field
+
+from harness.types import (
+    FrozenModel,
+    Message,
+    ToolCallBlock,
+    ToolResultBlock,
+    Usage,
+)
+
+StopReason = Literal[
+    "completed",
+    "max_turns",
+    "max_tool_calls",
+    "max_duration",
+    "max_tokens",
+]
+
+
+class RunStartedEvent(FrozenModel):
+    type: Literal["run_started"] = "run_started"
+    run_id: str
+    session_id: str
+    model: str
+
+
+class TurnStartedEvent(FrozenModel):
+    type: Literal["turn_started"] = "turn_started"
+    run_id: str
+    turn: int
+
+
+class AgentTextDeltaEvent(FrozenModel):
+    type: Literal["text_delta"] = "text_delta"
+    run_id: str
+    turn: int
+    text: str
+
+
+class MessageCompletedEvent(FrozenModel):
+    type: Literal["message_completed"] = "message_completed"
+    run_id: str
+    turn: int
+    message: Message
+    finish_reason: str | None = None
+
+
+class ToolExecutionStartedEvent(FrozenModel):
+    type: Literal["tool_execution_started"] = "tool_execution_started"
+    run_id: str
+    turn: int
+    tool_call: ToolCallBlock
+
+
+class ToolExecutionCompletedEvent(FrozenModel):
+    type: Literal["tool_execution_completed"] = "tool_execution_completed"
+    run_id: str
+    turn: int
+    tool_name: str
+    result: ToolResultBlock
+
+
+class UsageUpdatedEvent(FrozenModel):
+    type: Literal["usage_updated"] = "usage_updated"
+    run_id: str
+    turn: int
+    turn_usage: Usage
+    total_usage: Usage
+
+
+class RunCompletedEvent(FrozenModel):
+    type: Literal["run_completed"] = "run_completed"
+    run_id: str
+    final_message: Message | None = None
+    stop_reason: StopReason = "completed"
+    turns: int = 0
+    total_usage: Usage = Field(
+        default_factory=lambda: Usage(
+            prompt_tokens=0, completion_tokens=0, total_tokens=0
+        )
+    )
+
+
+class RunCancelledEvent(FrozenModel):
+    type: Literal["run_cancelled"] = "run_cancelled"
+    run_id: str
+    turns: int = 0
+    total_usage: Usage = Field(
+        default_factory=lambda: Usage(
+            prompt_tokens=0, completion_tokens=0, total_tokens=0
+        )
+    )
+
+
+class RunFailedEvent(FrozenModel):
+    type: Literal["run_failed"] = "run_failed"
+    run_id: str
+    error: str
+    retryable: bool = False
+
+
+AgentEvent = Annotated[
+    RunStartedEvent
+    | TurnStartedEvent
+    | AgentTextDeltaEvent
+    | MessageCompletedEvent
+    | ToolExecutionStartedEvent
+    | ToolExecutionCompletedEvent
+    | UsageUpdatedEvent
+    | RunCompletedEvent
+    | RunCancelledEvent
+    | RunFailedEvent,
+    Field(discriminator="type"),
+]

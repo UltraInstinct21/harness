@@ -1,0 +1,342 @@
+import asyncio
+import time
+from collections.abc import AsyncIterator
+from contextlib import aclosing
+from uuid import uuid4
+
+from harness.agent.events import (
+    AgentEvent,
+    AgentTextDeltaEvent,
+    MessageCompletedEvent,
+    RunCancelledEvent,
+    RunCompletedEvent,
+    RunFailedEvent,
+    RunStartedEvent,
+    StopReason,
+    ToolExecutionCompletedEvent,
+    ToolExecutionStartedEvent,
+    TurnStartedEvent,
+    UsageUpdatedEvent,
+)
+from harness.agent.state import AgentConfig, AgentState, ExecutionBudget
+from harness.provider.base import ModelProvider, ProviderError
+from harness.tools.accumulator import AccumulatedResponse, StreamAccumulator
+from harness.tools.registry import ToolRegistry
+from harness.types import (
+    Message,
+    ModelRequest,
+    TextDeltaEvent,
+    ToolResultBlock,
+)
+
+_TRUNCATION_SUFFIX = "\n...[truncated]"
+
+
+def _truncate_tool_result(
+    result: ToolResultBlock,
+    max_chars: int,
+) -> ToolResultBlock:
+    """Keep huge tool outputs from blowing up the context window."""
+    if len(result.content) <= max_chars:
+        return result
+    truncated = result.content[:max_chars] + _TRUNCATION_SUFFIX
+    return ToolResultBlock(
+        tool_call_id=result.tool_call_id,
+        content=truncated,
+        is_error=result.is_error,
+    )
+
+
+def _check_pre_turn_budget(
+    *,
+    turns_used: int,
+    started_at: float,
+    total_tokens: int,
+    budget: ExecutionBudget,
+) -> StopReason | None:
+    """Return a StopReason if any pre-turn budget is exhausted, else None."""
+    if turns_used >= budget.max_turns:
+        return "max_turns"
+    if (
+        budget.max_duration_seconds is not None
+        and (time.monotonic() - started_at) >= budget.max_duration_seconds
+    ):
+        return "max_duration"
+    if (
+        budget.max_total_tokens is not None
+        and total_tokens >= budget.max_total_tokens
+    ):
+        return "max_tokens"
+    return None
+
+
+def _check_tool_budget(
+    *,
+    tool_calls_used: int,
+    started_at: float,
+    budget: ExecutionBudget,
+) -> StopReason | None:
+    """Check budgets right before running each individual tool call."""
+    if tool_calls_used >= budget.max_tool_calls:
+        return "max_tool_calls"
+    if (
+        budget.max_duration_seconds is not None
+        and (time.monotonic() - started_at) >= budget.max_duration_seconds
+    ):
+        return "max_duration"
+    return None
+
+
+def _retry_delay(exc: ProviderError, attempt: int, base_delay: float) -> float:
+    """Honor Retry-After header if present, otherwise exponential backoff."""
+    if exc.retry_after is not None:
+        return max(0.0, exc.retry_after)
+    return base_delay * (2**attempt)
+
+
+class Agent:
+    """Provider-agnostic, event-driven agent loop."""
+
+    def __init__(
+        self,
+        provider: ModelProvider,
+        config: AgentConfig,
+        *,
+        tools: ToolRegistry | None = None,
+    ) -> None:
+        self._provider = provider
+        self._config = config
+        # Empty registry by default -> works cleanly as a pure chat agent too
+        self._tools = tools if tools is not None else ToolRegistry()
+
+    async def run(
+        self,
+        prompt: str,
+        *,
+        state: AgentState | None = None,
+    ) -> AsyncIterator[AgentEvent]:
+        # 1. Setup run state
+        state = state if state is not None else AgentState()
+        run_id = uuid4().hex
+        state.run_id = run_id
+        state.status = "running"
+
+        started_at = time.monotonic()
+        budget = self._config.budget
+        run_turns = 0
+        run_tool_calls = 0
+        last_message: Message | None = None
+
+        # Tracks where an in-progress tool-calling turn began so we can roll back
+        # dangling assistant ToolCallBlocks if cancelled or stopped mid-turn.
+        incomplete_turn_start: int | None = None
+
+        state.messages.append(Message.user(prompt))
+        yield RunStartedEvent(
+            run_id=run_id,
+            session_id=state.session_id,
+            model=self._config.model,
+        )
+
+        try:
+            while True:
+                # 2. Pre-turn budget check
+                total_tokens = state.total_usage.total_tokens or 0
+                stop_reason = _check_pre_turn_budget(
+                    turns_used=run_turns,
+                    started_at=started_at,
+                    total_tokens=total_tokens,
+                    budget=budget,
+                )
+                if stop_reason is not None:
+                    state.status = "budget_exceeded"
+                    yield RunCompletedEvent(
+                        run_id=run_id,
+                        final_message=last_message,
+                        stop_reason=stop_reason,
+                        turns=run_turns,
+                        total_usage=state.total_usage,
+                    )
+                    return
+
+                # 3. Start next turn
+                run_turns += 1
+                state.turns += 1
+                yield TurnStartedEvent(run_id=run_id, turn=run_turns)
+
+                request = ModelRequest(
+                    model=self._config.model,
+                    messages=list(state.messages),  # defensive copy
+                    system=self._config.system,
+                    temperature=self._config.temperature,
+                    max_tokens=self._config.max_tokens,
+                    tools=self._tools.to_specs(),
+                )
+
+                # 4. Stream from provider with safe retries
+                response: AccumulatedResponse | None = None
+                for attempt in range(self._config.max_provider_retries + 1):
+                    acc = StreamAccumulator()
+                    yielded_text = False
+                    try:
+                        async with aclosing(self._provider.stream(request)) as events:
+                            async for event in events:
+                                acc.feed(event)
+                                if isinstance(event, TextDeltaEvent) and event.text:
+                                    yielded_text = True
+                                    yield AgentTextDeltaEvent(
+                                        run_id=run_id,
+                                        turn=run_turns,
+                                        text=event.text,
+                                    )
+                        response = acc.build()
+                        break  # stream succeeded!
+                    except ProviderError as exc:
+                        can_retry = (
+                            exc.retryable
+                            and not yielded_text
+                            and attempt < self._config.max_provider_retries
+                        )
+                        if can_retry:
+                            delay = _retry_delay(
+                                exc, attempt, self._config.retry_base_delay
+                            )
+                            if delay > 0:
+                                await asyncio.sleep(delay)
+                            continue
+
+                        # Fatal error or retries exhausted
+                        state.status = "failed"
+                        yield RunFailedEvent(
+                            run_id=run_id,
+                            error=exc.message,
+                            retryable=exc.retryable,
+                        )
+                        return
+
+                assert response is not None
+
+                # 5. Handle mid-stream ProviderErrorEvent
+                if response.error is not None:
+                    state.status = "failed"
+                    yield RunFailedEvent(
+                        run_id=run_id,
+                        error=response.error.message,
+                        retryable=False,
+                    )
+                    return
+
+                # 6. Record usage
+                if response.usage is not None:
+                    total = state.record_usage(response.usage)
+                    yield UsageUpdatedEvent(
+                        run_id=run_id,
+                        turn=run_turns,
+                        turn_usage=response.usage,
+                        total_usage=total,
+                    )
+
+                # 7. Append assistant message & notify listeners
+                has_tools = bool(response.tool_calls or response.malformed_tool_calls)
+                if has_tools:
+                    # Remember index BEFORE appending assistant message w/ tool calls
+                    incomplete_turn_start = len(state.messages)
+
+                state.messages.append(response.message)
+                last_message = response.message
+                yield MessageCompletedEvent(
+                    run_id=run_id,
+                    turn=run_turns,
+                    message=response.message,
+                    finish_reason=response.finish_reason,
+                )
+
+                # 8. Stop condition: no tool calls -> we're done!
+                if not has_tools:
+                    state.status = "completed"
+                    yield RunCompletedEvent(
+                        run_id=run_id,
+                        final_message=response.message,
+                        stop_reason="completed",
+                        turns=run_turns,
+                        total_usage=state.total_usage,
+                    )
+                    return
+
+                # 9. Report any malformed tool calls back to the model.
+                # Malformed calls were not placed as ToolCallBlocks in the
+                # assistant message, so sending a role="tool" message with an
+                # unmatched tool_call_id would be rejected by OpenAI/Anthropic.
+                # Feed the error back as a user message while still emitting
+                # ToolExecutionCompletedEvent for listeners.
+                for malformed in response.malformed_tool_calls:
+                    error_result = _truncate_tool_result(
+                        malformed.to_tool_result(),
+                        budget.max_tool_output_chars,
+                    )
+                    state.messages.append(Message.user(error_result.content))
+                    yield ToolExecutionCompletedEvent(
+                        run_id=run_id,
+                        turn=run_turns,
+                        tool_name=malformed.name,
+                        result=error_result,
+                    )
+
+                # 10. Execute valid tool calls sequentially
+                for call in response.tool_calls:
+                    tool_stop = _check_tool_budget(
+                        tool_calls_used=run_tool_calls,
+                        started_at=started_at,
+                        budget=budget,
+                    )
+                    if tool_stop is not None:
+                        # Roll back incomplete tool turn so history has no dangling tool_call_ids
+                        if incomplete_turn_start is not None:
+                            del state.messages[incomplete_turn_start:]
+                            incomplete_turn_start = None
+                        state.status = "budget_exceeded"
+                        yield RunCompletedEvent(
+                            run_id=run_id,
+                            final_message=last_message,
+                            stop_reason=tool_stop,
+                            turns=run_turns,
+                            total_usage=state.total_usage,
+                        )
+                        return
+
+                    yield ToolExecutionStartedEvent(
+                        run_id=run_id,
+                        turn=run_turns,
+                        tool_call=call,
+                    )
+
+                    result = await self._tools.execute(
+                        call, default_timeout=self._config.tool_timeout
+                    )
+                    result = _truncate_tool_result(result, budget.max_tool_output_chars)
+
+                    run_tool_calls += 1
+                    state.tool_calls_executed += 1
+                    state.messages.append(Message.tool_result(result))
+
+                    yield ToolExecutionCompletedEvent(
+                        run_id=run_id,
+                        turn=run_turns,
+                        tool_name=call.name,
+                        result=result,
+                    )
+
+                # Every tool call in this turn now has a matching ToolResultBlock!
+                incomplete_turn_start = None
+
+        except asyncio.CancelledError:
+            # Clean up dangling assistant tool calls before leaving state behind
+            if incomplete_turn_start is not None:
+                del state.messages[incomplete_turn_start:]
+            state.status = "cancelled"
+            yield RunCancelledEvent(
+                run_id=run_id,
+                turns=run_turns,
+                total_usage=state.total_usage,
+            )
+            raise
