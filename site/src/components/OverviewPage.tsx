@@ -4,6 +4,7 @@ import { ArrowRight, ChevronDown, ChevronUp } from "lucide-react";
 import { DEEP_DIVES } from "../data/deepDives";
 import { BUILD_CHAPTERS } from "../data/stages";
 import { ArchitectureDiagram } from "./ArchitectureDiagram";
+import { CliShowcase } from "./CliShowcase";
 import { CodeBlock } from "./CodeBlock";
 
 interface OverviewPageProps {
@@ -145,6 +146,8 @@ export function OverviewPage({ theme, onNavigate }: OverviewPageProps) {
           <span>247 offline tests</span>
         </div>
       </header>
+
+      <CliShowcase />
 
       <section className="content-section">
         <h2 className="section-heading first">Why build it from first principles</h2>

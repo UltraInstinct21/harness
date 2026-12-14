@@ -743,6 +743,88 @@ td code,
   border-color: transparent;
 }
 
+/* Live Interactive CLI Showcase on Overview */
+.cli-showcase {
+  margin-top: 44px;
+}
+
+.cli-showcase-head {
+  margin-bottom: 16px;
+}
+
+.cli-tabs-list {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.cli-tab-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg);
+  color: var(--ink-muted);
+  font-family: var(--font-sans);
+  font-size: 0.83rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.cli-tab-trigger:hover {
+  color: var(--ink);
+  background-color: var(--bg-subtle);
+  border-color: var(--border-strong);
+}
+
+.cli-tab-trigger[data-state="active"] {
+  background-color: var(--ink);
+  color: var(--bg);
+  border-color: var(--ink);
+}
+
+.cli-tab-step {
+  font-size: 0.72rem;
+  opacity: 0.7;
+}
+
+.cli-figure {
+  margin: 0;
+}
+
+.cli-image-frame {
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  overflow: hidden;
+  background-color: #0e0e0e;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.08);
+}
+
+[data-theme="dark"] .cli-image-frame {
+  border-color: #2b2b34;
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.45);
+}
+
+.cli-image-frame img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.cli-caption {
+  margin: 12px 0 0;
+  font-size: 0.85rem;
+  line-height: 1.55;
+  color: var(--ink-muted);
+  max-width: 72ch;
+}
+
 /* Architecture Stack Diagram (HTML/CSS - zero SVG clipping) */
 .arch-diagram {
   margin: 26px 0 18px;
@@ -1627,6 +1709,16 @@ td code,
 
   .arch-diagram {
     padding: 14px;
+  }
+
+  .cli-tabs-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .cli-tab-trigger {
+    justify-content: flex-start;
+    padding: 8px 10px;
+    font-size: 0.8rem;
   }
 
   .arch-split {
