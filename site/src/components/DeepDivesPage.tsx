@@ -1,4 +1,5 @@
 import { AlertTriangle, BookOpen, ShieldCheck } from "lucide-react";
+import { BUILD_CHAPTERS } from "../data/stages";
 import { DEEP_DIVES } from "../data/deepDives";
 import { CodeBlock } from "./CodeBlock";
 import { PipelineExplorer } from "./PipelineExplorer";
@@ -16,9 +17,17 @@ export function DeepDivesPage({
 }: DeepDivesPageProps) {
   const index = Math.max(
     0,
-    DEEP_DIVES.findIndex((c) => c.id === selectedId)
+    DEEP_DIVES.findIndex((c) => c.id === selectedId),
   );
   const chapter = DEEP_DIVES[index];
+  const lesson = BUILD_CHAPTERS.find(
+    (c) => c.relatedDeepDive.id === chapter.id,
+  );
+  const back = lesson && (
+    <a className="back-to-lesson" href={`#/guide/${lesson.id}/further`}>
+      ← Return to the lesson
+    </a>
+  );
   const prevChapter = index > 0 ? DEEP_DIVES[index - 1] : null;
   const nextChapter =
     index < DEEP_DIVES.length - 1 ? DEEP_DIVES[index + 1] : null;
@@ -88,6 +97,7 @@ export function DeepDivesPage({
       </aside>
 
       <article className="prose reading-col">
+        {back}
         <header className="article-header">
           <h1 className="page-title reading-title">{chapter.title}</h1>
           <p className="page-lead">{chapter.subtitle}</p>
@@ -201,6 +211,7 @@ export function DeepDivesPage({
           </section>
         ))}
 
+        {back}
         <nav className="pager" aria-label="Chapter navigation">
           {prevChapter && (
             <button

@@ -1,334 +1,224 @@
 import { useState } from "react";
-import * as Tabs from "@radix-ui/react-tabs";
-import { ArrowRight, ChevronDown, ChevronUp } from "lucide-react";
-import { DEEP_DIVES } from "../data/deepDives";
-import { BUILD_CHAPTERS } from "../data/stages";
-import { ArchitectureDiagram } from "./ArchitectureDiagram";
-import { CliShowcase } from "./CliShowcase";
-import { CodeBlock } from "./CodeBlock";
+import { ArrowLeft, ArrowRight, RotateCcw } from "lucide-react";
+import {
+  guideLink,
+  lessonNumber,
+  lessons,
+  resumeKey,
+  units,
+} from "../data/lessons";
 
-interface OverviewPageProps {
-  theme: "light" | "dark";
-  onNavigate: (hash: string) => void;
-}
+const trace = [
+  [
+    "You",
+    "Why does this test fail?",
+    "assert add(2, 3) == 5\nExpected 5, got -1",
+    "Ask the model",
+  ],
+  [
+    "Model",
+    "I need to see the function.",
+    'read_file("maths.py")',
+    "Read the file",
+  ],
+  [
+    "Harness",
+    "Send the file back to the model.",
+    "def add(a, b):\n    return a - b",
+    "See the proposal",
+  ],
+  [
+    "Model",
+    "The function subtracts. May I change it?",
+    "- return a - b\n+ return a + b",
+    "Approve edit",
+  ],
+  [
+    "Harness",
+    "Edit applied. Check the result.",
+    "$ pytest test_maths.py\n1 passed",
+    "See the answer",
+  ],
+  [
+    "Model",
+    "The function now adds both numbers.",
+    "add(2, 3) → 5\nThe test passes.",
+    "Replay",
+  ],
+];
+const actors = ["You", "Model", "Harness", "Tools"];
 
-const CLI_USAGE_SNIPPET = `# Launch the pinned-bar monochrome TUI
-uv run harness --model anthropic/claude-sonnet-4-20250514 --workspace .
-
-# Run one prompt headlessly with text stdout / diagnostic stderr
-uv run harness -p "Summarize pyproject.toml" --permission-mode read_only
-
-# Resume the latest session in this workspace
-uv run harness --continue
-
-# Stream structured JSONL AgentEvents from piped stdin (CI / scripting)
-echo "List every dependency in pyproject.toml" | uv run harness --output jsonl`;
-
-const LIBRARY_USAGE_SNIPPET = `import asyncio
-from contextlib import aclosing
-from pathlib import Path
-from pydantic import SecretStr
-from harness import (
-    Agent, AgentConfig, AgentState, AgentTextDeltaEvent,
-    LocalRuntime, PermissionPolicy, ProviderConfig,
-    RunCompletedEvent, ToolExecutionStartedEvent,
-    ToolRegistry, create_default_registry, register_builtin_tools,
-)
-
-async def main() -> None:
-    runtime = LocalRuntime(Path.cwd())
-    tools = register_builtin_tools(ToolRegistry(), runtime)
-    provider = create_default_registry().create(
-        ProviderConfig(provider="anthropic", api_key=SecretStr("..."))
-    )
-    agent = Agent(
-        provider=provider,
-        config=AgentConfig(model="claude-sonnet-4-20250514"),
-        tools=tools,
-        permission_policy=PermissionPolicy(mode="workspace"),
-    )
-
-    async with provider:
-        stream = agent.run("Summarize pyproject.toml.", state=AgentState())
-        async with aclosing(stream) as events:
-            async for event in events:
-                match event:
-                    case AgentTextDeltaEvent(text=text):
-                        print(text, end="", flush=True)
-                    case ToolExecutionStartedEvent(tool_call=call):
-                        print(f"\\n[tool] {call.name}")
-                    case RunCompletedEvent(stop_reason=reason):
-                        print(f"\\n[done: {reason}]")
-
-asyncio.run(main())`;
-
-const FEATURED_DIVE_IDS = new Set([
-  "four-granularities",
-  "multi-provider-normalization",
-  "core-agent-loop",
-  "session-replay",
-  "monochrome-tui-headless-cli",
-]);
-
-const DEEP_DIVE_HOOKS: Record<string, string> = {
-  "four-granularities":
-    "Interactive 6-frame trace from raw TCP packets to stdout tokens, keep-alives, and dual completion signals.",
-  "sse-state-machine":
-    "How a trailing '\\r' split across TCP chunks breaks streaming, and the exact WHATWG rules inside SSEParser.",
-  "async-generators-aclosing":
-    "Why breaking out of an async for loop leaks open sockets, and how nested aclosing() unwinds them cleanly.",
-  "errors-and-real-bugs":
-    "Transport errors, HTTP-200 mid-stream failures, atomic rollback, and a real httpx.StreamClosed crash path.",
-  "deterministic-testing":
-    "Constructor-injected MockTransport, asyncio.Event gates, and 263 offline tests.",
-  "multi-provider-normalization":
-    "How OpenAI and Anthropic disagree on nearly every wire detail, and how pure normalizers unify them.",
-  "native-tool-calling":
-    "Single-source Pydantic schemas, sync thread-pool timeouts, parallel StreamAccumulator, and orphan-result traps.",
-  "core-agent-loop":
-    "How incomplete_turn_start rollback protects provider history on cancellation, pre-output retries, and loop audits.",
-  "local-runtime-permissions":
-    "Atomic same-directory writes, process-group SIGTERM/SIGKILL cleanup, and permission modes vs sandboxing.",
-  "monochrome-tui-headless-cli":
-    "Off-screen Rich ANSI inside prompt_toolkit without rich.live.Live, inline Future approvals, and Stage 7 audits.",
-};
-
-export function OverviewPage({ theme, onNavigate }: OverviewPageProps) {
-  const [showAllDives, setShowAllDives] = useState(false);
-
-  const visibleDives = showAllDives
-    ? DEEP_DIVES
-    : DEEP_DIVES.filter((d) => FEATURED_DIVE_IDS.has(d.id));
-
+function Walkthrough() {
+  const [step, setStep] = useState(0);
+  const [speaker, line, code, action] = trace[step];
+  const active = [0, 1, 3, 1, 3, 1][step];
   return (
-    <article className="editorial-shell prose">
-      <header className="hero-block">
-        <h1 className="page-title">Building an LLM agent harness from scratch</h1>
-        <p className="page-lead">
-          Follow a Python 3.14 coding agent from its first streamed token to a
-          terminal session you can close, resume, and branch. Each chapter pairs
-          the working code with the failures that shaped it.
-        </p>
-
-        <div className="hero-actions">
-          <button
-            type="button"
-            className="btn-primary"
-            onClick={() => onNavigate("#/guide/chapter-0-first-stream")}
+    <figure className="walk">
+      <figcaption className="eyebrow">
+        One agent run <span>Simulation · {lessonNumber(step)} / 06</span>
+      </figcaption>
+      <svg
+        viewBox="0 0 424 138"
+        className="machine"
+        role="img"
+        aria-label="You and the model communicate through Harness. Harness calls tools and returns their results to the model."
+      >
+        <defs>
+          <pattern
+            id="dots"
+            width="12"
+            height="12"
+            patternUnits="userSpaceOnUse"
           >
-            Start the build guide
-            <ArrowRight size={15} strokeWidth={1.6} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={() => onNavigate("#/deep-dives/four-granularities")}
+            <circle cx="6" cy="6" r=".8" fill="var(--border-strong)" />
+          </pattern>
+          <marker
+            id="tip"
+            markerWidth="6"
+            markerHeight="6"
+            refX="5"
+            refY="3"
+            orient="auto-start-reverse"
           >
-            Explore deep dives
-          </button>
-        </div>
-
-        <div className="spec-line mono tabular">
-          <span>Python 3.14</span>
-          <span className="spec-dot" aria-hidden="true">
-            /
-          </span>
-          <span>5 isolated layers</span>
-          <span className="spec-dot" aria-hidden="true">
-            /
-          </span>
-          <span>{BUILD_CHAPTERS.length} build parts</span>
-          <span className="spec-dot" aria-hidden="true">
-            /
-          </span>
-          <span>{DEEP_DIVES.length} deep dives</span>
-          <span className="spec-dot" aria-hidden="true">
-            /
-          </span>
-          <span>{BUILD_CHAPTERS[BUILD_CHAPTERS.length - 1].testCount} offline tests</span>
-        </div>
-      </header>
-
-      <CliShowcase />
-
-      <section className="content-section">
-        <h2 className="section-heading first">Why build it from first principles</h2>
-        <p>
-          High-level agent frameworks collapse five distinct engineering layers
-          into one opaque call. The moment a multi-byte UTF-8 sequence splits
-          across TCP packets, a provider returns an error payload after HTTP 200,
-          a cancelled tool leaves a dangling <code>tool_call_id</code>, or a
-          terminal renderer fights interactive approval prompts, the abstraction
-          breaks.
-        </p>
-        <p>
-          Building <code>harness</code> one boundary at a time keeps every layer
-          visible, testable offline, and strictly decoupled: terminal UI
-          libraries stay confined to Layer 5 while the core library runs cleanly
-          anywhere.
-        </p>
-
-        <ArchitectureDiagram />
-
-        <p className="section-link-row">
-          <a
-            href="#/architecture"
-            onClick={(e) => {
-              e.preventDefault();
-              onNavigate("#/architecture");
-            }}
-          >
-            Explore the modules and Stage 9 roadmap
-          </a>
-        </p>
-      </section>
-
-      <section className="content-section">
-        <div className="section-header-row">
-          <div>
-            <h2 className="section-heading first">Deep dives</h2>
-            <p className="section-intro">
-              Focused technical monographs dissecting subtle engineering problems
-              directly from the source files.
-            </p>
-          </div>
-          <button
-            type="button"
-            className="text-toggle-btn"
-            onClick={() => setShowAllDives((prev) => !prev)}
-          >
-            {showAllDives ? (
-              <>
-                Show curated 5
-                <ChevronUp size={14} strokeWidth={1.6} aria-hidden="true" />
-              </>
-            ) : (
-              <>
-                Show all {DEEP_DIVES.length}
-                <ChevronDown size={14} strokeWidth={1.6} aria-hidden="true" />
-              </>
-            )}
-          </button>
-        </div>
-
-        <div className="editorial-list">
-          {visibleDives.map((dive) => {
-            const index = DEEP_DIVES.findIndex((d) => d.id === dive.id);
-            return (
-              <button
-                key={dive.id}
-                type="button"
-                className="editorial-row"
-                onClick={() => onNavigate(`#/deep-dives/${dive.id}`)}
-              >
-                <span className="editorial-index mono tabular">
-                  {String(index + 1).padStart(2, "0")}
-                </span>
-                <div className="editorial-row-main">
-                  <div className="editorial-row-title">
-                    <span>{dive.title}</span>
-                    <ArrowRight
-                      size={14}
-                      strokeWidth={1.6}
-                      className="editorial-arrow"
-                      aria-hidden="true"
-                    />
-                  </div>
-                  <p className="editorial-row-desc">
-                    {DEEP_DIVE_HOOKS[dive.id] ?? dive.subtitle}
-                  </p>
-                </div>
-                <span className="editorial-row-meta mono">{dive.readingTime}</span>
-              </button>
-            );
-          })}
-        </div>
-      </section>
-
-      <section className="content-section">
-        <div className="section-header-row">
-          <div>
-            <h2 className="section-heading first">Progressive build guide</h2>
-            <p className="section-intro">
-              Follow the codebase from the first raw HTTP stream to a CLI with
-              persistent conversations, with verbatim stage snapshots.
-            </p>
-          </div>
-          <button
-            type="button"
-            className="text-toggle-btn"
-            onClick={() =>
-              onNavigate(`#/guide/${BUILD_CHAPTERS[BUILD_CHAPTERS.length - 1].id}`)
-            }
-          >
-            Latest part
-            <ArrowRight size={14} strokeWidth={1.6} aria-hidden="true" />
-          </button>
-        </div>
-
-        <div className="compact-index">
-          {BUILD_CHAPTERS.map((chapter, idx) => (
-            <button
-              key={chapter.id}
-              type="button"
-              className="compact-row"
-              onClick={() => onNavigate(`#/guide/${chapter.id}`)}
+            <path d="M0 0L6 3L0 6Z" fill="currentColor" />
+          </marker>
+        </defs>
+        <rect width="424" height="138" fill="url(#dots)" />
+        {[
+          "M86 70H160",
+          "M264 61C300 61 287 30 325 30",
+          "M264 79C300 79 287 108 325 108",
+        ].map((path, i) => (
+          <path
+            key={path}
+            d={path}
+            stroke="currentColor"
+            strokeWidth={[0, 1, 3][i] === active ? 2 : 1}
+            opacity={[0, 1, 3][i] === active ? 1 : 0.42}
+            fill="none"
+            markerStart="url(#tip)"
+            markerEnd="url(#tip)"
+          />
+        ))}
+        {[
+          [48, 70],
+          [368, 30],
+          [212, 70],
+          [368, 108],
+        ].map(([x, y], i) => (
+          <g key={x + "-" + y} transform={`translate(${x} ${y})`}>
+            <rect
+              x={i === 2 ? -48 : -35}
+              y="-17"
+              width={i === 2 ? 96 : 70}
+              height="34"
+              rx={i === 2 ? 4 : 17}
+              stroke="currentColor"
+              fill={
+                i === active || (i === 2 && speaker === "Harness")
+                  ? "var(--ink)"
+                  : "var(--bg)"
+              }
+            />
+            <text
+              textAnchor="middle"
+              y="5"
+              fontSize="14"
+              fill={
+                i === active || (i === 2 && speaker === "Harness")
+                  ? "var(--bg)"
+                  : "currentColor"
+              }
             >
-              <span className="editorial-index mono tabular">
-                {String(idx).padStart(2, "0")}
-              </span>
-              <span className="compact-row-title">{chapter.title}</span>
-              <span className="compact-row-meta mono tabular">
-                {chapter.testCount > 0 ? `${chapter.testCount} tests` : "baseline"}
-              </span>
-              <ArrowRight
-                size={14}
-                strokeWidth={1.6}
-                className="editorial-arrow"
-                aria-hidden="true"
-              />
-            </button>
+              {actors[i]}
+            </text>
+          </g>
+        ))}
+      </svg>
+      <div className="transcript" aria-live="polite">
+        <div>
+          <strong>{speaker}</strong> {line}
+        </div>
+        <pre>{code}</pre>
+      </div>
+      <div className="walk-footer">
+        <button
+          disabled={!step}
+          onClick={() => setStep(step - 1)}
+          aria-label="Previous step"
+        >
+          <ArrowLeft size={16} />
+        </button>
+        <div className="ticks" aria-hidden="true">
+          {trace.map((t, i) => (
+            <i key={t[1]} data-past={i <= step} />
           ))}
         </div>
-      </section>
+        <button onClick={() => setStep((step + 1) % trace.length)}>
+          {action}{" "}
+          {step === 5 ? <RotateCcw size={15} /> : <ArrowRight size={15} />}
+        </button>
+      </div>
+    </figure>
+  );
+}
 
-      <section className="content-section">
-        <h2 className="section-heading first">How it runs today</h2>
+export function OverviewPage() {
+  const saved = lessons.findIndex(
+    (l) => l.id === localStorage.getItem(resumeKey),
+  );
+  return (
+    <article className="course-home">
+      <header className="intro">
+        <div>
+          <div className="eyebrow">Build a coding agent in Python</div>
+          <h1>How does a chatbot fix a failing test?</h1>
+          <p>
+            The model can suggest a fix. Something still has to read the file,
+            ask permission, apply the edit and check the result. That program is
+            the <strong>harness</strong>.
+          </p>
+          <div className="hero-actions">
+            <a className="btn-primary" href={guideLink(saved < 0 ? 0 : saved)}>
+              {saved < 0
+                ? "Start with one reply"
+                : "Resume lesson " + lessonNumber(saved)}{" "}
+              <ArrowRight size={16} />
+            </a>
+            <a href={saved < 0 ? "#/reference" : guideLink(0)}>
+              {saved < 0 ? "Run the CLI" : "Start over"}
+            </a>
+          </div>
+        </div>
+        <Walkthrough />
+      </header>
+      <section id="syllabus" className="syllabus">
+        <div className="eyebrow">
+          The syllabus <span>11 lessons · 4 units</span>
+        </div>
+        <h2>From first token to working agent</h2>
         <p>
-          Use the interactive TUI or headless CLI from your terminal, or embed
-          the UI-free core library directly in Python.
+          Bring basic Python. Each lesson adds one capability to the same
+          example. Try the experiments here without installing anything or using
+          an API key.
         </p>
-
-        <Tabs.Root defaultValue="cli" className="code-tabs">
-          <Tabs.List className="code-tabs-list" aria-label="Usage examples">
-            <Tabs.Trigger value="cli" className="code-tabs-trigger">
-              CLI &amp; Headless
-            </Tabs.Trigger>
-            <Tabs.Trigger value="library" className="code-tabs-trigger">
-              Python Library
-            </Tabs.Trigger>
-          </Tabs.List>
-
-          <Tabs.Content value="cli">
-            <CodeBlock
-              title="terminal"
-              language="bash"
-              code={CLI_USAGE_SNIPPET}
-              theme={theme}
-              embedded
-            />
-          </Tabs.Content>
-
-          <Tabs.Content value="library">
-            <CodeBlock
-              title="example.py"
-              language="python"
-              code={LIBRARY_USAGE_SNIPPET}
-              theme={theme}
-              embedded
-            />
-          </Tabs.Content>
-        </Tabs.Root>
+        {units.map((unit, u) => (
+          <section className="unit" key={unit.name}>
+            <h3>
+              <small className="eyebrow">Unit {u + 1}</small>
+              {unit.name}
+            </h3>
+            <div>
+              {lessons.slice(unit.start, unit.end).map((l, i) => (
+                <a key={l.id} href={guideLink(unit.start + i)}>
+                  <span className="mono">{lessonNumber(unit.start + i)}</span>
+                  {l.title}
+                  <ArrowRight size={15} />
+                </a>
+              ))}
+            </div>
+          </section>
+        ))}
       </section>
     </article>
   );

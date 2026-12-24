@@ -1,5 +1,3 @@
-export const REPO_URL = "https://github.com/UltraInstinct21/harness";
-
 export type FileChangeKind = "added" | "modified" | "unchanged";
 
 export interface ChapterFile {
