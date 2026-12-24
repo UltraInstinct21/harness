@@ -11,9 +11,8 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
       <header className="article-header">
         <h1 className="page-title">Architecture and roadmap</h1>
         <p className="page-lead">
-          Every module in the repository after Stage 7, the strict boundary
-          isolating terminal UI libraries inside <code>src/harness/cli/</code>,
-          and what comes next in Stage 8.
+          Stage 8 gives both CLI modes a shared session store. Follow a prompt
+          through the five layers and see where the conversation is saved.
         </p>
       </header>
 
@@ -22,11 +21,9 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
       <section className="content-section">
         <h2 className="section-heading first">Module inventory</h2>
         <p>
-          Each file under <code>src/harness/</code> and <code>tests/</code> owns
-          one narrow responsibility. Stage 7 replaces the single{" "}
-          <code>src/harness/cli.py</code> file with the 6-module{" "}
-          <code>src/harness/cli/</code> package while leaving all 73 UI-free
-          core exports untouched.
+          The CLI decides when to record a run. The storage API lives in{" "}
+          <code>harness.session</code>, so Python callers can use the same store
+          or keep <code>Agent.run</code> entirely in memory.
         </p>
 
         <div className="module-directory">
@@ -119,7 +116,7 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
                 <td className="cell-primary">Quality &amp; Tests</td>
                 <td className="mono">pytest, ruff</td>
                 <td>
-                  247 offline tests across 15 suites (1.38s runtime) with{" "}
+                  263 offline tests across 16 suites with{" "}
                   <code>asyncio_mode = "auto"</code>, temporary workspaces, and{" "}
                   <code>line-length = 88</code> formatting.
                 </td>
@@ -132,9 +129,8 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
       <section className="content-section">
         <h2 className="section-heading first">Roadmap: Stage 0 to Stage 9+</h2>
         <p>
-          With Stage 7 complete, <code>harness</code> ships both an interactive
-          monochrome terminal UI and a scriptable headless CLI over a UI-free
-          core library. Stage 8 adds durable session storage.
+          Stage 8 keeps the full history on disk. Stage 9 will decide which
+          messages and summaries fit in the next model request.
         </p>
 
         <div className="table-wrap">
@@ -175,14 +171,13 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
 
         <p className="section-link-row">
           <a
-            href="#/deep-dives/monochrome-tui-headless-cli"
+            href="#/deep-dives/session-replay"
             onClick={(e) => {
               e.preventDefault();
-              onNavigate("#/deep-dives/monochrome-tui-headless-cli");
+              onNavigate("#/deep-dives/session-replay");
             }}
           >
-            Read Deep Dive 10: Building a monochrome TUI and headless CLI
-            without polluting the core
+            Read Deep Dive 11 on branching and replaying a session
           </a>
         </p>
       </section>

@@ -18,6 +18,9 @@ uv run harness --model anthropic/claude-sonnet-4-20250514 --workspace .
 # Run one prompt headlessly with text stdout / diagnostic stderr
 uv run harness -p "Summarize pyproject.toml" --permission-mode read_only
 
+# Resume the latest session in this workspace
+uv run harness --continue
+
 # Stream structured JSONL AgentEvents from piped stdin (CI / scripting)
 echo "List every dependency in pyproject.toml" | uv run harness --output jsonl`;
 
@@ -63,7 +66,7 @@ const FEATURED_DIVE_IDS = new Set([
   "four-granularities",
   "multi-provider-normalization",
   "core-agent-loop",
-  "local-runtime-permissions",
+  "session-replay",
   "monochrome-tui-headless-cli",
 ]);
 
@@ -77,7 +80,7 @@ const DEEP_DIVE_HOOKS: Record<string, string> = {
   "errors-and-real-bugs":
     "Transport errors, HTTP-200 mid-stream failures, atomic rollback, and a real httpx.StreamClosed crash path.",
   "deterministic-testing":
-    "Constructor-injected MockTransport, asyncio.Event gates, and 247 offline tests running in 1.38s.",
+    "Constructor-injected MockTransport, asyncio.Event gates, and 263 offline tests.",
   "multi-provider-normalization":
     "How OpenAI and Anthropic disagree on nearly every wire detail, and how pure normalizers unify them.",
   "native-tool-calling":
@@ -102,10 +105,9 @@ export function OverviewPage({ theme, onNavigate }: OverviewPageProps) {
       <header className="hero-block">
         <h1 className="page-title">Building an LLM agent harness from scratch</h1>
         <p className="page-lead">
-          A progressive, first-principles engineering journal in Python 3.14.
-          Every layer from raw SSE wire framing and multi-provider adapters to
-          tool execution, permission gating, and a monochrome TUI is built openly
-          and dissected with its real failure modes.
+          Follow a Python 3.14 coding agent from its first streamed token to a
+          terminal session you can close, resume, and branch. Each chapter pairs
+          the working code with the failures that shaped it.
         </p>
 
         <div className="hero-actions">
@@ -143,7 +145,7 @@ export function OverviewPage({ theme, onNavigate }: OverviewPageProps) {
           <span className="spec-dot" aria-hidden="true">
             /
           </span>
-          <span>247 offline tests</span>
+          <span>{BUILD_CHAPTERS[BUILD_CHAPTERS.length - 1].testCount} offline tests</span>
         </div>
       </header>
 
@@ -176,7 +178,7 @@ export function OverviewPage({ theme, onNavigate }: OverviewPageProps) {
               onNavigate("#/architecture");
             }}
           >
-            Inspect the full module inventory and Stage 8 roadmap
+            Explore the modules and Stage 9 roadmap
           </a>
         </p>
       </section>
@@ -248,8 +250,8 @@ export function OverviewPage({ theme, onNavigate }: OverviewPageProps) {
           <div>
             <h2 className="section-heading first">Progressive build guide</h2>
             <p className="section-intro">
-              Follow the codebase from the first raw HTTP stream to a full
-              monochrome coding CLI, with verbatim stage snapshots.
+              Follow the codebase from the first raw HTTP stream to a CLI with
+              persistent conversations, with verbatim stage snapshots.
             </p>
           </div>
           <button
