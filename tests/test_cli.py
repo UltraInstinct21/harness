@@ -1,5 +1,6 @@
 import io
 from collections.abc import AsyncIterator
+from importlib import import_module
 from pathlib import Path
 from types import TracebackType
 from typing import Self
@@ -39,11 +40,13 @@ from harness.cli.headless import (
     run_headless,
 )
 from harness.cli.render import TerminalRenderer, build_markdown, render_to_ansi
+from harness.cli.sessions import Conversation
 from harness.cli.theme import MONOCHROME_THEME, sanitize_terminal_text
 from harness.cli.tui import HarnessTUI
 from harness.permissions import PermissionPolicy
 from harness.provider import AuthenticationError
 from harness.runtime import LocalRuntime
+from harness.session import JsonlSessionStore, MessageEntry, RunEnd
 from harness.tools import ToolRegistry, register_builtin_tools
 from harness.types import (
     Message,
@@ -64,12 +67,14 @@ from harness.types import (
 class _ScriptedProvider:
     def __init__(self, turns: list[list[StreamEvent] | Exception]) -> None:
         self._turns = list(turns)
+        self.requests: list[ModelRequest] = []
 
     @property
     def name(self) -> str:
         return "scripted"
 
     async def stream(self, request: ModelRequest) -> AsyncIterator[StreamEvent]:
+        self.requests.append(request)
         step = self._turns.pop(0)
         if isinstance(step, Exception):
             raise step
@@ -173,7 +178,10 @@ def test_slash_commands(tmp_path: Path) -> None:
     assert "read_file" in out_buf.getvalue()
     assert "edit_file" in out_buf.getvalue()
 
-    assert handle_slash_command("/model anthropic/claude-3.5-sonnet", ctx, renderer) is True
+    assert (
+        handle_slash_command("/model anthropic/claude-3.5-sonnet", ctx, renderer)
+        is True
+    )
     assert ctx.model_id == "anthropic/claude-3.5-sonnet"
 
     assert handle_slash_command("/permissions read_only", ctx, renderer) is True
@@ -197,12 +205,16 @@ def test_slash_commands(tmp_path: Path) -> None:
 
 def test_renderer_sanitizes_tool_output_and_renders_diffs() -> None:
     renderer, out_buf, err_buf = _make_test_renderer()
-    renderer.render_event(AgentTextDeltaEvent(run_id="r1", turn=1, text="Hello \x1b[31mworld"))
+    renderer.render_event(
+        AgentTextDeltaEvent(run_id="r1", turn=1, text="Hello \x1b[31mworld")
+    )
     renderer.render_event(
         ToolExecutionStartedEvent(
             run_id="r1",
             turn=1,
-            tool_call=ToolCallBlock(id="c1", name="edit_file", arguments={"path": "a.py"}),
+            tool_call=ToolCallBlock(
+                id="c1", name="edit_file", arguments={"path": "a.py"}
+            ),
         )
     )
     renderer.render_event(
@@ -248,7 +260,9 @@ async def test_headless_text_and_jsonl_modes_and_exit_codes(tmp_path: Path) -> N
             ],
             [
                 TextDeltaEvent(text="Done."),
-                UsageEvent(usage=Usage(prompt_tokens=10, completion_tokens=3, total_tokens=13)),
+                UsageEvent(
+                    usage=Usage(prompt_tokens=10, completion_tokens=3, total_tokens=13)
+                ),
                 MessageEndEvent(finish_reason="stop"),
             ],
         ]
@@ -353,7 +367,9 @@ def test_slash_completer_and_auto_suggest() -> None:
     assert slash_hits == ["/permissions"]
 
     # Completing /permissions modes
-    perm_all = [c.text for c in completer.get_completions(Document("/permissions "), ev)]
+    perm_all = [
+        c.text for c in completer.get_completions(Document("/permissions "), ev)
+    ]
     assert perm_all == ["read_only", "ask", "workspace", "unrestricted"]
 
     perm_filtered = [
@@ -380,7 +396,10 @@ def test_slash_completer_and_auto_suggest() -> None:
     assert suggester.get_suggestion(buf, Document("hello")) is None
 
 
-def test_markdown_rendering_is_monochrome_and_sanitized() -> None:
+def test_markdown_rendering_is_monochrome_and_sanitized(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("NO_COLOR", raising=False)
     ansi = render_to_ansi(
         build_markdown("# Title\n\n**Bold** and `code`\n\n```python\nx = 1\n```"),
         width=80,
@@ -408,7 +427,9 @@ def test_tui_markdown_streaming_and_slash_commands(tmp_path: Path) -> None:
     )
 
     # Stream markdown deltas -> live preview updates -> finalized on MessageCompletedEvent
-    tui._handle_event(AgentTextDeltaEvent(run_id="r1", turn=1, text="## Summary\n\n- item **1**"))
+    tui._handle_event(
+        AgentTextDeltaEvent(run_id="r1", turn=1, text="## Summary\n\n- item **1**")
+    )
     assert "Summary" in tui._cached_ansi
     assert "item 1" in sanitize_terminal_text(tui._cached_ansi)
 
@@ -495,10 +516,228 @@ def test_tui_transcript_auto_scrolls_and_manual_scroll_works(tmp_path: Path) -> 
 def test_core_library_has_no_ui_dependencies() -> None:
     """Enforce library-first principle: core modules never import typer/rich/prompt_toolkit."""
     src_root = Path(__file__).resolve().parents[1] / "src" / "harness"
-    forbidden = ("import typer", "from typer", "import rich", "from rich", "prompt_toolkit")
+    forbidden = (
+        "import typer",
+        "from typer",
+        "import rich",
+        "from rich",
+        "prompt_toolkit",
+    )
     for py_file in src_root.rglob("*.py"):
         if "cli" in py_file.relative_to(src_root).parts:
             continue
         source = py_file.read_text(encoding="utf-8")
         for needle in forbidden:
-            assert needle not in source, f"UI dependency {needle!r} leaked into {py_file}"
+            assert needle not in source, (
+                f"UI dependency {needle!r} leaked into {py_file}"
+            )
+
+
+def test_headless_restart_with_saved_model_and_workspace(tmp_path, monkeypatch):
+    monkeypatch.setenv("HARNESS_SESSION_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("OPENAI_API_KEY", "secret-provider-token")
+    provider = _ScriptedProvider(
+        [
+            [
+                TextDeltaEvent(text=answer),
+                UsageEvent(usage=Usage(total_tokens=3)),
+                MessageEndEvent(finish_reason="stop"),
+            ]
+            for answer in ("first", "second", "third")
+        ]
+    )
+
+    class Registry:
+        def create(self, config):
+            assert config.provider == "openai"
+            return provider
+
+    monkeypatch.setattr(
+        import_module("harness.cli.app"), "create_default_registry", Registry
+    )
+    runner = CliRunner()
+    args = ["-w", str(tmp_path)]
+    result = runner.invoke(
+        app,
+        [
+            *args,
+            "--provider",
+            "openai",
+            "-m",
+            "model-one",
+            "-p",
+            "hello",
+            "--system",
+            "private-system",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert result.stdout == "first\n"
+    store = JsonlSessionStore.for_workspace(tmp_path)
+    (sid,) = store.list_sessions()
+    result = runner.invoke(app, [*args, "--continue", "-p", "next", "-o", "jsonl"])
+    assert result.exit_code == 0, result.output
+    events = [
+        TypeAdapter(AgentEvent).validate_json(line)
+        for line in result.stdout.splitlines()
+    ]
+    assert events[0].session_id == sid
+    assert provider.requests[-1].model == "model-one"
+    assert [m.text for m in provider.requests[-1].messages] == [
+        "hello",
+        "first",
+        "next",
+    ]
+    result = runner.invoke(
+        app, [*args, "--session", sid[:10], "-m", "model-two", "-p", "last"]
+    )
+    assert result.exit_code == 0, result.output
+    assert len(provider.requests[-1].messages) == 5
+    assert store.load(sid).model().model == "model-two"
+    assert store.resume(sid).total_usage.total_tokens == 9
+    assert store.resume(sid).turns == 3
+    assert store.list_sessions() == [sid]
+    raw = (store.directory / f"{sid}.jsonl").read_text()
+    assert "private-system" not in raw and "secret-provider-token" not in raw
+    assert runner.invoke(app, [*args, "--continue", "--session", sid]).exit_code == 1
+    assert (
+        runner.invoke(
+            app, ["-w", str(tmp_path / "data"), "--continue", "-p", "oops"]
+        ).exit_code
+        == 1
+    )
+
+
+async def test_tui_navigation_restores_transcript_and_branch(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    store = JsonlSessionStore(tmp_path / "sessions")
+    provider = _ScriptedProvider(
+        [
+            [TextDeltaEvent(text=answer), MessageEndEvent(finish_reason="stop")]
+            for answer in ("original-answer", "alternate-answer")
+        ]
+    )
+    runtime = LocalRuntime(tmp_path)
+    tui = HarnessTUI(
+        provider=provider,
+        provider_name="openai",
+        model_id="one",
+        runtime=runtime,
+        tools=ToolRegistry(),
+        permission_mode="ask",
+        conversation=Conversation(store, tmp_path),
+    )
+
+    def command(text):
+        tui._input_buffer.text = text
+        tui._submit_input()
+
+    await tui._run_agent_turn("question")
+    sid = tui._ctx.state.session_id
+    command("/model two")
+    original = store.load(sid)
+    first = next(e for e in original.entries.values() if isinstance(e, MessageEntry))
+    command("/tree")
+    assert first.id[:12] in tui._cached_ansi
+    command(f"/branch {first.id[:12]}")
+    assert tui._ctx.model_id == "one"
+    assert "original-answer" not in tui._cached_ansi
+    await tui._run_agent_turn("different")
+    assert [m.text for m in provider.requests[-1].messages] == ["question", "different"]
+    command("/branches")
+    assert original.active[:12] in tui._cached_ansi
+    command(f"/switch {original.active[:12]}")
+    assert tui._ctx.model_id == "two"
+    assert (
+        "original-answer" in tui._cached_ansi
+        and "alternate-answer" not in tui._cached_ansi
+    )
+    command("/export out.jsonl")
+    assert "original-answer" in (tmp_path / "out.jsonl").read_text()
+    command("/new")
+    assert not tui._ctx.state.messages
+    command("/sessions")
+    assert sid in tui._cached_ansi
+    command("/resume")
+    assert tui._ctx.state.session_id == sid
+    assert tui._ctx.state.messages[-1].text == "original-answer"
+    assert len(provider.requests) == 2
+
+
+async def test_saved_mixed_tool_calls_and_failure(tmp_path):
+    provider = _ScriptedProvider(
+        [
+            [
+                ToolCallStartEvent(id="bad", name="shell"),
+                ToolCallDeltaEvent(id="bad", arguments_delta="{"),
+                ToolCallEndEvent(id="bad"),
+                ToolCallStartEvent(id="ok", name="unknown"),
+                ToolCallDeltaEvent(id="ok", arguments_delta="{}"),
+                ToolCallEndEvent(id="ok"),
+                MessageEndEvent(finish_reason="tool_use"),
+            ],
+            AuthenticationError("private-error", status_code=401),
+        ]
+    )
+    state = AgentState()
+    store = JsonlSessionStore(tmp_path / "data")
+    conversation = Conversation(store, tmp_path)
+    conversation.prepare(state, "openai", "one")
+    code = await run_headless(
+        Agent(provider, AgentConfig(model="one")),
+        "try",
+        state=state,
+        conversation=conversation,
+        stderr=io.StringIO(),
+    )
+    assert code == EXIT_ERROR
+    tree = store.load(state.session_id)
+    assert tree.resume().messages == state.messages
+    assert [m.role for m in state.messages] == ["user", "assistant", "tool", "user"]
+    assert isinstance(tree.path()[-1], RunEnd)
+    assert tree.path()[-1].data.reason == "failed"
+    assert (
+        "private-error"
+        not in (store.directory / f"{state.session_id}.jsonl").read_text()
+    )
+
+
+async def test_tui_cross_provider_and_storage_failure(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    store = JsonlSessionStore(tmp_path / "sessions")
+    saved = Conversation(store, tmp_path)
+    saved.prepare(AgentState(), "anthropic", "two")
+    other = _ScriptedProvider(
+        [[TextDeltaEvent(text="response"), MessageEndEvent(finish_reason="stop")]]
+    )
+    tui = HarnessTUI(
+        provider=_ScriptedProvider([]),
+        provider_name="openai",
+        model_id="one",
+        runtime=LocalRuntime(tmp_path),
+        tools=ToolRegistry(),
+        permission_mode="ask",
+        conversation=Conversation(store, tmp_path),
+        provider_factories={"anthropic": lambda: other},
+        history_secrets=("my-credential",),
+    )
+    tui._input_buffer.text = "/resume"
+    tui._submit_input()
+    assert tui._ctx.provider_name == "anthropic"
+    await tui._run_agent_turn("question")
+    assert other.requests[0].model == "two"
+
+    def fail(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(store, "append", fail)
+    tui._input_buffer.text = "my-credential"
+    tui._submit_input()
+    await tui._turn_task
+    assert "disk full" in tui._cached_ansi
+    assert "my-credential" not in (tmp_path / ".harness_history").read_text()
+    assert len(other.requests) == 1
+    tui._input_buffer.text = "/new"
+    tui._submit_input()
+    assert not tui._storage_failed
+    await tui._stack.aclose()

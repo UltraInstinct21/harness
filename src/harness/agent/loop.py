@@ -266,26 +266,7 @@ class Agent:
                     )
                     return
 
-                # 9. Report any malformed tool calls back to the model.
-                # Malformed calls were not placed as ToolCallBlocks in the
-                # assistant message, so sending a role="tool" message with an
-                # unmatched tool_call_id would be rejected by OpenAI/Anthropic.
-                # Feed the error back as a user message while still emitting
-                # ToolExecutionCompletedEvent for listeners.
-                for malformed in response.malformed_tool_calls:
-                    error_result = _truncate_tool_result(
-                        malformed.to_tool_result(),
-                        budget.max_tool_output_chars,
-                    )
-                    state.messages.append(Message.user(error_result.content))
-                    yield ToolExecutionCompletedEvent(
-                        run_id=run_id,
-                        turn=run_turns,
-                        tool_name=malformed.name,
-                        result=error_result,
-                    )
-
-                # 10. Execute valid tool calls sequentially
+                # 9. Execute valid tool calls sequentially
                 for call in response.tool_calls:
                     tool_stop = _check_tool_budget(
                         tool_calls_used=run_tool_calls,
@@ -329,6 +310,26 @@ class Agent:
                         turn=run_turns,
                         tool_name=call.name,
                         result=result,
+                    )
+
+                # 10. Keep valid results adjacent to their assistant calls before
+                # reporting malformed calls as user feedback.
+                # Malformed calls were not placed as ToolCallBlocks in the
+                # assistant message, so sending a role="tool" message with an
+                # unmatched tool_call_id would be rejected by OpenAI/Anthropic.
+                # Feed the error back as a user message while still emitting
+                # ToolExecutionCompletedEvent for listeners.
+                for malformed in response.malformed_tool_calls:
+                    error_result = _truncate_tool_result(
+                        malformed.to_tool_result(),
+                        budget.max_tool_output_chars,
+                    )
+                    state.messages.append(Message.user(error_result.content))
+                    yield ToolExecutionCompletedEvent(
+                        run_id=run_id,
+                        turn=run_turns,
+                        tool_name=malformed.name,
+                        result=error_result,
                     )
 
                 # Every tool call in this turn now has a matching ToolResultBlock!

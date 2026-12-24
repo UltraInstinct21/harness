@@ -296,6 +296,13 @@ class TerminalRenderer:
             ("/help", "Show commands and keybindings"),
             ("/model [name]", "Show or switch the active model (e.g. provider/model)"),
             ("/new", "Start a fresh conversation and reset session usage"),
+            ("/sessions", "List saved workspace sessions"),
+            ("/resume [id]", "Resume latest session or unique ID prefix"),
+            ("/export [path]", "Save active history to a new JSONL file"),
+            ("/tree", "Show session entries and branches"),
+            ("/branch <id>", "Fork at an entry without changing files"),
+            ("/branches", "List branch tips"),
+            ("/switch <id>", "Switch to a branch tip"),
             ("/tools", "List available tools"),
             ("/usage", "Show cumulative token usage and tool counts"),
             (

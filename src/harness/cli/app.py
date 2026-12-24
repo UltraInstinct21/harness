@@ -4,6 +4,7 @@ import asyncio
 import os
 import sys
 from collections.abc import Mapping
+from functools import partial
 from pathlib import Path
 from typing import Annotated, cast
 
@@ -11,7 +12,7 @@ import typer
 from dotenv import load_dotenv
 from pydantic import SecretStr
 
-from harness.agent import Agent, AgentConfig, ExecutionBudget
+from harness.agent import Agent, AgentConfig, AgentState, ExecutionBudget
 from harness.cli.commands import VALID_PERMISSION_MODES
 from harness.cli.headless import (
     EXIT_CANCELLED,
@@ -20,10 +21,12 @@ from harness.cli.headless import (
     run_headless,
 )
 from harness.cli.render import TerminalRenderer
+from harness.cli.sessions import Conversation, select
 from harness.cli.tui import HarnessTUI
 from harness.permissions import PermissionMode, PermissionPolicy
 from harness.provider import ProviderConfig, create_default_registry
 from harness.runtime import LocalRuntime
+from harness.session import JsonlSessionStore, SessionError
 from harness.tools import ToolRegistry, register_builtin_tools
 
 _API_KEY_ENV: dict[str, str] = {
@@ -101,6 +104,15 @@ def resolve_provider_and_model(
 
 @app.command()
 def cli(
+    continue_session: Annotated[
+        bool, typer.Option("--continue", help="Resume the latest workspace session.")
+    ] = False,
+    session: Annotated[
+        str | None,
+        typer.Option(
+            "--session", help="Resume a workspace session by ID or unique prefix."
+        ),
+    ] = None,
     prompt: Annotated[
         str | None,
         typer.Option(
@@ -169,14 +181,14 @@ def cli(
 
     output_fmt = output.strip().lower()
     if output_fmt not in ("text", "jsonl"):
-        renderer.render_error(
-            f"Invalid --output {output!r}. Choose 'text' or 'jsonl'."
-        )
+        renderer.render_error(f"Invalid --output {output!r}. Choose 'text' or 'jsonl'.")
         raise typer.Exit(code=EXIT_ERROR)
 
     raw_mode = (
-        permission_mode or os.environ.get("PERMISSION_MODE") or "workspace"
-    ).strip().lower()
+        (permission_mode or os.environ.get("PERMISSION_MODE") or "workspace")
+        .strip()
+        .lower()
+    )
     if raw_mode not in VALID_PERMISSION_MODES:
         renderer.render_error(
             f"Invalid permission mode {raw_mode!r}. "
@@ -185,17 +197,40 @@ def cli(
         raise typer.Exit(code=EXIT_ERROR)
     mode = cast(PermissionMode, raw_mode)
 
+    workspace_path = (workspace or Path.cwd()).resolve()
+    store = JsonlSessionStore.for_workspace(
+        workspace_path,
+        secrets=tuple(
+            os.environ.get(name, "").strip() for name in _API_KEY_ENV.values()
+        ),
+    )
     try:
+        if continue_session and session is not None:
+            raise SessionError("Choose either --continue or --session.")
+        if session is not None and not session.strip():
+            raise SessionError("A session ID is required.")
+        tree = (
+            select(store, session or "")
+            if continue_session or session is not None
+            else None
+        )
+        conversation = Conversation(store, workspace_path, tree)
+        state = tree.resume() if tree else AgentState()
+        saved = conversation.model
+        if saved and not model:
+            model = saved.model
+            provider = provider or saved.provider
+        elif saved and model and not provider and "/" not in model:
+            provider = saved.provider
         provider_name, model_id, api_key = resolve_provider_and_model(
             model_arg=model,
             provider_arg=provider,
             env=os.environ,
         )
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         renderer.render_error(str(exc))
         raise typer.Exit(code=EXIT_ERROR) from exc
 
-    workspace_path = (workspace if workspace is not None else Path.cwd()).resolve()
     try:
         runtime = LocalRuntime(workspace_path)
     except ValueError as exc:
@@ -221,6 +256,7 @@ def cli(
             headless_prompt = piped
 
     if headless_prompt is not None:
+
         async def _run_once() -> int:
             policy = PermissionPolicy(mode=mode, approval_handler=None)
             agent = Agent(
@@ -233,20 +269,37 @@ def cli(
                 tools=tools,
                 permission_policy=policy,
             )
+            conversation.prepare(state, provider_name, model_id)
             async with model_provider:
                 return await run_headless(
                     agent,
                     headless_prompt,
+                    state=state,
+                    conversation=conversation,
                     output_format=cast(OutputFormat, output_fmt),
                 )
 
         try:
             code = asyncio.run(_run_once())
+        except (SessionError, OSError) as exc:
+            renderer.render_error(f"Session error: {exc}")
+            code = EXIT_ERROR
         except KeyboardInterrupt:
             code = EXIT_CANCELLED
         raise typer.Exit(code=code)
 
+    factories = {
+        name: partial(
+            registry.create, ProviderConfig(provider=name, api_key=SecretStr(key))
+        )
+        for name, env_name in _API_KEY_ENV.items()
+        if (key := os.environ.get(env_name, "").strip())
+    }
     tui = HarnessTUI(
+        provider_factories=factories,
+        conversation=conversation,
+        state=state,
+        history_secrets=store.secrets,
         provider=model_provider,
         provider_name=provider_name,
         model_id=model_id,
