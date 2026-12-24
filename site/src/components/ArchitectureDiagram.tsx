@@ -15,10 +15,10 @@ export function ArchitectureDiagram() {
             <span className="arch-layer-path mono">src/harness/cli/</span>
           </div>
           <p className="arch-layer-desc">
-            Typer flags, pinned-bar Prompt Toolkit TUI, off-screen Rich ANSI
-            rendering, inline <code>Future</code> approvals, slash commands, and
-            headless <code>text</code> / <code>jsonl</code> modes. Strictly
-            isolated: zero UI imports in Layers 1 to 4.
+            The interactive TUI and headless runner share a recorder in{" "}
+            <code>cli/sessions.py</code>. It writes agent events as typed records
+            through <code>harness.session</code> and restores the selected branch
+            as <code>AgentState</code> before the next run.
           </p>
         </div>
 
@@ -141,7 +141,7 @@ export function ArchitectureDiagram() {
       </div>
 
       <figcaption className="diagram-caption">
-        Five-layer architecture after Stage 7. Terminal UI dependencies (Typer,
+        Five-layer architecture after Stage 8. Terminal UI dependencies (Typer,
         Rich, Prompt Toolkit) stay strictly inside Layer 5, verified by an
         automated import-boundary test.
       </figcaption>

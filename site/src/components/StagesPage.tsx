@@ -74,9 +74,9 @@ export function StagesPage({
         </ul>
 
         <div className="sidebar-note">
-          <div className="sidebar-note-title mono">Next: Stage 8</div>
+          <div className="sidebar-note-title mono">Next: Stage 9</div>
           <p className="sidebar-note-body">
-            Append-only JSONL session persistence, resumption, and branching.
+            Fit the selected conversation into the model’s context window with summaries.
           </p>
         </div>
       </aside>
@@ -119,7 +119,7 @@ export function StagesPage({
 
         <h2 className="section-heading">Code at this stage</h2>
         <p>
-          Verbatim source and test snapshots from the end of{" "}
+          Verbatim file snapshots from the end of{" "}
           {chapter.chapterNumber}.
         </p>
 

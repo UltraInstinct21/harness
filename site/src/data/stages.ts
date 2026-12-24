@@ -5194,7 +5194,7 @@ agent = Agent(
   },
   {
     id: "chapter-9-tui-and-headless-cli",
-    chapterNumber: "Part 9 (Current)",
+    chapterNumber: "Part 9",
     title: "Monochrome TUI, slash commands, and headless CLI",
     tagline:
       "Replace the bare input() loop with a pinned-bar dark monochrome TUI, live Markdown rendering, slash autocomplete, and automation-ready text/JSONL headless execution.",
@@ -5680,6 +5680,644 @@ def _build_application(self) -> Application[int]:
     if not api_key:
         raise ValueError(f"Environment variable {key_var} is required for provider {provider_name!r}.")
     return provider_name, model_id, api_key`,
+      },
+    ],
+  },
+  {
+    id: "chapter-10-session-persistence",
+    chapterNumber: "Part 10 (Current)",
+    title: "Session persistence and conversation branching",
+    tagline: "Close the terminal, resume a saved conversation and try a second approach from an earlier prompt.",
+    testCount: 263,
+    goal: "Restore the selected conversation after a restart without running any of its tools again.",
+    summary:
+      "Stage 8 gives the TUI and headless CLI a shared JSONL log per session. The first prompt creates the log. Each new record points to its parent, so two answers can share the same question. The CLI rebuilds the selected path before it hands control back to the agent.",
+    whatWasBuilt: [
+      "Resume the latest session in this workspace with harness --continue or /resume. Use /sessions to find an ID, then harness --session ID or /resume ID to choose a specific session.",
+      "Try two designs. Ask for a cache recommendation, use /tree to find the question’s entry ID, then run /branch ID and ask for an embedded option. Use /branches and /switch ID to revisit the first answer.",
+      "Save the selected path with /export review.jsonl. The export includes metadata and tool records. It refuses to overwrite an existing file.",
+      "Use /new to clear the transcript, usage and temporary approvals. The old session stays on disk, and the next prompt starts a new log.",
+    ],
+    keyLearnings: [
+      {
+        title: "One file can hold several conversations",
+        detail: "The session ID selects a file. An entry ID selects a point inside it. Walking parent IDs from a tip to the root and reversing the result gives the model one chronological history.",
+      },
+      {
+        title: "A complete record can belong to an incomplete turn",
+        detail: "A newline closes a JSONL record. Replay waits for a matching result for every tool call before restoring the exchange. A partial result still counts toward historical usage.",
+      },
+      {
+        title: "Two JSONL formats serve different readers",
+        detail: "Headless --output jsonl streams live events for scripts. The session store saves versioned records for replay and leaves out partial text deltas.",
+      },
+    ],
+    limitationsAtStage: [
+      "Branches share the working directory. Switching branches leaves file edits in place, even when replay omits an interrupted tool exchange.",
+      "Logs and exports are plaintext. Filtering can miss secrets in prompts, source files and tool output. Review exports before sharing.",
+      "The store uses local POSIX locks. Loading a long session scans the file, and synchronous writes can delay the TUI on slow disks.",
+      "Credentials, system instructions and temporary approvals must be supplied again when needed.",
+    ],
+    bridgeToNext: "A saved branch can grow beyond the model’s context window. Stage 9 will compact older messages while preserving the original history on disk.",
+    relatedDeepDive: {
+      id: "session-replay",
+      label: "How one JSONL log restores a conversation branch",
+    },
+    files: [
+      {
+        path: "src/harness/session/base.py",
+        language: "python",
+        change: "added",
+        summary: "The storage contract shared by both CLI modes.",
+        code: `"""Storage boundary used by interactive and headless clients."""
+
+from typing import Protocol
+
+from harness.agent import AgentState
+from harness.session.models import Metadata, SessionEntry, SessionTree
+from harness.types import Message
+
+
+class SessionStore(Protocol):
+    def create(self, metadata: Metadata) -> SessionTree: ...
+    def append(self, session_id: str, entry: SessionEntry) -> None: ...
+    def load(self, session_id: str) -> SessionTree: ...
+    def list_sessions(self) -> list[str]: ...
+    def resume(self, session_id: str, leaf: str | None = None) -> AgentState: ...
+    def reconstruct_messages(
+        self, session_id: str, leaf: str | None = None
+    ) -> list[Message]: ...
+    def branch(self, session_id: str, parent: str) -> SessionTree: ...
+    def switch(self, session_id: str, leaf: str) -> SessionTree: ...`,
+      },
+      {
+        path: "src/harness/session/models.py",
+        language: "python",
+        change: "added",
+        summary: "Versioned entries, branch selection and replay of complete tool exchanges.",
+        code: `"""Versioned records and iterative traversal of immutable conversation history."""
+
+from datetime import UTC, datetime
+from typing import Annotated, Literal
+from uuid import uuid4
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter
+
+from harness.agent import AgentState, StopReason
+from harness.types import Message, ToolCallBlock, ToolResultBlock, Usage
+
+Id = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+
+
+class Record(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class Model(Record):
+    provider: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+
+
+class Metadata(Model):
+    workspace: str
+
+
+class Outcome(Record):
+    run_id: Id
+    reason: StopReason | Literal["failed", "cancelled"]
+
+
+class Entry(Record):
+    schema_version: Literal[1] = 1
+    id: Id = Field(default_factory=lambda: uuid4().hex)
+    parent_id: Id | None
+    timestamp: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class Root(Entry):
+    type: Literal["session"] = "session"
+    parent_id: None = None
+    data: Metadata
+
+
+class MessageEntry(Entry):
+    type: Literal["message"] = "message"
+    data: Message
+
+
+class ModelChange(Entry):
+    type: Literal["model"] = "model"
+    data: Model
+
+
+class UsageEntry(Entry):
+    type: Literal["usage"] = "usage"
+    data: Usage
+
+
+class RunEnd(Entry):
+    type: Literal["run_end"] = "run_end"
+    data: Outcome
+
+
+class Compaction(Entry):
+    type: Literal["compaction"] = "compaction"
+    data: str
+
+
+class Marker(Entry):
+    type: Literal["branch", "switch", "turn"]
+    data: None = None
+
+
+SessionEntry = Annotated[
+    Root | MessageEntry | ModelChange | UsageEntry | RunEnd | Compaction | Marker,
+    Field(discriminator="type"),
+]
+adapter = TypeAdapter(SessionEntry)
+
+
+class SessionError(ValueError):
+    """A storage or navigation error suitable for display in the CLI."""
+
+
+class SessionTree:
+    def __init__(self, root: Root):
+        self.root = root
+        self.entries: dict[str, SessionEntry] = {root.id: root}
+        self.active = root.id
+        self.leaves = {root.id}
+
+    def add(self, entry: SessionEntry) -> None:
+        if entry.id in self.entries or entry.parent_id not in self.entries:
+            raise SessionError("Duplicate entry or missing parent.")
+        if self.entries[entry.parent_id].type == "switch":
+            raise SessionError("A switch is not a conversation entry.")
+        self.entries[entry.id] = entry
+        if entry.type == "switch":
+            self.active = entry.parent_id
+        else:
+            self.leaves.discard(entry.parent_id)
+            self.leaves.add(entry.id)
+            self.active = entry.id
+
+    def path(self, leaf: str | None = None) -> list[SessionEntry]:
+        key = self.active if leaf is None else leaf
+        if key not in self.entries:
+            raise SessionError("Unknown entry.")
+        result = []
+        while key is not None:
+            entry = self.entries[key]
+            result.append(entry)
+            key = entry.parent_id
+        result.reverse()
+        return result
+
+    def model(self) -> Model:
+        for entry in reversed(self.path()):
+            if isinstance(entry, (Root, ModelChange)):
+                return Model(provider=entry.data.provider, model=entry.data.model)
+        raise SessionError("Missing session metadata.")
+
+    def resume(self, leaf: str | None = None) -> AgentState:
+        """Restore only complete tool exchanges. Never dispatch a tool on load."""
+        state = AgentState(session_id=self.root.id)
+        pending: set[str] = set()
+        exchange: list[Message] = []
+        for entry in self.path(leaf):
+            if isinstance(entry, UsageEntry):
+                state.record_usage(entry.data)
+            elif entry.type == "turn":
+                state.turns += 1
+            elif isinstance(entry, MessageEntry):
+                msg = entry.data
+                if msg.role != "tool" and any(
+                    isinstance(block, ToolResultBlock) for block in msg.content
+                ):
+                    raise SessionError("Unexpected tool result in message.")
+                if msg.role == "tool":
+                    if (
+                        len(msg.content) != 1
+                        or not isinstance(result := msg.content[0], ToolResultBlock)
+                        or result.tool_call_id not in pending
+                    ):
+                        raise SessionError("Unmatched tool result in session.")
+                    pending.remove(result.tool_call_id)
+                    state.tool_calls_executed += 1
+                    exchange.append(msg)
+                    if not pending:
+                        state.messages.extend(exchange)
+                        exchange = []
+                    continue
+                pending.clear()
+                exchange = []
+                calls = [
+                    block.id
+                    for block in msg.content
+                    if isinstance(block, ToolCallBlock)
+                ]
+                if calls:
+                    if msg.role != "assistant" or len(set(calls)) != len(calls):
+                        raise SessionError("Invalid tool calls in session.")
+                    pending.update(calls)
+                    exchange.append(msg)
+                else:
+                    state.messages.append(msg)
+        return state`,
+      },
+      {
+        path: "src/harness/session/jsonl.py",
+        language: "python",
+        change: "added",
+        summary: "Workspace directories, locked writes and interrupted record recovery.",
+        code: `"""Local POSIX JSONL store. A newline commits a record."""
+
+import fcntl
+import hashlib
+import json
+import os
+import re
+from pathlib import Path
+from typing import BinaryIO
+
+from pydantic import ValidationError
+
+from harness.agent import AgentState
+from harness.session.models import (
+    Marker,
+    Metadata,
+    Root,
+    SessionEntry,
+    SessionError,
+    SessionTree,
+    adapter,
+)
+from harness.session.redaction import redact, redact_text
+from harness.types import Message
+
+_ID = re.compile("[0-9a-f]{32}")
+
+
+class JsonlSessionStore:
+    def __init__(self, directory: Path, *, secrets: tuple[str, ...] = ()):
+        self.directory = directory
+        self.secrets = secrets
+        # Cache only the last writer's index, never a tree exposed to callers.
+        self._index: tuple[tuple[int, ...], dict[str, str]] | None = None
+
+    @staticmethod
+    def _stamp(file: BinaryIO) -> tuple[int, ...]:
+        stat = os.fstat(file.fileno())
+        return (
+            stat.st_dev,
+            stat.st_ino,
+            stat.st_size,
+            stat.st_mtime_ns,
+            stat.st_ctime_ns,
+        )
+
+    @classmethod
+    def for_workspace(cls, workspace: Path, *, secrets: tuple[str, ...] = ()):
+        base = Path(
+            os.environ.get("HARNESS_SESSION_DIR")
+            or Path.home() / ".harness" / "sessions"
+        )
+        key = hashlib.sha256(os.fsencode(workspace.resolve())).hexdigest()
+        return cls(base / key, secrets=secrets)
+
+    def _path(self, session_id: str) -> Path:
+        if not _ID.fullmatch(session_id):
+            raise SessionError("Invalid session ID.")
+        return self.directory / f"{session_id}.jsonl"
+
+    def list_sessions(self) -> list[str]:
+        files = [
+            p
+            for p in self.directory.glob("*.jsonl")
+            if _ID.fullmatch(p.stem)
+            and not p.is_symlink()
+            and p.is_file()
+            and p.stat().st_size
+        ]
+        return [
+            p.stem
+            for p in sorted(
+                files, key=lambda p: (p.stat().st_mtime_ns, p.name), reverse=True
+            )
+        ]
+
+    def _encode(self, entry: SessionEntry) -> bytes:
+        obj = entry.model_dump(mode="json")
+        if entry.type == "message":
+            for block in obj["data"]["content"]:
+                for key in ("text", "content", "arguments"):
+                    if key in block:
+                        block[key] = redact(block[key], self.secrets)
+        elif entry.type in ("session", "model"):
+            obj["data"]["model"] = redact_text(obj["data"]["model"], self.secrets)
+        elif entry.type == "compaction":
+            obj["data"] = redact_text(obj["data"], self.secrets)
+        try:
+            return adapter.validate_python(obj).model_dump_json().encode() + b"\\n"
+        except ValidationError as exc:
+            raise SessionError("Cannot serialize session record.") from exc
+
+    def create(self, metadata: Metadata) -> SessionTree:
+        root = Root(data=metadata)
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with os.fdopen(
+            os.open(self._path(root.id), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
+            "wb",
+        ) as file:
+            fcntl.flock(file, fcntl.LOCK_EX)
+            file.write(self._encode(root))
+            file.flush()
+            os.fsync(file.fileno())
+        return self.load(root.id)
+
+    @staticmethod
+    def _read(file: BinaryIO, session_id: str, *, repair: bool = False) -> SessionTree:
+        tree = None
+        for number, line in enumerate(file, 1):
+            if not line.endswith(b"\\n"):
+                if repair:
+                    file.truncate(file.tell() - len(line))
+                break
+            try:
+                obj = json.loads(line)
+                if (
+                    not isinstance(obj, dict)
+                    or not {"schema_version", "timestamp", "id", "parent_id", "data"}
+                    <= obj.keys()
+                ):
+                    raise SessionError(f"Invalid session record on line {number}.")
+                if obj["schema_version"] != 1:
+                    raise SessionError(f"Unsupported schema version on line {number}.")
+                entry = adapter.validate_python(obj)
+            except (ValidationError, json.JSONDecodeError, UnicodeError) as exc:
+                raise SessionError(f"Invalid session record on line {number}.") from exc
+            if tree is None:
+                if not isinstance(entry, Root) or entry.id != session_id:
+                    raise SessionError("Invalid session root.")
+                tree = SessionTree(entry)
+            else:
+                tree.add(entry)
+        if tree is None:
+            raise SessionError("Session has no complete metadata record.")
+        return tree
+
+    def _open(self, session_id: str, *, write: bool = False) -> BinaryIO:
+        try:
+            fd = os.open(
+                self._path(session_id),
+                os.O_NOFOLLOW | (os.O_RDWR if write else os.O_RDONLY),
+            )
+        except FileNotFoundError as exc:
+            raise SessionError("Session not found in this workspace.") from exc
+        return os.fdopen(fd, "r+b" if write else "rb")
+
+    def load(self, session_id: str) -> SessionTree:
+        with self._open(session_id) as file:
+            fcntl.flock(file, fcntl.LOCK_SH)
+            return self._read(file, session_id)
+
+    def append(self, session_id: str, entry: SessionEntry) -> None:
+        line = self._encode(entry)
+        with self._open(session_id, write=True) as file:
+            fcntl.flock(file, fcntl.LOCK_EX)
+            index: dict[str, str]
+            cached = self._index
+            if cached and cached[0] == self._stamp(file):
+                index = cached[1]
+            else:
+                tree = self._read(file, session_id, repair=True)
+                index = {key: item.type for key, item in tree.entries.items()}
+            if entry.id in index or entry.parent_id not in index:
+                raise SessionError("Duplicate entry or missing parent.")
+            if index[entry.parent_id] == "switch":
+                raise SessionError("A switch is not a conversation entry.")
+            file.seek(0, os.SEEK_END)
+            file.write(line)
+            file.flush()
+            os.fsync(file.fileno())
+            index[entry.id] = entry.type
+            self._index = self._stamp(file), index
+
+    def branch(self, session_id: str, parent: str) -> SessionTree:
+        marker = Marker(type="branch", parent_id=parent)
+        self.append(session_id, marker)
+        tree = self.load(session_id)
+        tree.active = marker.id
+        return tree
+
+    def switch(self, session_id: str, leaf: str) -> SessionTree:
+        self.append(session_id, Marker(type="switch", parent_id=leaf))
+        tree = self.load(session_id)
+        tree.active = leaf
+        return tree
+
+    def resume(self, session_id: str, leaf: str | None = None) -> AgentState:
+        return self.load(session_id).resume(leaf)
+
+    def reconstruct_messages(
+        self, session_id: str, leaf: str | None = None
+    ) -> list[Message]:
+        return self.resume(session_id, leaf).messages`,
+      },
+      {
+        path: "src/harness/session/redaction.py",
+        language: "python",
+        change: "added",
+        summary: "Filtering for saved content and prompt history.",
+        code: `"""Credential filtering for durable CLI history."""
+
+import re
+
+_CREDENTIAL = re.compile(
+    r"(?i)(?:authorization|(?:[\\w-]+[_-])?api[_-]?key|access[_-]?token|password|secret)"
+)
+_ASSIGNMENT = re.compile(
+    r"""(?i)(\\b(?:authorization|[\\w-]*api[_-]?key|access[_-]?token|password|secret)["']?\\s*[:=]\\s*["']?)(?:bearer\\s+|basic\\s+)?[^\\s"',}]+"""
+)
+_AUTH_HEADER = re.compile(r"""(?i)(\\bauthorization["']?\\s*[:=]\\s*["']?)[^\\r\\n"']+""")
+_BEARER = re.compile(r"(?i)\\bBearer\\s+\\S+|\\bsk-[\\w-]{12,}")
+
+
+def redact_text(value: str, secrets: tuple[str, ...] = ()) -> str:
+    """Best effort protection for pasted credentials and local provider keys."""
+    for secret in secrets:
+        if secret:
+            value = value.replace(secret, "[redacted]")
+    value = _AUTH_HEADER.sub(r"\\1[redacted]", value)
+    return _BEARER.sub("[redacted]", _ASSIGNMENT.sub(r"\\1[redacted]", value))
+
+
+def redact(value: object, secrets: tuple[str, ...]) -> object:
+    if isinstance(value, dict):
+        return {
+            k: "[redacted]" if _CREDENTIAL.fullmatch(k) else redact(v, secrets)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [redact(v, secrets) for v in value]
+    if isinstance(value, str):
+        return redact_text(value, secrets)
+    return value`,
+      },
+      {
+        path: "src/harness/cli/sessions.py",
+        language: "python",
+        change: "added",
+        summary: "Recording agent events, resolving IDs and exporting a branch.",
+        code: `"""Translate agent events into durable records without storing provider configuration."""
+
+import os
+from pathlib import Path
+
+from harness.agent import AgentEvent, AgentState
+from harness.session import (
+    Marker,
+    MessageEntry,
+    Metadata,
+    Model,
+    ModelChange,
+    Outcome,
+    RunEnd,
+    SessionEntry,
+    SessionError,
+    SessionStore,
+    SessionTree,
+    UsageEntry,
+)
+from harness.types import ToolCallBlock, ToolResultBlock
+
+
+def resolve_id(prefix: str, ids: list[str]) -> str:
+    matches = [key for key in ids if key.startswith(prefix)]
+    if len(matches) != 1:
+        raise SessionError("Ambiguous ID." if matches else "No matching ID.")
+    return matches[0]
+
+
+def select(store: SessionStore, prefix: str = "") -> SessionTree:
+    ids = store.list_sessions()
+    if not ids:
+        raise SessionError("No saved sessions in this workspace.")
+    return store.load(resolve_id(prefix, ids) if prefix else ids[0])
+
+
+class Conversation:
+    """Each writer follows its own tip, even when another process appends."""
+
+    def __init__(
+        self, store: SessionStore, workspace: Path, tree: SessionTree | None = None
+    ):
+        self.store = store
+        self.workspace = str(workspace)
+        self.session_id = tree.root.id if tree else None
+        self.tip = tree.active if tree else None
+        self.model = tree.model() if tree else None
+        if tree and tree.root.data.workspace != self.workspace:
+            raise SessionError("Session belongs to another workspace.")
+
+    def tree(self) -> SessionTree:
+        if not self.session_id:
+            raise SessionError("Send a prompt first or use /resume.")
+        tree = self.store.load(self.session_id)
+        if self.tip:
+            tree.active = self.tip
+        return tree
+
+    def _append(self, entry: SessionEntry) -> None:
+        assert self.session_id is not None
+        self.store.append(self.session_id, entry)
+        self.tip = entry.id
+
+    def prepare(self, state: AgentState, provider: str, model: str) -> None:
+        current = Model(provider=provider, model=model)
+        if not self.session_id:
+            tree = self.store.create(
+                Metadata(workspace=self.workspace, provider=provider, model=model)
+            )
+            self.tip = self.session_id = tree.root.id
+        elif current != self.model:
+            self._append(ModelChange(parent_id=self.tip, data=current))
+        state.session_id = self.session_id
+        self.model = current
+
+    def record(self, event: AgentEvent, state: AgentState) -> None:
+        match event.type:
+            case "run_started" | "message_completed" | "tool_execution_completed":
+                self._append(MessageEntry(parent_id=self.tip, data=state.messages[-1]))
+            case "turn_started":
+                self._append(Marker(parent_id=self.tip, type="turn"))
+            case "usage_updated":
+                self._append(UsageEntry(parent_id=self.tip, data=event.turn_usage))
+            case "run_completed" | "run_failed" | "run_cancelled":
+                reason = (
+                    event.stop_reason
+                    if event.type == "run_completed"
+                    else ("failed" if event.type == "run_failed" else "cancelled")
+                )
+                self._append(
+                    RunEnd(
+                        parent_id=self.tip,
+                        data=Outcome(run_id=event.run_id, reason=reason),
+                    )
+                )
+
+    def export(self, path: Path) -> None:
+        tree = self.tree()
+        with os.fdopen(
+            os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
+            "w",
+            encoding="utf-8",
+        ) as file:
+            for entry in tree.path():
+                file.write(entry.model_dump_json() + "\\n")
+
+
+def describe(entry: SessionEntry) -> str:
+    if isinstance(entry, MessageEntry):
+        msg = entry.data
+        detail = " ".join(msg.text.split())[:60]
+        for block in msg.content:
+            if isinstance(block, ToolCallBlock):
+                detail += f" → {block.name}"
+            elif isinstance(block, ToolResultBlock):
+                detail += f" result {block.tool_call_id}"
+        return f"{msg.role} {detail}"
+    if isinstance(entry, ModelChange):
+        return f"model {entry.data.model}"
+    if isinstance(entry, RunEnd):
+        return entry.data.reason
+    return entry.type
+
+
+def tree_lines(tree: SessionTree, *, leaves_only: bool = False) -> list[str]:
+    children: dict[str, list[str]] = {}
+    for entry in tree.entries.values():
+        if entry.parent_id and entry.type != "switch":
+            children.setdefault(entry.parent_id, []).append(entry.id)
+    stack = [(tree.root.id, "", "")]
+    lines = []
+    while stack:
+        key, prefix, connector = stack.pop()
+        if not leaves_only or key in tree.leaves:
+            label = "*" if key == tree.active else " "
+            fork = "" if leaves_only else prefix + connector
+            lines.append(f"{label} {fork}{key[:12]}  {describe(tree.entries[key])}")
+        child_ids = children.get(key, [])
+        if len(child_ids) == 1:
+            stack.append((child_ids[0], prefix, connector))
+        else:
+            for i, child in reversed(list(enumerate(child_ids))):
+                last = i == len(child_ids) - 1
+                indent = prefix + (
+                    "│ " if connector == "├ " else "  " if connector else ""
+                )
+                stack.append((child, indent, "└ " if last else "├ "))
+    return lines`,
       },
     ],
   },

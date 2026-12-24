@@ -497,9 +497,9 @@ assert raw_stream.closed is True`,
       },
       {
         id: "coverage-inventory",
-        heading: "Scaling from 27 Stage 2 tests to 247 tests across 15 suites",
+        heading: "Scaling from 27 Stage 2 tests to 263 tests across 16 suites",
         paragraphs: [
-          "Configured with pytest-asyncio (`asyncio_mode = 'auto'` and `asyncio_default_fixture_loop_scope = 'function'` in pyproject.toml), the full test suite now runs 247 deterministic tests in 1.38 seconds without a single live API call:",
+          "Configured with pytest-asyncio (`asyncio_mode = 'auto'` and `asyncio_default_fixture_loop_scope = 'function'` in pyproject.toml), the full test suite now runs 263 deterministic tests without a single live API call:",
         ],
         table: {
           headers: ["Suite", "Count", "Scenarios Verified"],
@@ -531,8 +531,13 @@ assert raw_stream.closed is True`,
             ],
             [
               "tests/test_cli.py",
-              "10 tests",
-              "ANSI escape sanitization, provider/model slug resolution, all 7 slash commands, SlashCommandCompleter & SlashAutoSuggest, dark monochrome Markdown ANSI output, HarnessTUI live streaming, headless text/jsonl + exit codes, Typer flags, and zero-UI-imports library boundary enforcement.",
+              "15 tests",
+              "TUI rendering, headless output, import isolation, restart, workspace selection, branch navigation, history filtering and storage failures.",
+            ],
+            [
+              "tests/test_sessions.py",
+              "11 tests",
+              "Record validation, interrupted writes, concurrent appends, export isolation, redaction, tool replay and a 1,100-message chain.",
             ],
             [
               "tests/test_sse.py",
@@ -1261,6 +1266,113 @@ finally:
             ],
           ],
         },
+      },
+    ],
+  },
+  {
+    id: "session-replay",
+    title: "How one JSONL log restores a conversation branch",
+    subtitle: "Follow two answers to the same prompt through a restart, then see what happens when a tool stops halfway.",
+    readingTime: "4 min read",
+    sourceFiles: [
+      "src/harness/session/models.py",
+      "src/harness/session/jsonl.py",
+      "src/harness/cli/sessions.py",
+      "tests/test_sessions.py",
+    ],
+    lead: "Ask for a cache and get Redis. Fork at the question and try SQLite. Both answers are now in the same file. After a restart, how does the agent know which one you picked?",
+    sections: [
+      {
+        id: "parent-links",
+        heading: "Follow the parents of the selected answer",
+        paragraphs: [
+          "Reading every message in file order would put two competing answers into the next request. Instead, each record has an ID and a parent. SessionTree.path() walks from the active entry back to the root, then reverses the list. The two answers share one question.",
+          "Here is the log in append order with short labels for the IDs. A leaf is the end of a branch. Watch what happens to the leaves in the final row.",
+        ],
+        table: {
+          headers: ["Record", "Parent", "Active", "Leaves"],
+          rows: [
+            ["S · session", "None", "S", "S"],
+            ["Q · Pick a cache", "S", "Q", "Q"],
+            ["A · Redis", "Q", "A", "A"],
+            ["B · branch", "Q", "B", "A, B"],
+            ["C · SQLite", "B", "C", "A, C"],
+            ["D · switch to Redis", "A", "A", "A, C"],
+          ],
+        },
+        callout: {
+          kind: "invariant",
+          title: "Switching preserves the branch list",
+          body: "A switch marker makes its parent active. It never becomes a leaf, so revisiting Redis ten times still leaves just two choices in /branches.",
+        },
+      },
+      {
+        id: "restart-example",
+        heading: "Reopen the store without a provider",
+        paragraphs: [
+          "Run this example with uv run python from the repository root. A temporary directory keeps the example separate from your CLI sessions. The final assertions read both answers from a fresh store instance.",
+        ],
+        code: {
+          title: "Two branches, one saved selection",
+          language: "python",
+          code: `from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from harness.session import JsonlSessionStore, MessageEntry, Metadata
+from harness.types import Message
+
+with TemporaryDirectory() as directory:
+    store = JsonlSessionStore(Path(directory))
+    root = store.create(
+        Metadata(workspace=directory, provider="openai", model="example")
+    ).root
+    question = MessageEntry(parent_id=root.id, data=Message.user("Pick a cache."))
+    store.append(root.id, question)
+
+    first = MessageEntry(parent_id=question.id, data=Message.assistant("Redis"))
+    store.append(root.id, first)
+    fork = store.branch(root.id, question.id)
+    second = MessageEntry(parent_id=fork.active, data=Message.assistant("SQLite"))
+    store.append(root.id, second)
+
+    assert store.load(root.id).leaves == {first.id, second.id}
+    store.switch(root.id, first.id)
+    reopened = JsonlSessionStore(Path(directory))
+    assert [m.text for m in reopened.resume(root.id).messages] == [
+        "Pick a cache.", "Redis"
+    ]
+    assert reopened.resume(root.id, second.id).messages[-1].text == "SQLite"`,
+        },
+      },
+      {
+        id: "recovering-a-write",
+        heading: "Recover from a partial write",
+        paragraphs: [
+          "The CLI stores sessions under ~/.harness/sessions/ in a directory named for the SHA-256 hash of the resolved workspace path. HARNESS_SESSION_DIR changes the base directory. Moving the project changes which sessions appear in /sessions.",
+          "A writer holds an exclusive file lock while it checks the parent, appends a line, flushes and calls fsync. Each running CLI remembers its own last entry. Two terminals continuing the same prompt can therefore create siblings even though their writes happen one at a time.",
+          "If the process dies halfway through a line, readers ignore the unterminated tail. The next writer trims it before appending. A malformed line ending in a newline raises an error because silently discarding it could break later parent links.",
+        ],
+      },
+      {
+        id: "recovering-an-exchange",
+        heading: "Recover from a partial tool exchange",
+        paragraphs: [
+          "Suppose the assistant requests two edits. The first result reaches disk, then the process stops. Every saved line is valid, but sending that assistant message back to the provider would leave the second call unanswered.",
+          "SessionTree.resume() buffers the assistant message and its results. Each matching result removes one pending call ID. Only an empty pending set releases the exchange into the restored messages. The first result still counts toward historical tool usage.",
+        ],
+        callout: {
+          kind: "trap",
+          title: "Check the workspace before retrying",
+          body: "Resume never runs a tool. Either edit may already have changed a file, even if its result never reached the log. Inspect the working tree before asking for the same change again.",
+        },
+      },
+      {
+        id: "export-scope",
+        heading: "Choose what to share",
+        paragraphs: [
+          "Use /export review.jsonl to write the selected ancestry to a new file. In the example, exporting after the switch includes the question and Redis. The SQLite answer stays in the original session.",
+          "An export can include tool outputs and interrupted exchanges that replay omits. Credential filtering covers known patterns and configured keys, but arbitrary source text can contain secrets. Read the plaintext file before sharing it.",
+        ],
       },
     ],
   },

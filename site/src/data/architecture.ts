@@ -21,11 +21,30 @@ export const MODULES: ModuleSpec[] = [
     layer: "Layer 5: Terminal UI & Headless CLI",
     visibility: "CLI Consumer",
     responsibilities: [
-      "Typer entry point (app.py) handling flags (--prompt, --model, --provider, --workspace, --permission-mode, --output, --system, --max-turns), OpenRouter slug resolution, and piped stdin detection.",
-      "Full-screen monochrome HarnessTUI (tui.py) built on prompt_toolkit.Application with pinned bottom bar, live off-screen Rich ANSI Markdown (render.py + theme.py), 7 slash commands with autocomplete/auto-suggest (commands.py), inline asyncio.Future approvals, and per-turn Ctrl+C cancellation.",
+      "Typer entry point (app.py) handling flags (--prompt, --model, --provider, --workspace, --permission-mode, --output, --system, --max-turns, --continue, --session), OpenRouter slug resolution, and piped stdin detection.",
+      "Full-screen monochrome HarnessTUI (tui.py) built on prompt_toolkit.Application with pinned bottom bar, live off-screen Rich ANSI Markdown (render.py + theme.py), slash commands with autocomplete/auto-suggest (commands.py), inline asyncio.Future approvals, and per-turn Ctrl+C cancellation.",
       "Headless runner (headless.py) writing text or JSONL AgentEvents to stdout, diagnostics to stderr, and POSIX exit codes (0, 1, 2, 130).",
     ],
     exports: ["app", "main()", "HarnessTUI", "run_headless()", "TerminalRenderer", "handle_slash_command()"],
+  },
+  {
+    path: "src/harness/cli/sessions.py",
+    layer: "Layer 5: Session recording",
+    visibility: "CLI Consumer",
+    responsibilities: [
+      "Resolve ID prefixes, track the current writer’s tip, save completed messages and usage, and export the selected path.",
+    ],
+    exports: ["Conversation", "select()", "resolve_id()", "tree_lines()"],
+  },
+  {
+    path: "src/harness/session/ (base, models, jsonl, redaction)",
+    layer: "Session storage and replay",
+    visibility: "Public API",
+    responsibilities: [
+      "Validate versioned records, follow parent IDs and rebuild AgentState from complete exchanges on one branch.",
+      "Partition logs by workspace, filter sensitive values and coordinate readers and writers with POSIX file locks.",
+    ],
+    exports: ["SessionStore", "JsonlSessionStore", "SessionEntry", "SessionTree", "SessionError"],
   },
   {
     path: "src/harness/runtime/base.py & local.py",
@@ -117,13 +136,13 @@ export const MODULES: ModuleSpec[] = [
     exports: ["LLMClient", "StreamError", "parse_stream_payload()"],
   },
   {
-    path: "tests/ (15 test suites)",
+    path: "tests/ (16 test suites)",
     layer: "Verification",
     visibility: "Test Suite",
     responsibilities: [
-      "247 deterministic offline tests (1.38s runtime) covering TUI/CLI/headless modes, UI-import isolation, LocalRuntime, built-in coding tools, permissions, agent loop, types, tools, providers, SSE parser, legacy client, and cross-provider contracts.",
+      "263 offline tests covering session replay, interrupted writes, branching, TUI/CLI/headless modes, UI-import isolation, LocalRuntime, built-in coding tools, permissions, agent loop, types, tools, providers, SSE parser, legacy client, and cross-provider contracts.",
     ],
-    exports: ["247 passing tests"],
+    exports: ["263 passing tests"],
   },
 ];
 
@@ -189,20 +208,27 @@ export const ROADMAP_BRIDGE: RoadmapMilestone[] = [
     title: "Monochrome interactive TUI, slash commands, and headless CLI",
     status: "Completed",
     summary:
-      "Typer + Rich + Prompt Toolkit CLI package strictly isolated to src/harness/cli/: pinned-bar dark monochrome TUI, live ANSI Markdown, 7 slash commands with autocomplete/auto-suggest, inline Future approvals, headless text/JSONL modes, and 247 passing tests.",
+      "Typer + Rich + Prompt Toolkit CLI package strictly isolated to src/harness/cli/: pinned-bar dark monochrome TUI, live ANSI Markdown, slash commands with autocomplete/auto-suggest, inline Future approvals, headless text/JSONL modes, and 247 passing tests.",
   },
   {
     stage: "Stage 8",
     title: "Session persistence, resumption, and conversation branching",
-    status: "Next",
+    status: "Completed",
     summary:
-      "Append-only JSONL session storage with UUIDs and UTC timestamps, resuming prior sessions from disk, and branching conversations cleanly.",
+      "Both CLI modes save workspace sessions in JSONL. Resume a branch, inspect its tool history or export its ancestry.",
   },
   {
-    stage: "Stage 9+",
-    title: "Context compaction and MCP/ACP integrations",
+    stage: "Stage 9",
+    title: "Context compaction",
+    status: "Next",
+    summary:
+      "Summarize older messages to fit the model’s token budget while preserving the original branch on disk.",
+  },
+  {
+    stage: "Later",
+    title: "MCP/ACP integrations",
     status: "Planned",
     summary:
-      "Token-budget context window compaction/summarization and external tool server integrations.",
+      "Connect external tool servers and agent clients.",
   },
 ];

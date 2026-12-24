@@ -3,8 +3,8 @@
 import asyncio
 import io
 import shutil
-from collections.abc import Callable
-from contextlib import aclosing
+from collections.abc import Callable, Mapping
+from contextlib import AsyncExitStack, aclosing
 from pathlib import Path
 
 from prompt_toolkit.application import Application
@@ -50,6 +50,7 @@ from harness.cli.commands import (
     handle_slash_command,
 )
 from harness.cli.render import TerminalRenderer, build_markdown, render_to_ansi
+from harness.cli.sessions import Conversation
 from harness.cli.theme import (
     MONOCHROME_THEME,
     PROMPT_STYLE,
@@ -58,8 +59,10 @@ from harness.cli.theme import (
 from harness.permissions import ApprovalOutcome, PermissionMode, PermissionPolicy
 from harness.provider import ModelProvider
 from harness.runtime import LocalRuntime
+from harness.session import SessionError
+from harness.session.redaction import redact_text
 from harness.tools import ToolRegistry
-from harness.types import ToolCallBlock
+from harness.types import ToolCallBlock, ToolResultBlock
 
 
 class _ScrollableControl(FormattedTextControl):
@@ -89,9 +92,18 @@ class _ScrollableControl(FormattedTextControl):
         return NotImplemented
 
 
-def _load_history() -> History:
+class _PromptHistory(FileHistory):
+    def __init__(self, filename: str, secrets: tuple[str, ...]):
+        super().__init__(filename)
+        self._secrets = secrets
+
+    def store_string(self, string: str) -> None:
+        super().store_string(redact_text(string, self._secrets))
+
+
+def _load_history(secrets: tuple[str, ...]) -> History:
     try:
-        return FileHistory(str(Path.home() / ".harness_history"))
+        return _PromptHistory(str(Path.home() / ".harness_history"), secrets)
     except OSError:
         return InMemoryHistory()
 
@@ -110,8 +122,14 @@ class HarnessTUI:
         permission_mode: PermissionMode,
         system: str | None = None,
         max_turns: int = 10,
+        conversation: Conversation | None = None,
+        state: AgentState | None = None,
+        history_secrets: tuple[str, ...] = (),
+        provider_factories: Mapping[str, Callable[[], ModelProvider]] | None = None,
     ) -> None:
-        self._provider = provider
+        self._providers = {provider_name: provider}
+        self._provider_factories = provider_factories or {}
+        self._stack = AsyncExitStack()
         self._runtime = runtime
         self._system = system
         self._max_turns = max_turns
@@ -119,7 +137,9 @@ class HarnessTUI:
         self._ctx = SessionContext(
             provider_name=provider_name,
             model_id=model_id,
-            state=AgentState(),
+            state=state or AgentState(),
+            conversation=conversation,
+            available_providers=frozenset({provider_name, *self._provider_factories}),
             policy=PermissionPolicy(
                 mode=permission_mode,
                 approval_handler=self._request_approval,
@@ -135,31 +155,54 @@ class HarnessTUI:
         self._auto_scroll: bool = True
         self._scroll_offset: int = 0
 
+        self._storage_failed = False
         self._turn_task: asyncio.Task[None] | None = None
         self._approval_future: asyncio.Future[ApprovalOutcome] | None = None
         self._status_note: str = ""
 
         self._input_buffer = Buffer(
-            history=_load_history(),
+            history=_load_history(history_secrets),
             completer=SlashCommandCompleter(
                 model_candidates=self._ctx.model_candidates
             ),
-            auto_suggest=SlashAutoSuggest(
-                model_candidates=self._ctx.model_candidates
-            ),
+            auto_suggest=SlashAutoSuggest(model_candidates=self._ctx.model_candidates),
             complete_while_typing=True,
             multiline=True,
         )
 
         self._app: Application[int] = self._build_application()
         self._seed_welcome()
+        if state and conversation and conversation.session_id:
+            self._restore_transcript()
+
+    def _restore_transcript(self) -> None:
+        self._committed_blocks.clear()
+        self._auto_scroll = True
+        self._scroll_offset = 0
+        renderer, buf = self._capture_renderer()
+        renderer.render_info(f"Session {self._ctx.state.session_id}")
+        for message in self._ctx.state.messages:
+            if message.role == "user":
+                renderer.render_user_prompt(message.text)
+            elif message.role == "assistant":
+                renderer.render_markdown(message.text)
+                for block in message.content:
+                    if isinstance(block, ToolCallBlock):
+                        renderer.render_info(f"▸ {block.name}")
+            elif message.role == "tool":
+                for result in message.content:
+                    if isinstance(result, ToolResultBlock):
+                        renderer.render_info(
+                            "× tool error" if result.is_error else "✓ tool completed"
+                        )
+        self._append_ansi(buf.getvalue())
 
     def _terminal_width(self) -> int:
         try:
             cols = self._app.output.get_size().columns
             if cols > 0:
                 return max(40, cols - 2)
-        except (AttributeError, OSError):
+        except AttributeError, OSError:
             pass
         return max(40, shutil.get_terminal_size((100, 30)).columns - 2)
 
@@ -220,7 +263,7 @@ class HarnessTUI:
             rows = self._app.output.get_size().rows
             if rows > 6:
                 return rows - 5
-        except (AttributeError, OSError):
+        except AttributeError, OSError:
             pass
         return 20
 
@@ -282,7 +325,10 @@ class HarnessTUI:
 
         parts: list[tuple[str, str]] = [
             ("class:status.accent", f" {activity} "),
-            ("class:status", f" · {total_tokens} tokens · {self._ctx.state.turns} turns"),
+            (
+                "class:status",
+                f" · {total_tokens} tokens · {self._ctx.state.turns} turns",
+            ),
         ]
         if not self._auto_scroll:
             parts.append(("class:status.accent", " · [scrolled]"))
@@ -357,8 +403,13 @@ class HarnessTUI:
                 self._append_ansi(buf.getvalue())
 
     async def _run_agent_turn(self, prompt: str) -> None:
+        name = self._ctx.provider_name
+        if name not in self._providers:
+            provider = self._provider_factories[name]()
+            self._stack.push_async_callback(provider.aclose)
+            self._providers[name] = provider
         agent = Agent(
-            provider=self._provider,
+            provider=self._providers[name],
             config=AgentConfig(
                 model=self._ctx.model_id,
                 system=self._system,
@@ -368,11 +419,24 @@ class HarnessTUI:
             permission_policy=self._ctx.policy,
         )
         try:
-            async with aclosing(
-                agent.run(prompt, state=self._ctx.state)
-            ) as events:
+            conversation = self._ctx.conversation
+            if conversation:
+                conversation.prepare(
+                    self._ctx.state, self._ctx.provider_name, self._ctx.model_id
+                )
+            async with aclosing(agent.run(prompt, state=self._ctx.state)) as events:
                 async for event in events:
+                    if conversation:
+                        conversation.record(event, self._ctx.state)
                     self._handle_event(event)
+        except (SessionError, OSError) as exc:
+            self._streaming_md = ""
+            renderer, buf = self._capture_renderer()
+            renderer.render_error(
+                f"Session write failed: {exc}. Use /resume or /new before continuing."
+            )
+            self._storage_failed = True
+            self._append_ansi(buf.getvalue())
         except asyncio.CancelledError:
             self._streaming_md = ""
             self._rebuild_transcript()
@@ -415,12 +479,22 @@ class HarnessTUI:
         if prompt.startswith("/"):
             renderer, buf = self._capture_renderer()
             renderer.render_user_prompt(prompt)
+            previous = self._ctx.state
             keep_going = handle_slash_command(prompt, self._ctx, renderer)
-            if prompt.strip().lower() == "/new":
-                self._committed_blocks.clear()
+            if previous is not self._ctx.state:
+                self._storage_failed = False
+                if self._ctx.conversation and self._ctx.conversation.session_id:
+                    self._restore_transcript()
+                else:
+                    self._committed_blocks.clear()
             self._append_ansi(buf.getvalue())
             if not keep_going:
                 self._app.exit(result=0)
+            return
+
+        if self._storage_failed:
+            self._status_note = "storage error · /resume or /new"
+            self._app.invalidate()
             return
 
         # 4. Regular user prompt -> launch async agent turn
@@ -544,9 +618,7 @@ class HarnessTUI:
         input_window = Window(
             content=BufferControl(
                 buffer=self._input_buffer,
-                input_processors=[
-                    AppendAutoSuggestion(style="class:auto-suggestion")
-                ],
+                input_processors=[AppendAutoSuggestion(style="class:auto-suggestion")],
             ),
             height=Dimension(min=1, max=6),
             wrap_lines=True,
@@ -589,7 +661,7 @@ class HarnessTUI:
         )
 
     async def run(self) -> int:
-        async with self._provider:
+        async with self._stack, self._providers[self._ctx.provider_name]:
             result = await self._app.run_async()
             if self._turn_task is not None and not self._turn_task.done():
                 self._turn_task.cancel()

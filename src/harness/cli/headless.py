@@ -15,6 +15,7 @@ from harness.agent import (
     ToolExecutionCompletedEvent,
     ToolExecutionStartedEvent,
 )
+from harness.cli.sessions import Conversation
 
 OutputFormat = Literal["text", "jsonl"]
 
@@ -32,6 +33,7 @@ async def run_headless(
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
     state: AgentState | None = None,
+    conversation: Conversation | None = None,
 ) -> int:
     """Execute one agent run non-interactively and return a POSIX exit code.
 
@@ -48,6 +50,8 @@ async def run_headless(
     try:
         async with aclosing(agent.run(prompt, state=state)) as events:
             async for event in events:
+                if conversation is not None and state is not None:
+                    conversation.record(event, state)
                 if output_format == "jsonl":
                     out.write(event.model_dump_json() + "\n")
                     out.flush()

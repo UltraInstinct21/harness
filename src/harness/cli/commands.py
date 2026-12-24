@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import cast
 
 from prompt_toolkit.auto_suggest import AutoSuggest, Suggestion
@@ -11,13 +12,22 @@ from prompt_toolkit.document import Document
 
 from harness.agent import AgentState
 from harness.cli.render import TerminalRenderer
+from harness.cli.sessions import Conversation, resolve_id, select, tree_lines
 from harness.permissions import ApprovalHandler, PermissionMode, PermissionPolicy
+from harness.session import SessionError
 from harness.tools import ToolRegistry
 
 COMMAND_DESCRIPTIONS: dict[str, str] = {
     "/help": "Show commands and keybindings",
     "/model": "Show or switch the active model",
     "/new": "Start a fresh conversation",
+    "/sessions": "List workspace sessions",
+    "/resume": "Resume latest session or an ID",
+    "/export": "Export active history as JSONL",
+    "/tree": "Show entry IDs and branches",
+    "/branch": "Fork at an entry ID",
+    "/branches": "List branch tips",
+    "/switch": "Switch to a branch tip",
     "/tools": "List available tools",
     "/usage": "Show session token usage",
     "/permissions": "Show or switch permission mode",
@@ -52,6 +62,8 @@ class SessionContext:
     policy: PermissionPolicy
     tools: ToolRegistry
     approval_handler: ApprovalHandler | None = None
+    conversation: Conversation | None = None
+    available_providers: frozenset[str] = frozenset()
     recent_models: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
@@ -180,7 +192,10 @@ class SlashAutoSuggest(AutoSuggest):
             )
             lowered = arg.lower()
             for candidate in candidates:
-                if candidate.lower().startswith(lowered) and candidate.lower() != lowered:
+                if (
+                    candidate.lower().startswith(lowered)
+                    and candidate.lower() != lowered
+                ):
                     return Suggestion(candidate[len(arg) :])
             return None
 
@@ -207,8 +222,30 @@ def handle_slash_command(
         renderer.render_help()
         return True
 
+    if cmd in (
+        "/sessions",
+        "/resume",
+        "/export",
+        "/tree",
+        "/branch",
+        "/branches",
+        "/switch",
+    ):
+        try:
+            _session_command(cmd, arg, ctx, renderer)
+        except (OSError, SessionError) as exc:
+            renderer.render_error(str(exc))
+        return True
+
     if cmd == "/new":
+        if ctx.conversation:
+            ctx.conversation = Conversation(
+                ctx.conversation.store, Path(ctx.conversation.workspace)
+            )
         ctx.state = AgentState()
+        ctx.policy = PermissionPolicy(
+            mode=ctx.policy.mode, approval_handler=ctx.approval_handler
+        )
         renderer.render_info("Started a new conversation.")
         return True
 
@@ -229,6 +266,12 @@ def handle_slash_command(
         if not arg:
             renderer.render_info(f"active model: {ctx.provider_name}/{ctx.model_id}")
             return True
+        if ctx.conversation and ctx.conversation.session_id:
+            try:
+                ctx.conversation.prepare(ctx.state, ctx.provider_name, arg)
+            except (OSError, SessionError) as exc:
+                renderer.render_error(str(exc))
+                return True
         ctx.model_id = arg
         if arg not in ctx.recent_models:
             ctx.recent_models.insert(0, arg)
@@ -253,5 +296,87 @@ def handle_slash_command(
         renderer.render_permissions(ctx.policy)
         return True
 
-    renderer.render_error(f"Unknown command {cmd!r}. Type /help for available commands.")
+    renderer.render_error(
+        f"Unknown command {cmd!r}. Type /help for available commands."
+    )
     return True
+
+
+def _session_command(
+    cmd: str, arg: str, ctx: SessionContext, renderer: TerminalRenderer
+) -> None:
+    current = ctx.conversation
+    if not current:
+        raise SessionError("Session storage unavailable.")
+    store = current.store
+    if cmd == "/sessions":
+        ids = store.list_sessions()
+        if not ids:
+            renderer.render_info("No saved sessions in this workspace.")
+        for key in ids:
+            mark = "*" if key == current.session_id else " "
+            try:
+                tree = store.load(key)
+                latest = next(reversed(tree.entries.values()))
+                renderer.render_info(
+                    f"{mark} {key}  {latest.timestamp:%Y-%m-%d %H:%M} UTC  {tree.model().model}"
+                )
+            except OSError, SessionError:
+                renderer.render_info(f"{mark} {key}  unreadable")
+        return
+    if cmd == "/export":
+        path = (
+            Path(arg).expanduser()
+            if arg
+            else Path(f"session-{ctx.state.session_id}.jsonl")
+        )
+        if not path.is_absolute():
+            path = Path(current.workspace) / path
+        current.export(path)
+        renderer.render_info(f"Exported active history to {path}")
+        return
+    if cmd == "/resume":
+        tree = select(store, arg)
+    else:
+        tree = current.tree()
+        if cmd in ("/tree", "/branches"):
+            renderer.render_info("Active entry marked *")
+            for line in tree_lines(tree, leaves_only=cmd == "/branches"):
+                renderer.render_info(line)
+            return
+        if not arg:
+            raise SessionError(f"Usage: {cmd} <entry-id>. See /tree or /branches.")
+        choices = (
+            list(tree.leaves)
+            if cmd == "/switch"
+            else [k for k, v in tree.entries.items() if v.type != "switch"]
+        )
+        key = resolve_id(arg, choices)
+        tree.active = key
+    saved = tree.model()
+    if (
+        saved.provider != ctx.provider_name
+        and saved.provider not in ctx.available_providers
+    ):
+        raise SessionError(
+            f"Configure credentials for {saved.provider} before resuming."
+        )
+    state = tree.resume()
+    if cmd == "/branch":
+        tree = store.branch(tree.root.id, tree.active)
+    elif cmd == "/switch":
+        tree = store.switch(tree.root.id, tree.active)
+    ctx.conversation = Conversation(store, Path(current.workspace), tree)
+    ctx.state = state
+    ctx.provider_name = saved.provider
+    ctx.model_id = saved.model
+    if saved.model not in ctx.recent_models:
+        ctx.recent_models.insert(0, saved.model)
+    ctx.policy = PermissionPolicy(
+        mode=ctx.policy.mode, approval_handler=ctx.approval_handler
+    )
+    renderer.render_info(
+        f"Session {tree.root.id} · entry {tree.active[:12]} · {len(state.messages)} messages"
+    )
+    if cmd in ("/branch", "/switch"):
+        renderer.render_info("Branch navigation leaves files untouched.")

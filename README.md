@@ -8,8 +8,8 @@ A learning project building an LLM agent harness from scratch in Python 3.14, do
 
 - **Library-first async streaming (`src/harness/client.py`)**: Pooled `httpx.AsyncClient`, `generate()` and async-generator `stream()`, `StreamError`, and injectable `transport` for offline tests.
 - **Provider-agnostic WHATWG SSE parser (`src/harness/sse.py`)**: Incremental chunk-boundary-safe framing with trailing `\r` hold-back, multi-line `data:` joining, keep-alive comments, and zero JSON coupling.
-- **Interactive CLI (`src/harness/cli.py`)**: Multi-turn REPL with `contextlib.aclosing(...)` cleanup, `CancelledError` partial-output handling, and atomic turn rollback.
-- **Deterministic async test suite (`tests/`)**: 27 offline tests using `httpx.MockTransport`, `TrackingByteStream`, and `asyncio.Event` gates.
+- **Interactive CLI (`src/harness/cli/`)**: Multi-turn REPL with `contextlib.aclosing(...)` cleanup, `CancelledError` partial-output handling, and atomic turn rollback.
+- **Deterministic async test suite (`tests/`)**: Offline tests using `httpx.MockTransport`, `TrackingByteStream`, and `asyncio.Event` gates.
 
 ## Quick Start
 
@@ -19,9 +19,30 @@ uv run pytest
 uv run harness
 ```
 
+## Saved conversations
+
+The CLI saves interactive and headless conversations to private JSONL files in
+`~/.harness/sessions/<workspace-hash>/`. Set `HARNESS_SESSION_DIR` to choose a
+different base directory. Files contain plaintext prompts and tool output.
+Review exports before sharing them.
+
+```bash
+uv run harness --continue
+uv run harness --session <session-id>
+uv run harness --continue -p "Summarize our decisions"
+```
+
+Use `/sessions` and `/resume [id]` to navigate conversations. Use `/tree` to
+find an entry, `/branch <id>` to fork there, and `/branches` and `/switch <id>`
+to revisit another tip. Unique ID prefixes work. Branches share the same files
+on disk. Use `/export [path]` to save the active path to a new JSONL file.
+
+See the [Stage 8 engineering audit](docs/dev-notes-8.md) for recovery behavior,
+privacy limits, and verification.
+
 ## Architecture
 
-### Current Implementation Architecture (Stages 0–7)
+### Current Implementation Architecture (Stages 0–8)
 
 ```mermaid
 flowchart TD
@@ -70,6 +91,10 @@ flowchart TD
         RPROTO -.-> LOCAL
     end
 
+    TUI --> HISTORY["Conversation recorder"]
+    HEADLESS --> HISTORY
+    HISTORY --> STORE["SessionStore protocol"]
+    STORE -.-> JSONL["Workspace JSONL and branch tree"]
     TUI -- "async for AgentEvent" --> AGENT
     HEADLESS -- "async for AgentEvent" --> AGENT
     TUI -. "ApprovalHandler (asyncio.Future)" .-> PERM
@@ -90,11 +115,12 @@ flowchart TD
 
     subgraph HARNESS["Core Agent Harness"]
         LOOP["Agent Loop + Budgets + Retries (Implemented)"]
-        SESS["Session Store & Branching Tree (Planned - Stage 8)"]
+        SESS["Session Store & Branching Tree (Implemented)"]
         CTX["Context Builder & Compaction (Planned - Stage 9)"]
         CFG["Layered TOML Config & Logging (Planned - Stage 10)"]
         HOOKS["Hooks & Skills Loader (Planned - Stage 11)"]
-        LOOP --> SESS
+        CLI_I --> SESS
+        CLI_H --> SESS
         LOOP --> CTX
         LOOP --> CFG
         LOOP --> HOOKS
