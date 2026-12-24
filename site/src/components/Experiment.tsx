@@ -1,0 +1,280 @@
+import { useState } from "react";
+
+const pieces = ["return", " a", " +", " b"];
+const reply = pieces.join("");
+const wire = "data: return a + b\r\n\r\n";
+const frames: {
+  choices?: { delta: { role?: string; content?: string } }[];
+  usage?: { output_tokens: number };
+}[] = [
+  { choices: [{ delta: { role: "assistant" } }] },
+  { choices: [{ delta: { content: "return" } }] },
+  { usage: { output_tokens: 4 } },
+];
+
+function Choices({
+  items,
+  value,
+  select,
+}: {
+  items: string[];
+  value: number;
+  select: (n: number) => void;
+}) {
+  return (
+    <div className="choices">
+      {items.map((label, i) => (
+        <button
+          key={label}
+          aria-pressed={i === value}
+          onClick={() => select(i)}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Frame({ name, children }: { name: string; children: string }) {
+  return (
+    <div className="output">
+      <span>{name}</span>
+      <pre>{children}</pre>
+    </div>
+  );
+}
+
+function simulate(
+  index: number,
+  choice: number,
+  step: number,
+  toggle: boolean,
+) {
+  const text = pieces.slice(0, step).join("");
+  switch (index) {
+    case 0:
+      return [
+        ["Incoming delta", JSON.stringify(pieces[step - 1])],
+        [
+          "Terminal",
+          choice && step < pieces.length ? "Waiting for the full reply…" : text,
+        ],
+      ];
+    case 1: {
+      const prior =
+        "You     Fix add(2, 3). It returns a - b.\nModel   Change it to return a + b.\n";
+      return [
+        [
+          "Sent to the model",
+          (choice ? prior : "") + "You     What should it return?",
+        ],
+        [
+          "Example reply",
+          choice ? "2 + 3 gives 5." : "Which function do you mean?",
+        ],
+      ];
+    }
+    case 2: {
+      const frame = frames[choice];
+      return [
+        ["Saved event", "data: " + JSON.stringify(frame)],
+        [
+          "Parser result",
+          frame.choices?.[0].delta.content ?? "None  ·  No text to print",
+        ],
+      ];
+    }
+    case 3:
+      return [
+        ["Client yields", pieces.map((p) => JSON.stringify(p)).join("  ")],
+        [
+          choice ? "Test" : "Terminal",
+          choice
+            ? 'assert "".join(chunks) == "return a + b"\n' +
+              (reply === "return a + b" ? "Passed" : "Failed")
+            : reply,
+        ],
+      ];
+    case 4: {
+      const chunks = [wire.slice(0, step), wire.slice(step)];
+      let buffer = "";
+      const reads = chunks.map((chunk, i) => {
+        buffer += chunk;
+        const end = buffer.indexOf("\r\n\r\n");
+        const event =
+          end < 0 ? "Waiting for the blank line" : buffer.slice(6, end);
+        return ["Read " + (i + 1), JSON.stringify(chunk) + "\n→ " + event];
+      });
+      return reads;
+    }
+    case 5: {
+      const open = { choices: [{ delta: { content: reply } }] };
+      const other = {
+        type: "content_block_delta",
+        delta: { type: "text_delta", text: reply },
+      };
+      const frame = choice ? other : open;
+      const content =
+        "choices" in frame
+          ? frame.choices[0].delta.content
+          : toggle
+            ? frame.delta.text
+            : "";
+      return [
+        ["Wire format · simplified", JSON.stringify(frame)],
+        ["Terminal", content || "No text found at choices[0].delta.content"],
+      ];
+    }
+    case 6: {
+      const args = ['{"pa', 'th":"maths', '.py"}'].slice(0, step).join("");
+      return [
+        ["read_file · call 7", args],
+        [
+          "Result",
+          step < 3
+            ? "Waiting for more arguments…"
+            : "call 7  →  " +
+              JSON.parse(args).path +
+              "\n" +
+              "def add(a, b): return a - b",
+        ],
+      ];
+    }
+    case 7: {
+      const turns = Array.from({ length: step }, (_, i) =>
+        i === 0 || choice
+          ? "Read maths.py  →  return a - b"
+          : "Suggest return a + b",
+      ).slice(0, choice ? step : 2);
+      return [
+        ["Model turns", turns.map((t, i) => i + 1 + ". " + t).join("\n")],
+        [
+          "Stop reason",
+          turns.length === 2 && !choice
+            ? "Completed with an answer"
+            : "Turn limit reached",
+        ],
+      ];
+    }
+    case 8: {
+      const result = choice ? 2 + 3 : 2 - 3;
+      return [
+        [
+          "maths.py",
+          "def add(a, b):\n    return a " + (choice ? "+" : "-") + " b",
+        ],
+        [
+          "assert add(2, 3) == 5",
+          result === 5 ? "Passed  ·  got 5" : "Failed  ·  got " + result,
+        ],
+      ];
+    }
+    case 9: {
+      const message = "The test passes.";
+      const events = [
+        { type: "text_delta", text: message },
+        { type: "run_completed", stop_reason: "completed" },
+      ];
+      return [
+        [
+          "Output · simplified",
+          choice ? events.map((e) => JSON.stringify(e)).join("\n") : message,
+        ],
+      ];
+    }
+    case 10: {
+      const answers = [
+        "Change subtraction to addition.",
+        "Check the test expectation first.",
+      ];
+      return [
+        [
+          "Saved tree",
+          "Why does add(2, 3) fail?\n├─ A  Fix the function" +
+            (!choice ? "  ←" : "") +
+            "\n└─ B  Inspect the test" +
+            (choice ? "  ←" : ""),
+        ],
+        [
+          "Restored conversation",
+          "You     Why does add(2, 3) fail?\nModel   " + answers[choice],
+        ],
+        ["Shared file · maths.py", "def add(a, b): return a + b"],
+      ];
+    }
+  }
+  throw new Error("Unknown experiment");
+}
+
+const controls = [
+  ["Stream", "Wait for completion"],
+  ["Question only", "Include history"],
+  ["Role", "Text", "Usage"],
+  ["Terminal", "Test"],
+  [],
+  ["OpenAI", "Anthropic"],
+  [],
+  ["Answer after reading", "Repeat request"],
+  ["Deny edit", "Approve once"],
+  ["Human", "JSONL"],
+  ["Branch A", "Branch B"],
+];
+
+export function Experiment({ index }: { index: number }) {
+  const [choice, select] = useState(0);
+  const [step, setStep] = useState(index === 4 ? wire.length - 1 : 1);
+  const [toggle, setToggle] = useState(false);
+  const max = index === 0 ? pieces.length : 3;
+  return (
+    <section className="experiment" aria-label="Offline experiment">
+      <div className="lab-bar">
+        <Choices
+          items={controls[index]}
+          value={choice}
+          select={(n) => {
+            select(n);
+            if (index === 0) setStep(1);
+          }}
+        />
+        {index === 5 && (
+          <label>
+            <input
+              type="checkbox"
+              checked={toggle}
+              onChange={(e) => setToggle(e.target.checked)}
+            />{" "}
+            Translate events
+          </label>
+        )}
+        {[0, 6].includes(index) && (
+          <button
+            className="advance"
+            onClick={() => setStep(step === max ? 1 : step + 1)}
+          >
+            {step === max ? "Replay" : "Next fragment"} · {step}/{max}
+          </button>
+        )}
+        {[4, 7].includes(index) && (
+          <label className="slider">
+            {index === 4 ? "Split after character" : "Turn limit"} {step}
+            <input
+              type="range"
+              min="1"
+              max={index === 4 ? wire.length - 1 : 3}
+              value={step}
+              onChange={(e) => setStep(Number(e.target.value))}
+            />
+          </label>
+        )}
+      </div>
+      <div aria-live="polite">
+        {simulate(index, choice, step, toggle).map(([label, value]) => (
+          <Frame key={label} name={label}>
+            {value}
+          </Frame>
+        ))}
+      </div>
+    </section>
+  );
+}

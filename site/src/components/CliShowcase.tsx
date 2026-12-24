@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import * as Tabs from "@radix-ui/react-tabs";
 import cliApprovalImg from "../assets/cli/cli-inline-approval.png";
 import cliDiffImg from "../assets/cli/cli-unified-diff.png";
@@ -14,7 +14,6 @@ interface CliShot {
   caption: string;
 }
 
-const CYCLE_INTERVAL_MS = 4500;
 const SWIPE_THRESHOLD_PX = 40;
 
 const CLI_SHOTS: CliShot[] = [
@@ -58,51 +57,26 @@ const CLI_SHOTS: CliShot[] = [
 
 export function CliShowcase() {
   const [activeId, setActiveId] = useState(CLI_SHOTS[0].id);
-  const [paused, setPaused] = useState(false);
+
   const touchStartX = useRef<number | null>(null);
 
   const activeIndex = Math.max(
     0,
-    CLI_SHOTS.findIndex((shot) => shot.id === activeId)
+    CLI_SHOTS.findIndex((shot) => shot.id === activeId),
   );
   const activeShot = CLI_SHOTS[activeIndex];
 
-  useEffect(() => {
-    if (paused) return;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-
-    const timer = window.setInterval(() => {
-      setActiveId((current) => {
-        const idx = CLI_SHOTS.findIndex((shot) => shot.id === current);
-        const nextIdx = (idx + 1) % CLI_SHOTS.length;
-        return CLI_SHOTS[nextIdx].id;
-      });
-    }, CYCLE_INTERVAL_MS);
-
-    return () => window.clearInterval(timer);
-  }, [paused, activeId]);
-
   const stepBy = (delta: number) => {
-    const nextIdx =
-      (activeIndex + delta + CLI_SHOTS.length) % CLI_SHOTS.length;
+    const nextIdx = (activeIndex + delta + CLI_SHOTS.length) % CLI_SHOTS.length;
     setActiveId(CLI_SHOTS[nextIdx].id);
   };
 
   return (
-    <section
-      className="cli-showcase"
-      aria-label="Interactive CLI walkthrough"
-      onMouseEnter={() => setPaused(true)}
-      onMouseLeave={() => setPaused(false)}
-      onFocus={() => setPaused(true)}
-      onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget)) {
-          setPaused(false);
-        }
-      }}
-    >
+    <section className="cli-showcase" aria-label="Interactive CLI walkthrough">
       <div className="cli-showcase-head">
-        <h2 className="section-heading first">See the harness running live</h2>
+        <h2 className="section-heading first">
+          A real terminal session with stats.py
+        </h2>
       </div>
 
       <Tabs.Root
@@ -128,7 +102,6 @@ export function CliShowcase() {
             className="cli-image-frame"
             onTouchStart={(e) => {
               touchStartX.current = e.touches[0]?.clientX ?? null;
-              setPaused(true);
             }}
             onTouchEnd={(e) => {
               const startX = touchStartX.current;
@@ -140,7 +113,6 @@ export function CliShowcase() {
                   stepBy(diff > 0 ? 1 : -1);
                 }
               }
-              setPaused(false);
             }}
           >
             <div

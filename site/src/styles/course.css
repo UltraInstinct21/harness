@@ -1,0 +1,466 @@
+:root {
+  --display: Georgia, "Times New Roman", serif;
+}
+:root:not([data-theme="dark"]) {
+  --bg: #fdfdfb;
+  --ink: #171815;
+}
+:where(#syllabus, #further, #source) {
+  scroll-margin-top: 120px;
+}
+.eyebrow,
+.output span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font: 500 11px/1.6 var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--ink-muted);
+}
+.intro {
+  display: grid;
+  grid-template-columns: 1fr 46%;
+  gap: 7%;
+  align-items: center;
+  margin: 24px auto 72px;
+}
+.intro h1,
+.lesson h1,
+.syllabus h2 {
+  margin: 18px 0 22px;
+  font: 400 clamp(52px, 5.8vw, 78px)/1.02 var(--display);
+  letter-spacing: -0.052em;
+  text-wrap: balance;
+}
+.intro p,
+.syllabus p,
+.lesson .opening {
+  font-size: 1.1rem;
+  color: var(--ink-secondary);
+  max-width: 58ch;
+  line-height: 1.65;
+}
+.intro .hero-actions {
+  margin: 30px 0 0;
+  gap: 22px;
+  font-size: 0.9rem;
+}
+.intro .btn-primary {
+  padding: 12px 19px;
+  gap: 14px;
+}
+.walk {
+  margin: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  padding: 19px 22px 14px;
+  background: var(--bg-subtle);
+}
+.machine {
+  width: 100%;
+  display: block;
+  margin: 16px 0;
+  font-family: var(--font-mono);
+}
+.transcript {
+  font-size: 0.92rem;
+  min-height: 122px;
+}
+.transcript strong {
+  margin-right: 0.5rem;
+}
+.transcript pre {
+  margin: 10px 0;
+  background: #1a1b1b;
+  color: #fafaf6;
+  border-radius: 5px;
+  padding: 14px 18px;
+  min-height: 74px;
+  font-size: 0.86rem;
+  white-space: pre-wrap;
+}
+.walk-footer,
+.ticks,
+.walk button,
+.lab-bar,
+.choices,
+.slider {
+  display: flex;
+  align-items: center;
+}
+.walk-footer,
+.lab-bar {
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.walk button,
+.experiment button {
+  font: 500 0.85rem var(--font-sans);
+  color: inherit;
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 8px 0;
+  gap: 8px;
+  min-height: 38px;
+}
+.walk button:first-child {
+  min-width: 36px;
+}
+.walk button:hover:not(:disabled) {
+  text-decoration: underline;
+}
+.walk button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.ticks {
+  gap: 4px;
+  margin-right: auto;
+}
+.ticks i {
+  width: 13px;
+  height: 3px;
+  background: var(--border-strong);
+}
+.ticks [data-past="true"] {
+  background: var(--ink);
+}
+.syllabus {
+  border-top: 1px solid var(--ink);
+  padding-top: 22px;
+}
+.syllabus h2 {
+  font-size: clamp(35px, 4vw, 50px);
+  margin: 28px 0 12px;
+}
+.syllabus p {
+  margin: 0 0 44px;
+  font-size: 1rem;
+  max-width: 66ch;
+}
+.unit {
+  display: grid;
+  grid-template-columns: 36% 1fr;
+  gap: 7%;
+  padding: 26px 0;
+  border-top: 1px solid var(--border-strong);
+}
+.unit h3 {
+  font: 400 28px/1.17 var(--display);
+  letter-spacing: -0.03em;
+  margin: 6px 0;
+}
+.unit small {
+  margin-bottom: 10px;
+}
+.unit a,
+.ref-link {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  text-decoration: none;
+  padding: 13px 0;
+  line-height: 1.45;
+}
+.unit a + a,
+.ref-link + .ref-link {
+  border-top: 1px solid var(--border);
+}
+.unit a svg {
+  margin-left: auto;
+  flex: none;
+}
+.unit a:hover,
+.ref-link:hover {
+  text-decoration: underline;
+}
+.unit .mono {
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+}
+.lesson {
+  max-width: 690px;
+  width: 100%;
+  margin: 0 auto;
+  overflow-wrap: anywhere;
+}
+.lesson h1 {
+  font-size: clamp(39px, 4.6vw, 60px);
+  line-height: 1.06;
+  margin: 16px 0 22px;
+}
+.lesson h2,
+.check h3,
+.lesson-end a:first-of-type {
+  font: 400 31px/1.2 var(--display);
+  letter-spacing: -0.025em;
+  margin: 40px 0 14px;
+}
+.lesson p {
+  line-height: 1.78;
+}
+.course-rail summary,
+.lesson summary,
+.reference summary {
+  cursor: pointer;
+  font-size: 0.91rem;
+  font-weight: 600;
+  line-height: 1.5;
+  padding: 14px 0;
+}
+.course-rail details {
+  border-bottom: 1px solid var(--border);
+}
+.course-rail details[open] {
+  padding-bottom: 10px;
+}
+.course-rail .eyebrow {
+  margin-bottom: 8px;
+}
+.course-rail a {
+  text-decoration: none;
+}
+.course-rail .all-lessons,
+.back-to-lesson,
+.previous {
+  display: inline-block;
+  font-size: 0.86rem;
+  color: var(--ink-muted);
+  margin: 20px 0;
+}
+.course-rail .all-lessons:hover {
+  text-decoration: underline;
+}
+.back-to-lesson {
+  margin-top: 0;
+}
+.experiment {
+  margin: 22px 0 34px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+.lab-bar {
+  background: var(--bg);
+  padding: 12px 16px;
+  font-size: 0.85rem;
+}
+.choices {
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.choices:empty {
+  display: none;
+}
+.lab-bar button {
+  padding: 7px 12px;
+  border-radius: 4px;
+}
+.lab-bar button:hover {
+  background: var(--bg-hover);
+}
+.lab-bar [aria-pressed="true"],
+.lab-bar [aria-pressed="true"]:hover {
+  background: var(--ink);
+  color: var(--bg);
+}
+.lab-bar .advance {
+  border: 1px solid var(--border-strong);
+}
+.lab-bar input {
+  accent-color: var(--ink);
+}
+.slider {
+  gap: 16px;
+  width: 100%;
+  flex-wrap: wrap;
+}
+.slider input {
+  flex: 1;
+  min-width: 100px;
+}
+.output {
+  padding: 15px 20px;
+  border-top: 1px solid var(--border);
+}
+.output pre {
+  margin: 6px 0 0;
+  font-size: 0.91rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.check {
+  margin: 38px 0 22px;
+  padding: 22px 0 9px;
+  border-block: 1px solid var(--border-strong);
+}
+.check h3 {
+  font-size: 25px;
+  margin: 12px 0 0;
+}
+.further {
+  font-size: 0.91rem;
+}
+.lesson-end {
+  margin-top: 40px;
+}
+.lesson-end a:first-of-type {
+  display: block;
+  text-decoration: none;
+  font-size: 28px;
+}
+.lesson-end a:first-of-type:hover {
+  text-decoration: underline;
+}
+.lesson-end .eyebrow {
+  margin-bottom: 8px;
+}
+.lesson-end svg {
+  vertical-align: middle;
+}
+.lesson .code-block {
+  margin: 20px 0;
+}
+.two-col > * {
+  min-width: 0;
+}
+@media (max-width: 920px) {
+  .course-rail nav {
+    display: none;
+  }
+  .course-rail {
+    width: 100%;
+    max-width: 690px;
+    margin: auto;
+  }
+  .intro {
+    gap: 4%;
+    margin-top: 0;
+  }
+  .intro h1 {
+    font-size: 48px;
+  }
+  .walk {
+    padding: 14px;
+  }
+  .ticks i {
+    width: 8px;
+  }
+}
+@media (max-width: 760px) {
+  .intro,
+  .unit {
+    grid-template-columns: 1fr;
+    gap: 20px;
+  }
+  .intro {
+    margin-bottom: 40px;
+    gap: 32px;
+  }
+  .intro h1 {
+    font-size: clamp(42px, 10vw, 59px);
+  }
+  .intro p,
+  .lesson .opening {
+    font-size: 1.03rem;
+  }
+  .unit h3 {
+    font-size: 25px;
+  }
+  .unit a {
+    font-size: 0.93rem;
+    gap: 10px;
+  }
+  .unit {
+    padding: 20px 0;
+    gap: 10px;
+  }
+  .transcript {
+    min-height: 135px;
+  }
+  .walk .eyebrow {
+    font-size: 10px;
+    letter-spacing: 0.035em;
+  }
+  .lab-bar {
+    padding: 10px;
+  }
+  .output {
+    padding: 13px;
+  }
+  .output pre {
+    font-size: 0.81rem;
+  }
+  .lesson h2 {
+    font-size: 27px;
+  }
+  .code-header-left {
+    min-width: 0;
+  }
+  .code-filename {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .code-line-count {
+    display: none;
+  }
+}
+@media (max-width: 420px) {
+  .ticks {
+    display: none;
+  }
+  .transcript pre {
+    font-size: 0.77rem;
+  }
+  .hero-actions {
+    gap: 12px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+
+@media (max-width: 920px) {
+  .course-rail nav {
+    display: block;
+  }
+  .course-rail nav > .eyebrow {
+    display: none;
+  }
+  .course-rail > details > summary {
+    padding: 8px 12px;
+    border: 1px solid var(--border-strong);
+    border-radius: 5px;
+  }
+  .course-rail > details {
+    border: none;
+  }
+  .course-rail details details summary {
+    padding-left: 12px;
+  }
+  .course-rail .all-lessons {
+    padding-left: 12px;
+  }
+}
+@media (min-width: 921px) {
+  .course-rail > details > summary {
+    display: none;
+  }
+  .course-rail > details {
+    border: none;
+  }
+}
+
+.lesson .lab-caption {
+  font-size: 0.77rem;
+  color: var(--ink-muted);
+  margin-top: -24px;
+}
