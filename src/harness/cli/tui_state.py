@@ -340,9 +340,12 @@ def format_status_text(
         ),
     ]
     if context_usage is not None:
-        pct = round(context_usage.percent)
-        ctx_style = "class:status.accent" if pct >= 75 else "class:status"
-        parts.append((ctx_style, f" · ctx {pct}%"))
+        if context_usage.percent is not None:
+            pct = round(context_usage.percent)
+            ctx_style = "class:status.accent" if pct >= 75 else "class:status"
+            parts.append((ctx_style, f" · ctx {pct}%"))
+        else:
+            parts.append(("class:status", f" · ctx {context_usage.used} tok"))
     if not auto_scroll:
         if lines_below > 0:
             parts.append(

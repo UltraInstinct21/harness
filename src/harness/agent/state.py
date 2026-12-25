@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from harness.types import FrozenModel, Message, Usage
 
@@ -43,12 +43,20 @@ class AgentConfig(FrozenModel):
     max_tokens: int | None = Field(default=None, gt=0)
     context_window: int | None = Field(default=None, ge=128)
     model_windows: dict[str, int] = Field(default_factory=dict)
+    compact_threshold: float = Field(default=0.85, gt=0.0, lt=1.0)
+    compact_target: float = Field(default=0.65, gt=0.0, lt=1.0)
     project_instructions: str | None = None
     tool_timeout: float | None = Field(default=30.0, gt=0)
     max_provider_retries: int = Field(default=2, ge=0)
     max_retry_delay_seconds: float = Field(default=10.0, ge=0.0)
     retry_base_delay: float = Field(default=0.5, ge=0.0)
     budget: ExecutionBudget = Field(default_factory=ExecutionBudget)
+
+    @model_validator(mode="after")
+    def _validate_compaction_percentages(self) -> AgentConfig:
+        if self.compact_target >= self.compact_threshold:
+            raise ValueError("compact_target must be less than compact_threshold")
+        return self
 
 
 @dataclass

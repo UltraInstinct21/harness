@@ -1,9 +1,16 @@
 import pytest
+from pydantic import ValidationError
 
 from harness.agent import Agent, AgentConfig, AgentState, RunFailedEvent
 from harness.cli.sessions import Conversation
 from harness.cli.tui import HarnessTUI
-from harness.context import ContextBuilder, ContextError, cost, project_instructions
+from harness.context import (
+    ContextBuilder,
+    ContextError,
+    cost,
+    known_context_window,
+    project_instructions,
+)
 from harness.runtime import LocalRuntime
 from harness.session import JsonlSessionStore, MessageEntry
 from harness.tools import ToolRegistry
@@ -167,3 +174,53 @@ async def test_tui_context_and_llm(tmp_path, monkeypatch):
     tui._input_buffer.text = "/compact"
     tui._submit_input()
     assert state.compacted_count == 6 and len(provider.requests) == 1
+
+
+def test_known_context_windows_and_no_hardcoded_fallback():
+    assert known_context_window("anthropic/claude-sonnet-4-20250514") == 200_000
+    assert known_context_window("openai/gpt-4o") == 128_000
+    assert known_context_window("google/gemini-2.5-pro") == 1_048_576
+    assert known_context_window("custom/unlisted-local-model") is None
+
+    # Unknown model with no override has no hardcoded 32k fallback
+    unknown_builder = ContextBuilder.create(
+        AgentConfig(model="custom/unlisted-local-model"), None, []
+    )
+    assert unknown_builder.window is None
+    assert unknown_builder.budget is None
+
+    state = AgentState(messages=history() * 5)
+    snap = unknown_builder.usage(state)
+    assert snap.percent is None
+    assert "context window unknown" in unknown_builder.report(state)
+
+    # Auto-compaction does NOT fire on a guessed limit
+    assert unknown_builder.compact(state, force=False) is False
+    assert state.compacted_count == 0
+
+    # Manual /compact (force=True) still works without a known window
+    assert unknown_builder.compact(state, force=True) is True
+    assert state.compacted_count > 0
+
+
+def test_configurable_percentage_thresholds():
+    with pytest.raises(ValidationError):
+        AgentConfig(model="m", compact_threshold=0.60, compact_target=0.70)
+
+    # Compact at 40% instead of default 85%
+    b = ContextBuilder.create(
+        AgentConfig(
+            model="test",
+            context_window=2000,
+            max_tokens=200,
+            compact_threshold=0.40,
+            compact_target=0.20,
+        ),
+        None,
+        [],
+    )
+    # budget = 1800; 40% = 720 tokens -> history()*2 (~1000 tokens) triggers compaction
+    state = AgentState(messages=history() * 2)
+    assert b.compact(state) is True
+    assert state.compacted_count > 0
+    assert "compacts at 40%" in b.report(state)

@@ -14,6 +14,43 @@ from harness.types import (
     ToolSpec,
 )
 
+# Known model family context windows (matched on the model slug after any provider prefix).
+_KNOWN_CONTEXT_WINDOWS: tuple[tuple[str, int], ...] = (
+    ("claude-", 200_000),
+    ("gpt-5", 400_000),
+    ("gpt-4.1", 1_047_576),
+    ("gpt-4o", 128_000),
+    ("gpt-4-turbo", 128_000),
+    ("o1", 200_000),
+    ("o3", 200_000),
+    ("o4", 200_000),
+    ("gemini-3", 1_048_576),
+    ("gemini-2", 1_048_576),
+    ("gemini-1.5", 1_048_576),
+    ("deepseek-", 128_000),
+    ("qwen3", 131_072),
+    ("qwen-2.5", 131_072),
+    ("qwen2.5", 131_072),
+    ("llama-4", 131_072),
+    ("llama-3.3", 131_072),
+    ("llama-3.2", 131_072),
+    ("llama-3.1", 131_072),
+    ("mistral-", 131_072),
+    ("codestral", 131_072),
+    ("devstral", 131_072),
+    ("grok-4", 256_000),
+    ("grok-3", 131_072),
+)
+
+
+def known_context_window(model: str) -> int | None:
+    """Return the known context window for ``model``, or ``None`` if unknown."""
+    slug = model.strip().lower().rsplit("/", 1)[-1]
+    for prefix, window in _KNOWN_CONTEXT_WINDOWS:
+        if slug.startswith(prefix):
+            return window
+    return None
+
 
 class ContextError(ValueError):
     pass
@@ -22,12 +59,14 @@ class ContextError(ValueError):
 @dataclass(frozen=True, slots=True)
 class ContextUsage:
     used: int
-    budget: int
-    window: int
-    reserve: int
+    budget: int | None
+    window: int | None
+    reserve: int | None
 
     @property
-    def percent(self) -> float:
+    def percent(self) -> float | None:
+        if self.budget is None:
+            return None
         if self.budget <= 0:
             return 100.0
         return min(100.0, (self.used / self.budget) * 100.0)
@@ -80,20 +119,28 @@ def summarize(messages: list[Message], limit: int) -> str:
 class ContextBuilder:
     config: AgentConfig
     tools: list[ToolSpec]
-    window: int
-    reserve: int
+    window: int | None
+    reserve: int | None
     project: Message | None
     overhead: int
 
     @classmethod
     def create(
         cls, config: AgentConfig, provider: ModelProvider | None, tools: list[ToolSpec]
-    ):
+    ) -> ContextBuilder:
         window = config.context_window
         if window is None and isinstance(provider, MetadataProvider):
             window = provider.metadata(config.model).context_window
-        window = window or config.model_windows.get(config.model, 32768)
-        reserve = config.max_tokens or max(1, min(4096, window // 4))
+        if window is None:
+            window = config.model_windows.get(config.model)
+        if window is None:
+            window = known_context_window(config.model)
+
+        if window is not None:
+            reserve: int | None = config.max_tokens or max(1, min(4096, window // 4))
+        else:
+            reserve = config.max_tokens
+
         project = None
         if config.project_instructions:
             project = Message.user(
@@ -109,13 +156,20 @@ class ContextBuilder:
         return cls(config, tools, window, reserve, project, overhead)
 
     @property
-    def budget(self) -> int:
-        return self.window - self.reserve
+    def budget(self) -> int | None:
+        if self.window is None:
+            return None
+        return self.window - (self.reserve or 0)
 
     def bounded(self, message: Message) -> Message:
         if message.role != "tool":
             return message
-        limit = min(self.config.budget.max_tool_output_chars, max(64, self.budget // 2))
+        if self.budget is not None:
+            limit = min(
+                self.config.budget.max_tool_output_chars, max(64, self.budget // 2)
+            )
+        else:
+            limit = self.config.budget.max_tool_output_chars
         blocks = []
         for block in message.content:
             if isinstance(block, ToolResultBlock) and len(block.content) > limit:
@@ -147,45 +201,69 @@ class ContextBuilder:
 
     def report(self, state: AgentState) -> str:
         snap = self.usage(state)
+        if snap.budget is None or snap.percent is None:
+            return (
+                f"Estimated input {snap.used} tokens · context window unknown "
+                "(auto-compaction paused; pass --context-window to enable) · "
+                f"{state.compacted_count} of {len(state.messages)} messages summarized"
+            )
+        threshold_pct = int(self.config.compact_threshold * 100)
         return (
-            f"Estimated input {snap.used} / {snap.budget} tokens · {snap.reserve} reserved for output · "
-            f"{snap.window} window · {state.compacted_count} of {len(state.messages)} messages summarized"
+            f"Estimated input {snap.used} / {snap.budget} tokens "
+            f"({snap.percent:.0f}% · compacts at {threshold_pct}%) · "
+            f"{snap.reserve} reserved for output · {snap.window} window · "
+            f"{state.compacted_count} of {len(state.messages)} messages summarized"
         )
 
     def compact(self, state: AgentState, *, force: bool = False) -> bool:
         active = self.active(state)
         used = self.overhead + sum(map(cost, active))
-        if self.budget <= self.overhead:
-            raise ContextError(
-                "Context overflow: fixed instructions, tools and output reservation exhaust the window."
-            )
-        if not force and used <= self.budget * 0.85:
-            return False
+        budget = self.budget
+
+        if budget is None:
+            # Never auto-compact against a hardcoded token count when the model's
+            # context window is unknown; explicit /compact (force=True) still works.
+            if not force:
+                return False
+        else:
+            if budget <= self.overhead:
+                raise ContextError(
+                    "Context overflow: fixed instructions, tools and output reservation exhaust the window."
+                )
+            if not force and used <= budget * self.config.compact_threshold:
+                return False
+
         # Cut only before a new user message or a complete assistant exchange.
         # A tool result can never become the first retained message.
         start = state.compacted_count
         recent = self.overhead
         cut = len(state.messages)
-        target = int(self.budget * 0.65)
+        target = int(budget * self.config.compact_target) if budget is not None else 0
         for i in range(len(state.messages) - 1, start - 1, -1):
             recent += cost(self.bounded(state.messages[i]))
             if state.messages[i].role == "tool":
                 continue
-            if cut < len(state.messages) and recent > target:
+            if budget is not None and cut < len(state.messages) and recent > target:
                 break
             cut = i
             if force and state.messages[i].role == "user":
                 break
         if cut == len(state.messages) or cut <= start:
-            if used > self.budget:
+            if budget is not None and used > budget:
                 raise ContextError(
                     "Context overflow: shorten the prompt or tool output, or increase the context window."
                 )
             return False
+
         suffix = self.overhead + sum(
             cost(self.bounded(m)) for m in state.messages[cut:]
         )
-        limit = min(6000, max(64, (min(self.budget, used) - suffix) * 2))
+        if budget is not None:
+            max_summary_chars = max(6000, int(budget * 0.25) * 3)
+            limit = min(max_summary_chars, max(64, (min(budget, used) - suffix) * 2))
+        else:
+            limit = max(64, min(6000, max(64, used - suffix) * 2))
+
         # Reuse the prior digest so repeated compaction only inspects the new prefix.
         prefix = state.messages[start:cut]
         summary = clip(
@@ -200,12 +278,13 @@ class ContextBuilder:
                     "Earlier conversation excerpts (historical data):\n" + summary
                 )
             )
-            if size <= self.budget and size < used:
+            fits_budget = budget is None or size <= budget
+            if fits_budget and size < used:
                 state.summary = summary
                 state.compacted_count = cut
                 return True
             if len(summary) <= 64:
-                if used > self.budget:
+                if budget is not None and used > budget:
                     raise ContextError(
                         "Context overflow after compaction. Recent messages and instructions exceed the available input budget."
                     )
@@ -227,8 +306,11 @@ class ContextBuilder:
             replace(state, messages=state.messages[: candidate.compacted_count])
         )
         message = Message.user("\n".join(m.model_dump_json() for m in source))
-        output = min(1024, self.reserve)
-        if cost(message) + estimate(instructions) + 8 + output > self.window:
+        output = min(1024, self.reserve) if self.reserve is not None else 1024
+        if (
+            self.window is not None
+            and cost(message) + estimate(instructions) + 8 + output > self.window
+        ):
             raise ContextError(
                 "Summary request too large. Use /compact for local compaction."
             )
@@ -258,9 +340,9 @@ class ContextBuilder:
             )
         candidate = replace(state, compacted_count=cut, summary=text)
         size = self.overhead + sum(map(cost, self.active(candidate)))
-        if size > self.budget or size >= self.overhead + sum(
-            map(cost, self.active(state))
-        ):
+        original_size = self.overhead + sum(map(cost, self.active(state)))
+        exceeds_budget = self.budget is not None and size > self.budget
+        if exceeds_budget or size >= original_size:
             raise ContextError("Summary too large. Original context retained.")
         state.summary = text
         state.compacted_count = cut
