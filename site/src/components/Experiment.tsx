@@ -203,10 +203,31 @@ function simulate(
         ["Shared file · maths.py", "def add(a, b): return a + b"],
       ];
     }
+    case 11: {
+      // Measured with the offline ContextBuilder example in the context deep dive.
+      const reserve = reservations[choice];
+      const budget = 1024 - reserve;
+      const result = [
+        "730 tokens · Full history fits below the trigger.",
+        "234 tokens · The original fits, but crosses 85%.",
+        "234 tokens · The original exceeds the input budget.",
+        "No request sent · Even the latest question cannot fit.",
+      ][choice];
+      return [
+        ["Input budget", `1,024 − ${reserve} reserved = ${budget} tokens`],
+        ["Saved branch · 730 estimated input tokens",
+          "1  Keep add(a, b) compatible.\n2  Inspection log (270 results)\n3  Which test verifies add(2, 3)?"],
+        ["Next request · estimated", result + (choice === 0
+          ? "\nSend all three messages."
+          : choice === 3 ? "\nTry a smaller reply reservation."
+          : "\nSummary of 1 + 2, then question 3 verbatim.")],
+      ];
+    }
   }
   throw new Error("Unknown experiment");
 }
 
+const reservations = [128, 192, 384, 1000];
 const controls = [
   ["Stream", "Wait for completion"],
   ["Question only", "Include history"],
@@ -219,6 +240,7 @@ const controls = [
   ["Deny edit", "Approve once"],
   ["Human", "JSONL"],
   ["Branch A", "Branch B"],
+  reservations.map(n => `${n} tokens`),
 ];
 
 export function Experiment({ index }: { index: number }) {
@@ -229,6 +251,7 @@ export function Experiment({ index }: { index: number }) {
   return (
     <section className="experiment" aria-label="Offline experiment">
       <div className="lab-bar">
+        {index === 11 && <strong>Reserve for reply</strong>}
         <Choices
           items={controls[index]}
           value={choice}

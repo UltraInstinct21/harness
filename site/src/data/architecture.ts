@@ -12,9 +12,9 @@ export const MODULES: ModuleSpec[] = [
     layer: "Package Root",
     visibility: "Public API",
     responsibilities: [
-      "Re-exports 73 UI-free public symbols spanning harness.agent (17), harness.types (19), harness.provider (17), harness.tools (9), harness.permissions (6), harness.runtime (3), and backward-compatible LLMClient/StreamError (2).",
+      "Exposes the agent, message types, providers, tools, permissions and runtime without importing terminal UI libraries.",
     ],
-    exports: ["Agent", "LocalRuntime", "PermissionPolicy", "ModelProvider", "ToolRegistry", "... (73 symbols)"],
+    exports: ["Agent", "LocalRuntime", "PermissionPolicy", "ModelProvider", "ToolRegistry", "... (75 symbols)"],
   },
   {
     path: "src/harness/cli/ (app, tui, render, commands, theme, headless)",
@@ -136,13 +136,23 @@ export const MODULES: ModuleSpec[] = [
     exports: ["LLMClient", "StreamError", "parse_stream_payload()"],
   },
   {
-    path: "tests/ (16 test suites)",
+    path: "src/harness/context.py",
+    layer: "Layer 4: Request construction",
+    visibility: "Public API",
+    responsibilities: [
+      "Resolve the window, estimate input costs and reserve room for output. Build a bounded request without changing original messages.",
+      "Check local excerpts or a provider summary before saving the new compaction boundary.",
+    ],
+    exports: ["ContextBuilder", "ContextError", "project_instructions()"],
+  },
+  {
+    path: "tests/ (17 test suites)",
     layer: "Verification",
     visibility: "Test Suite",
     responsibilities: [
-      "263 offline tests covering session replay, interrupted writes, branching, TUI/CLI/headless modes, UI-import isolation, LocalRuntime, built-in coding tools, permissions, agent loop, types, tools, providers, SSE parser, legacy client, and cross-provider contracts.",
+      "281 offline tests covering context budgets, compaction, session replay, interrupted writes, branching, TUI/CLI/headless modes, UI-import isolation, LocalRuntime, built-in coding tools, permissions, agent loop, types, tools, providers, SSE parser, legacy client, and cross-provider contracts.",
     ],
-    exports: ["263 passing tests"],
+    exports: ["281 passing tests"],
   },
 ];
 
@@ -220,9 +230,16 @@ export const ROADMAP_BRIDGE: RoadmapMilestone[] = [
   {
     stage: "Stage 9",
     title: "Context compaction",
+    status: "Completed",
+    summary:
+      "Reserve output tokens and compact older messages while keeping the original branch intact.",
+  },
+  {
+    stage: "Stage 10",
+    title: "Configuration and logging",
     status: "Next",
     summary:
-      "Summarize older messages to fit the model’s token budget while preserving the original branch on disk.",
+      "Resolve layered TOML settings and provide logs for inspecting runs.",
   },
   {
     stage: "Later",

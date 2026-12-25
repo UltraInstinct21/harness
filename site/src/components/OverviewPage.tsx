@@ -194,7 +194,7 @@ export function OverviewPage() {
       </header>
       <section id="syllabus" className="syllabus">
         <div className="eyebrow">
-          The syllabus <span>11 lessons · 4 units</span>
+          The syllabus <span>{lessons.length} lessons · {units.length} units</span>
         </div>
         <h2>From first token to working agent</h2>
         <p>

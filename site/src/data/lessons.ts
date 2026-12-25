@@ -2,7 +2,7 @@ export const units = [
   { name: "How does a model reply?", start: 0, end: 2 },
   { name: "How do we make replies reliable?", start: 2, end: 6 },
   { name: "How does chat become an agent?", start: 6, end: 9 },
-  { name: "How do we pick up tomorrow?", start: 9, end: 11 },
+  { name: "How do we pick up tomorrow?", start: 9, end: 12 },
 ];
 
 interface Lesson {
@@ -249,6 +249,26 @@ export const lessons: Lesson[] = [
       "Zero. Resume reconstructs messages. It omits the incomplete exchange, and the recorded result still counts toward historical tool usage.",
     bridge:
       "We started with one text fragment. Now we can restore a whole branch. Eventually that branch will exceed the model’s context window. Which earlier decisions should we summarize, and which evidence must stay exact?",
+  },
+  {
+    id: "chapter-11-context-compaction",
+    title: "What fits in the next request?",
+    opening:
+      "Our fix works. After a long inspection log, we ask which test proves it. The session still contains everything, but the model has a limited space for the question, history and answer together. That space is its context window.",
+    predict:
+      "Keep the window at 1,024 tokens. Reserve more space for the reply. At 192 tokens, does the full conversation still fit? Does Harness send it all?",
+    heading: "Make room before the window fills",
+    why: "A token is a piece of text the model processes. Subtract the reply reservation first. With 192 tokens reserved, we have 832 for input. Our 730-token estimate fits, but uses 88% of that space. Harness tries to compact above 85% so the next turn has room to grow.",
+    change:
+      "Dropping the oldest messages would lose our instruction to keep add(a, b) compatible. Instead, ContextBuilder extracts a short summary of the older messages. It keeps the latest question intact and checks that the new request fits and is smaller before accepting the summary.",
+    excerpts: [[0, 180, 4]],
+    tradeoff:
+      "The summary covers two original messages. Both stay in the saved branch, but a detail buried halfway through the log may disappear from the request. Check the original with /export and repeat any critical constraint before authorizing an edit.",
+    check: "Why can reserving 1,000 tokens for a better answer leave us with no answer at all?",
+    answer:
+      "Only 24 tokens remain for input. Even the latest question and request framing exceed that. Harness stops locally. Reduce the output reservation or shorten the prompt before retrying.",
+    bridge:
+      "We can now trace a failing test through a complete agent run, save it and decide what the next model sees. One design question remains. Where should limits come from when a project, a user and a command-line flag all specify different values?",
   },
 ];
 

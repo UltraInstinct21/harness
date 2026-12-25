@@ -11,8 +11,8 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
       <header className="article-header">
         <h1 className="page-title">Architecture and roadmap</h1>
         <p className="page-lead">
-          Stage 8 gives both CLI modes a shared session store. Follow a prompt
-          through the five layers and see where the conversation is saved.
+          Follow a prompt through the five layers. Stage 9 selects what the
+          model sees while preserving the full conversation on disk.
         </p>
       </header>
 
@@ -116,7 +116,7 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
                 <td className="cell-primary">Quality &amp; Tests</td>
                 <td className="mono">pytest, ruff</td>
                 <td>
-                  263 offline tests across 16 suites with{" "}
+                  281 offline tests across 17 suites with{" "}
                   <code>asyncio_mode = "auto"</code>, temporary workspaces, and{" "}
                   <code>line-length = 88</code> formatting.
                 </td>
@@ -127,10 +127,10 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
       </section>
 
       <section className="content-section">
-        <h2 className="section-heading first">Roadmap: Stage 0 to Stage 9+</h2>
+        <h2 className="section-heading first">Roadmap: Stage 0 to Stage 10</h2>
         <p>
-          Stage 8 keeps the full history on disk. Stage 9 will decide which
-          messages and summaries fit in the next model request.
+          Stage 9 bounds each model request. Stage 10 will cover configuration
+          and logging.
         </p>
 
         <div className="table-wrap">
@@ -171,13 +171,13 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
 
         <p className="section-link-row">
           <a
-            href="#/deep-dives/session-replay"
+            href="#/deep-dives/context-budget"
             onClick={(e) => {
               e.preventDefault();
-              onNavigate("#/deep-dives/session-replay");
+              onNavigate("#/deep-dives/context-budget");
             }}
           >
-            Read Deep Dive 11 on branching and replaying a session
+            Read Deep Dive 12 on context budgets and compaction
           </a>
         </p>
       </section>

@@ -105,6 +105,18 @@ export function ReferencePage({ theme }: { theme: "light" | "dark" }) {
         <code>/branches</code> and <code>/switch ID</code> to revisit an answer.
         Check plaintext exports from <code>/export</code> before sharing them.
       </p>
+      <h2 className="section-heading">Context limits</h2>
+      <p>
+        <code>/context</code> estimates the next request. <code>/usage</code>{" "}
+        tracks cumulative usage. For an 8,192-token deployment, start with{" "}
+        <code>uv run harness --continue --context-window 8192 --max-output-tokens 1024</code>{" "}
+        to leave 7,168 tokens for input, including instructions and tools.
+      </p>
+      <p>
+        <code>/compact</code> extracts older details locally. <code>/compact llm</code>{" "}
+        sends them to the active provider and may incur charges.{" "}
+        <a href="#/guide/chapter-11-context-compaction">Try the offline experiment →</a>
+      </p>
       <h2 className="section-heading">Architecture and source</h2>
       <p>
         <a href="#/architecture">
