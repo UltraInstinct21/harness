@@ -1,6 +1,5 @@
 import json
 from collections.abc import AsyncIterator
-from contextlib import aclosing
 from dataclasses import dataclass, field
 
 from harness.types import (
@@ -69,7 +68,11 @@ def _merge_usage(current: Usage | None, incoming: Usage | None) -> Usage | None:
         return current
     if current is None:
         return incoming
-    prompt = incoming.prompt_tokens if incoming.prompt_tokens is not None else current.prompt_tokens
+    prompt = (
+        incoming.prompt_tokens
+        if incoming.prompt_tokens is not None
+        else current.prompt_tokens
+    )
     completion = (
         incoming.completion_tokens
         if incoming.completion_tokens is not None
@@ -95,7 +98,7 @@ class StreamAccumulator:
 
         self._blocks: list[ContentBlock] = []
         self._text_parts: list[str] = []
-        self._pending: dict[str, _PendingToolCall] = {}   # call_id -> in-flight buffer
+        self._pending: dict[str, _PendingToolCall] = {}  # call_id -> in-flight buffer
         self._malformed: list[MalformedToolCall] = []
 
     def _flush_text(self) -> None:
@@ -211,11 +214,11 @@ async def accumulate_stream(
 ) -> AccumulatedResponse:
     """Convenience helper to consume an entire StreamEvent iterator into an AccumulatedResponse."""
     acc = StreamAccumulator()
-    if hasattr(events, "aclose"):
-        async with aclosing(events) as stream:  # type: ignore[arg-type]
-            async for event in stream:
-                acc.feed(event)
-    else:
+    try:
         async for event in events:
             acc.feed(event)
+    finally:
+        aclose = getattr(events, "aclose", None)
+        if callable(aclose):
+            await aclose()
     return acc.build()

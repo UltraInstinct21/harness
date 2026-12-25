@@ -336,7 +336,9 @@ def cli(
     factories = {}
     for name, env_name in _API_KEY_ENV.items():
         key = os.environ.get(env_name, "").strip()
-        if key or name == "llama_cpp":
+        if name == "opencode_zen_free":
+            key = os.environ.get("OPENCODE_ZEN_SESSION_TOKEN", "").strip() or key
+        if key or name in _KEYLESS_PROVIDERS:
             factories[name] = partial(
                 registry.create, _provider_config(name, key, os.environ)
             )

@@ -1,0 +1,509 @@
+"""OpenCode-style modal picker dialogs for switching models/providers and resuming sessions."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from prompt_toolkit.buffer import Buffer
+from prompt_toolkit.data_structures import Point
+from prompt_toolkit.formatted_text import StyleAndTextTuples
+from prompt_toolkit.layout import (
+    BufferControl,
+    Dimension,
+    FormattedTextControl,
+    HSplit,
+    VSplit,
+    Window,
+)
+from prompt_toolkit.layout.containers import AnyContainer
+from prompt_toolkit.layout.controls import UIContent, UIControl
+from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
+from prompt_toolkit.widgets import Frame
+
+from harness.cli.theme import sanitize_terminal_text
+from harness.session import MessageEntry, SessionError, SessionStore
+
+# Curated defaults per provider so the model picker is immediately useful even offline.
+PROVIDER_MODEL_PRESETS: dict[str, tuple[str, ...]] = {
+    "openrouter": (
+        "anthropic/claude-sonnet-4",
+        "anthropic/claude-opus-4",
+        "openai/gpt-4o",
+        "openai/gpt-4o-mini",
+        "google/gemini-2.5-pro",
+        "deepseek/deepseek-r1",
+    ),
+    "anthropic": (
+        "claude-sonnet-4-20250514",
+        "claude-opus-4-20250514",
+        "claude-3-7-sonnet-20250219",
+        "claude-3-5-haiku-20241022",
+    ),
+    "openai": (
+        "gpt-4o",
+        "gpt-4o-mini",
+        "o3-mini",
+        "o1",
+    ),
+    "opencode_zen": (
+        "claude-sonnet-4",
+        "gpt-4o",
+        "big-pickle",
+    ),
+    "opencode_zen_free": (
+        "big-pickle",
+        "kimi-k2.5-free",
+        "glm-4.7-free",
+        "minimax-m2.1-free",
+    ),
+    "llama_cpp": ("local-model",),
+}
+
+PROVIDER_ENV_HINT: dict[str, str] = {
+    "openrouter": "OPENROUTER_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+    "openai": "OPENAI_API_KEY",
+    "opencode_zen": "OPENCODE_ZEN_API_KEY",
+    "opencode_zen_free": "keyless",
+    "llama_cpp": "local",
+}
+
+NEW_SESSION_SENTINEL = "__new_session__"
+
+
+@dataclass(frozen=True, slots=True)
+class PickerOption:
+    """One selectable (or disabled) item in a modal picker list."""
+
+    value: Any
+    label: str
+    group: str = ""
+    meta: str = ""
+    active: bool = False
+    disabled: bool = False
+    search_text: str = ""
+
+    def matches(self, query: str) -> bool:
+        tokens = query.lower().split()
+        if not tokens:
+            return True
+        haystack = f"{self.group} {self.label} {self.meta} {self.search_text}".lower()
+        return all(token in haystack for token in tokens)
+
+
+@dataclass(frozen=True, slots=True)
+class _DisplayRow:
+    kind: str  # "header" | "option" | "empty"
+    text: str = ""
+    option: PickerOption | None = None
+
+
+class _PickerListControl(UIControl):
+    """Scrollable, clickable list view for a PickerDialog."""
+
+    def __init__(self, dialog: PickerDialog) -> None:
+        self._dialog = dialog
+
+    def create_content(self, width: int, height: int) -> UIContent:
+        rows = self._dialog.visible_rows
+        selected_row = self._dialog.selected_row_index
+        rendered: list[StyleAndTextTuples] = []
+        inner_width = max(20, width)
+
+        for idx, row in enumerate(rows):
+            if row.kind == "header":
+                rendered.append([("class:dialog.group", f" {row.text}")])
+            elif row.kind == "empty":
+                rendered.append([("class:dialog.muted", f" {row.text}")])
+            elif row.option is not None:
+                opt = row.option
+                is_sel = idx == selected_row
+                marker = "●" if opt.active else " "
+                if opt.disabled:
+                    style = "class:dialog.disabled"
+                    meta_style = "class:dialog.disabled"
+                elif is_sel:
+                    style = "class:dialog.item.selected"
+                    meta_style = "class:dialog.meta.selected"
+                else:
+                    style = "class:dialog.item"
+                    meta_style = "class:dialog.meta"
+
+                prefix = f" {marker} "
+                label = sanitize_terminal_text(opt.label)
+                meta = sanitize_terminal_text(opt.meta)
+                if meta:
+                    max_label = max(12, inner_width - len(prefix) - len(meta) - 3)
+                    if len(label) > max_label:
+                        label = label[: max_label - 1] + "…"
+                    gap = max(2, inner_width - len(prefix) - len(label) - len(meta) - 1)
+                    rendered.append(
+                        [
+                            (style, f"{prefix}{label}{' ' * gap}"),
+                            (meta_style, f"{meta} "),
+                        ]
+                    )
+                else:
+                    pad = max(1, inner_width - len(prefix) - len(label))
+                    rendered.append([(style, f"{prefix}{label}{' ' * pad}")])
+
+        cursor_y = max(0, min(selected_row, max(0, len(rendered) - 1)))
+        return UIContent(
+            get_line=lambda i: rendered[i] if 0 <= i < len(rendered) else [],
+            line_count=max(1, len(rendered)),
+            cursor_position=Point(x=0, y=cursor_y),
+            show_cursor=False,
+        )
+
+    def mouse_handler(self, mouse_event: MouseEvent):  # type: ignore[override]
+        if mouse_event.event_type == MouseEventType.SCROLL_UP:
+            self._dialog.move(-1)
+            return None
+        if mouse_event.event_type == MouseEventType.SCROLL_DOWN:
+            self._dialog.move(1)
+            return None
+        if (
+            mouse_event.event_type == MouseEventType.MOUSE_UP
+            and mouse_event.button == MouseButton.LEFT
+            and self._dialog.select_row(mouse_event.position.y)
+        ):
+            self._dialog.confirm()
+            return None
+        return NotImplemented
+
+
+class PickerDialog:
+    """Reusable centered modal dialog with search filter, keyboard nav, and mouse click."""
+
+    def __init__(
+        self,
+        *,
+        title: str,
+        options: Sequence[PickerOption],
+        on_select: Callable[[Any], None],
+        on_cancel: Callable[[], None],
+        on_invalidate: Callable[[], None],
+        footer_hint: str = "↑/↓ move · Enter select · Esc close",
+        custom_option_builder: Callable[[str], PickerOption | None] | None = None,
+        max_visible_rows: int = 14,
+        initial_value: Any = None,
+    ) -> None:
+        self.title = title
+        self.footer_hint = footer_hint
+        self._all_options: list[PickerOption] = list(options)
+        self._on_select = on_select
+        self._on_cancel = on_cancel
+        self._on_invalidate = on_invalidate
+        self._custom_option_builder = custom_option_builder
+        self._max_visible_rows = max(4, max_visible_rows)
+        self._initial_value = initial_value
+
+        self.filter_buffer = Buffer(multiline=False)
+        self.filter_buffer.on_text_changed += self._on_filter_changed
+
+        self.visible_rows: list[_DisplayRow] = []
+        self.selected_row_index: int = -1
+        self._rebuild_rows(prefer_active=True)
+
+        self._list_control = _PickerListControl(self)
+        self.filter_window = Window(
+            content=BufferControl(buffer=self.filter_buffer),
+            height=1,
+            style="class:dialog.input",
+        )
+        self.list_window = Window(
+            content=self._list_control,
+            height=Dimension(min=4, max=self._max_visible_rows),
+            style="class:dialog.body",
+        )
+        self.container: AnyContainer = self._build_container()
+
+    def _build_container(self) -> AnyContainer:
+        search_bar = VSplit(
+            [
+                Window(
+                    content=FormattedTextControl([("class:dialog.prompt", " / ")]),
+                    dont_extend_width=True,
+                    height=1,
+                    style="class:dialog.input",
+                ),
+                self.filter_window,
+            ],
+            height=1,
+            style="class:dialog.input",
+        )
+        divider = Window(height=1, char="─", style="class:dialog.border")
+        footer = Window(
+            content=FormattedTextControl(
+                [("class:dialog.muted", f" {self.footer_hint}")]
+            ),
+            height=1,
+            style="class:dialog.body",
+        )
+        body = HSplit(
+            [
+                search_bar,
+                divider,
+                self.list_window,
+                divider,
+                footer,
+            ],
+            width=Dimension(min=56, preferred=74, max=96),
+            style="class:dialog.body",
+        )
+        return Frame(body=body, title=f" {self.title} ", style="class:dialog")
+
+    def _on_filter_changed(self, _buf: Buffer) -> None:
+        self._rebuild_rows(prefer_active=False)
+        self._on_invalidate()
+
+    def _selectable_indices(self) -> list[int]:
+        return [
+            idx
+            for idx, row in enumerate(self.visible_rows)
+            if row.kind == "option"
+            and row.option is not None
+            and not row.option.disabled
+        ]
+
+    def _rebuild_rows(self, *, prefer_active: bool) -> None:
+        query = self.filter_buffer.text.strip()
+        matched = [opt for opt in self._all_options if opt.matches(query)]
+
+        if query and self._custom_option_builder is not None:
+            custom = self._custom_option_builder(query)
+            if custom is not None and not any(
+                opt.value == custom.value and not opt.disabled for opt in matched
+            ):
+                matched.append(custom)
+
+        rows: list[_DisplayRow] = []
+        last_group: str | None = None
+        for opt in matched:
+            if opt.group and opt.group != last_group:
+                rows.append(_DisplayRow(kind="header", text=opt.group))
+                last_group = opt.group
+            rows.append(_DisplayRow(kind="option", option=opt))
+
+        if not rows:
+            rows.append(_DisplayRow(kind="empty", text="No matching items"))
+
+        self.visible_rows = rows
+        selectable = self._selectable_indices()
+        if not selectable:
+            self.selected_row_index = -1
+            return
+
+        if prefer_active:
+            if self._initial_value is not None:
+                for idx in selectable:
+                    opt = self.visible_rows[idx].option
+                    if opt is not None and opt.value == self._initial_value:
+                        self.selected_row_index = idx
+                        return
+            for idx in selectable:
+                opt = self.visible_rows[idx].option
+                if opt is not None and opt.active:
+                    self.selected_row_index = idx
+                    return
+        self.selected_row_index = selectable[0]
+
+    @property
+    def selected_option(self) -> PickerOption | None:
+        if 0 <= self.selected_row_index < len(self.visible_rows):
+            row = self.visible_rows[self.selected_row_index]
+            if row.option is not None and not row.option.disabled:
+                return row.option
+        return None
+
+    def move(self, delta: int) -> None:
+        selectable = self._selectable_indices()
+        if not selectable:
+            return
+        if self.selected_row_index not in selectable:
+            self.selected_row_index = selectable[0]
+        else:
+            pos = selectable.index(self.selected_row_index)
+            self.selected_row_index = selectable[(pos + delta) % len(selectable)]
+        self._on_invalidate()
+
+    def select_row(self, row_index: int) -> bool:
+        if 0 <= row_index < len(self.visible_rows):
+            row = self.visible_rows[row_index]
+            if (
+                row.kind == "option"
+                and row.option is not None
+                and not row.option.disabled
+            ):
+                self.selected_row_index = row_index
+                self._on_invalidate()
+                return True
+        return False
+
+    def confirm(self) -> bool:
+        option = self.selected_option
+        if option is None:
+            return False
+        self._on_select(option.value)
+        return True
+
+    def cancel(self) -> None:
+        self._on_cancel()
+
+
+def build_model_picker_options(
+    *,
+    current_provider: str,
+    current_model: str,
+    available_providers: Iterable[str],
+    recent_models: Sequence[str],
+    all_providers: Sequence[str] = tuple(PROVIDER_MODEL_PRESETS.keys()),
+) -> list[PickerOption]:
+    """Build grouped ``(provider, model_id)`` options for the model/provider modal."""
+    configured = set(available_providers)
+    configured.add(current_provider)
+
+    # Order: active provider first, then other configured providers, then unconfigured.
+    ordered_providers: list[str] = []
+    for name in [current_provider, *sorted(configured), *all_providers]:
+        if name not in ordered_providers:
+            ordered_providers.append(name)
+
+    options: list[PickerOption] = []
+    seen: set[tuple[str, str]] = set()
+
+    for provider in ordered_providers:
+        is_configured = provider in configured
+        env_hint = PROVIDER_ENV_HINT.get(provider, "")
+        group_label = (
+            provider
+            if is_configured
+            else f"{provider} (set {env_hint})"
+            if env_hint
+            else f"{provider} (unavailable)"
+        )
+
+        candidates: list[str] = []
+        if provider == current_provider and current_model:
+            candidates.append(current_model)
+        if provider == current_provider:
+            for item in recent_models:
+                if item not in candidates:
+                    candidates.append(item)
+        for preset in PROVIDER_MODEL_PRESETS.get(provider, ()):
+            if preset not in candidates:
+                candidates.append(preset)
+
+        for model_id in candidates:
+            key = (provider, model_id)
+            if key in seen:
+                continue
+            seen.add(key)
+            is_active = provider == current_provider and model_id == current_model
+            meta = (
+                "active"
+                if is_active
+                else ("unconfigured" if not is_configured else provider)
+            )
+            options.append(
+                PickerOption(
+                    value=key,
+                    label=model_id,
+                    group=group_label,
+                    meta=meta,
+                    active=is_active,
+                    disabled=not is_configured,
+                    search_text=f"{provider}/{model_id}",
+                )
+            )
+    return options
+
+
+def build_custom_model_option(
+    query: str,
+    *,
+    current_provider: str,
+    available_providers: Iterable[str],
+) -> PickerOption | None:
+    """Allow typing a custom ``model`` or ``provider/model`` directly in the model dialog."""
+    cleaned = query.strip()
+    if not cleaned:
+        return None
+    configured = set(available_providers)
+    configured.add(current_provider)
+
+    provider = current_provider
+    model_id = cleaned
+    if "/" in cleaned:
+        prefix, rest = cleaned.split("/", 1)
+        prefix_lower = prefix.strip().lower()
+        if prefix_lower in configured and rest.strip():
+            provider = prefix_lower
+            model_id = rest.strip()
+    return PickerOption(
+        value=(provider, model_id),
+        label=f"Use custom: {provider}/{model_id}",
+        group="Custom",
+        meta="enter",
+        search_text=cleaned,
+    )
+
+
+def build_session_picker_options(
+    store: SessionStore,
+    *,
+    active_session_id: str | None,
+) -> list[PickerOption]:
+    """Build filterable options for workspace sessions plus '+ New session'."""
+    options: list[PickerOption] = [
+        PickerOption(
+            value=NEW_SESSION_SENTINEL,
+            label="+ New session",
+            group="Actions",
+            meta="start fresh",
+            search_text="new fresh conversation",
+        )
+    ]
+
+    for session_id in store.list_sessions():
+        is_active = session_id == active_session_id
+        try:
+            tree = store.load(session_id)
+            path = tree.path()
+            latest = next(reversed(tree.entries.values()))
+            saved_model = tree.model()
+            msg_count = sum(1 for entry in path if isinstance(entry, MessageEntry))
+            first_user = ""
+            for entry in path:
+                if isinstance(entry, MessageEntry) and entry.data.role == "user":
+                    first_user = " ".join(entry.data.text.split())
+                    if first_user:
+                        break
+            snippet = first_user[:44] + ("…" if len(first_user) > 44 else "")
+            label = snippet or f"Session {session_id[:12]}"
+            stamp = latest.timestamp.strftime("%Y-%m-%d %H:%M")
+            meta = f"{session_id[:8]} · {msg_count}m · {saved_model.model} · {stamp}"
+            options.append(
+                PickerOption(
+                    value=session_id,
+                    label=label,
+                    group="Workspace Sessions",
+                    meta=meta,
+                    active=is_active,
+                    search_text=f"{session_id} {saved_model.provider} {saved_model.model} {first_user}",
+                )
+            )
+        except OSError, SessionError:
+            options.append(
+                PickerOption(
+                    value=session_id,
+                    label=f"Session {session_id[:12]} (unreadable)",
+                    group="Workspace Sessions",
+                    meta="corrupted",
+                    active=is_active,
+                    disabled=True,
+                )
+            )
+    return options

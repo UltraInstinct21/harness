@@ -112,6 +112,23 @@ PROMPT_STYLE = PromptStyle.from_dict(
         "completion-menu.meta.completion.current": "bg:#333333 #bdbdbd",
         "scrollbar.background": "bg:#161616",
         "scrollbar.button": "bg:#4a4a4a",
+        "scrollbar.track": "bg:#0e0e0e #2c2c2c",
+        "scrollbar.thumb": "bg:#0e0e0e #9a9a9a",
+        "selection": "bg:#3a3a3a #ffffff",
+        "dialog": "bg:#141414 #f2f2f2",
+        "dialog.body": "bg:#141414 #f2f2f2",
+        "dialog.border": "bg:#141414 #4a4a4a",
+        "dialog.input": "bg:#1c1c1c #ffffff",
+        "dialog.prompt": "bg:#1c1c1c #ffffff bold",
+        "dialog.group": "bg:#141414 #7a7a7a bold",
+        "dialog.item": "bg:#141414 #d4d4d4",
+        "dialog.item.selected": "bg:#303030 #ffffff bold",
+        "dialog.meta": "bg:#141414 #6e6e6e",
+        "dialog.meta.selected": "bg:#303030 #bdbdbd",
+        "dialog.disabled": "bg:#141414 #4a4a4a",
+        "dialog.muted": "bg:#141414 #6e6e6e",
+        "frame.border": "bg:#141414 #4a4a4a",
+        "frame.label": "bg:#141414 #ffffff bold",
     }
 )
 

@@ -157,7 +157,7 @@ async def test_tui_context_and_llm(tmp_path, monkeypatch):
     )
     tui._input_buffer.text = "/context"
     tui._submit_input()
-    assert "Estimated input" in tui._cached_ansi
+    assert "Estimated input" in tui._transcript.text
     tui._input_buffer.text = "/compact llm"
     tui._submit_input()
     await tui._turn_task

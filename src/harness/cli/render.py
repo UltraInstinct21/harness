@@ -55,6 +55,7 @@ def render_to_ansi(renderable: RenderableType, *, width: int = 80) -> str:
         color_system="truecolor",
         highlight=False,
         width=max(40, width),
+        height=25,
     )
     console.print(renderable)
     return buf.getvalue()
@@ -254,12 +255,23 @@ class TerminalRenderer:
                 line.append(f" {safe_err}", style="primary")
                 self.err_console.print(line)
 
-    def render_usage_inline(self, usage: Usage, *, turns: int) -> None:
+    def render_usage_inline(
+        self,
+        usage: Usage,
+        *,
+        turns: int = 0,
+        tok_per_sec: float | None = None,
+    ) -> None:
         in_tok = usage.prompt_tokens or 0
         out_tok = usage.completion_tokens or 0
         total = usage.total_tokens or (in_tok + out_tok)
+        speed = (
+            f"{tok_per_sec:.0f} tok/s · "
+            if tok_per_sec is not None and tok_per_sec >= 100.0
+            else (f"{tok_per_sec:.1f} tok/s · " if tok_per_sec is not None else "")
+        )
         footer = Text(
-            f"  {turns} turn(s) · {in_tok} in · {out_tok} out · {total} total tokens",
+            f"  {speed}{in_tok} in · {out_tok} out · {total} total tokens",
             style="muted",
         )
         self.console.print(footer)
@@ -293,25 +305,33 @@ class TerminalRenderer:
         table.add_column("Description", style="secondary")
 
         rows = [
-            ("/help", "Show commands and keybindings"),
-            ("/model [name]", "Show or switch the active model (e.g. provider/model)"),
-            ("/new", "Start a fresh conversation and reset session usage"),
-            ("/sessions", "List saved workspace sessions"),
-            ("/resume [id]", "Resume latest session or unique ID prefix"),
-            ("/export [path]", "Save active history to a new JSONL file"),
+            ("/help", "Show commands and keybindings (Ctrl+X h)"),
+            (
+                "/model [name]",
+                "Open model/provider dialog or switch directly (Ctrl+X m)",
+            ),
+            ("/new", "Start a fresh conversation and reset session usage (Ctrl+X n)"),
+            ("/sessions", "Open session picker dialog (Ctrl+X l)"),
+            ("/resume [id]", "Open session picker or resume a unique ID prefix"),
+            ("/copy", "Copy selected text or last response to clipboard (Ctrl+X y)"),
+            ("/mouse", "Toggle mouse capture for native terminal selection"),
+            ("/export [path]", "Save active history to a new JSONL file (Ctrl+X x)"),
             ("/tree", "Show session entries and branches"),
             ("/branch <id>", "Fork at an entry without changing files"),
             ("/branches", "List branch tips"),
             ("/switch <id>", "Switch to a branch tip"),
             ("/tools", "List available tools"),
-            ("/context","Estimate input and reserved output tokens"),
-            ("/compact [llm]","Local excerpts by default. llm makes a billed model call"),
+            ("/context", "Estimate input and reserved output tokens"),
+            (
+                "/compact [llm]",
+                "Local excerpts by default (Ctrl+X c). llm makes a billed model call",
+            ),
             ("/usage", "Show cumulative token usage and tool counts"),
             (
                 "/permissions [mode]",
                 "Show or switch permission mode (read_only, ask, workspace, unrestricted)",
             ),
-            ("/exit", "Exit the CLI"),
+            ("/exit", "Exit the CLI (Ctrl+X q / Ctrl+D)"),
         ]
         for cmd, desc in rows:
             table.add_row(cmd, desc)
@@ -319,8 +339,10 @@ class TerminalRenderer:
         self.console.print(table)
         self.console.print(
             Text(
-                "  Keys: Enter send · Tab/Right autocomplete · Alt+Enter/Ctrl+J newline · "
-                "PgUp/PgDn scroll · Ctrl+C cancel · Ctrl+D exit",
+                "  OpenCode keys (leader Ctrl+X): m models · l sessions · n new · y copy · "
+                "d toggle tools · c compact · x export · h help · q quit\n"
+                "  Direct keys: F2/Shift+F2 cycle models · drag text to copy · click tool / "
+                "Ctrl+O expand · PgUp/Dn scroll · Ctrl+G bottom · Ctrl+C cancel",
                 style="muted",
             )
         )

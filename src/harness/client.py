@@ -1,5 +1,5 @@
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from types import TracebackType
 from typing import Self
@@ -105,8 +105,7 @@ class LLMClient:
                 "model": self.model_id,
                 "stream": False,
                 "messages": [
-                    {"role": msg["role"], "content": msg["content"]}
-                    for msg in messages
+                    {"role": msg["role"], "content": msg["content"]} for msg in messages
                 ],
             },
         )
@@ -114,7 +113,7 @@ class LLMClient:
         payload = response.json()
         return payload["choices"][0]["message"]["content"]
 
-    async def stream(self, messages: list[dict[str, str]]) -> AsyncIterator[str]:
+    async def stream(self, messages: list[dict[str, str]]) -> AsyncGenerator[str]:
         """Stream assistant text chunks incrementally from the provider.
 
         Callers that may stop iterating early (e.g. ``break``) should wrap this
@@ -133,8 +132,7 @@ class LLMClient:
                 "model": self.model_id,
                 "stream": True,
                 "messages": [
-                    {"role": msg["role"], "content": msg["content"]}
-                    for msg in messages
+                    {"role": msg["role"], "content": msg["content"]} for msg in messages
                 ],
             },
         ) as response:

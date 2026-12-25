@@ -1,5 +1,5 @@
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from types import TracebackType
 from typing import Self
@@ -56,12 +56,14 @@ def _block_to_anthropic_user(block: TextBlock | ToolResultBlock) -> dict[str, ob
         "is_error": block.is_error,
     }
 
+
 def _tool_to_anthropic(tool: ToolSpec) -> dict[str, object]:
     return {
         "name": tool.name,
         "description": tool.description,
         "input_schema": tool.input_schema,
     }
+
 
 def _build_body(
     request: ModelRequest,
@@ -180,7 +182,7 @@ def _error_from_response(
             err_type = err.get("type")
         elif isinstance(err, str):
             message = err
-    except (ValueError, AttributeError):
+    except ValueError, AttributeError:
         pass
 
     kw = {"provider": provider, "status_code": status}
@@ -409,7 +411,7 @@ class AnthropicProvider:
     def name(self) -> str:
         return "anthropic"
 
-    async def stream(self, request: ModelRequest) -> AsyncIterator[StreamEvent]:
+    async def stream(self, request: ModelRequest) -> AsyncGenerator[StreamEvent]:
         body = _build_body(request, default_max_tokens=self._default_max_tokens)
         normalizer = _AnthropicStreamNormalizer()
 

@@ -1,22 +1,29 @@
 """Minimal monochrome dark-mode TUI with a pinned bottom chat bar."""
 
+from __future__ import annotations
+
 import asyncio
-import io
 import shutil
+import time
 from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import AsyncExitStack, aclosing
 from pathlib import Path
 
 from prompt_toolkit.application import Application
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.data_structures import Point
-from prompt_toolkit.formatted_text import ANSI, AnyFormattedText
+from prompt_toolkit.document import Document
+from prompt_toolkit.filters import Condition
+from prompt_toolkit.formatted_text import StyleAndTextTuples
 from prompt_toolkit.history import FileHistory, History, InMemoryHistory
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.key_binding.key_processor import KeyPressEvent
 from prompt_toolkit.layout import (
     BufferControl,
+    ConditionalContainer,
     Dimension,
+    DynamicContainer,
     Float,
     FloatContainer,
     FormattedTextControl,
@@ -25,11 +32,8 @@ from prompt_toolkit.layout import (
     VSplit,
     Window,
 )
-from prompt_toolkit.layout.margins import ScrollbarMargin
 from prompt_toolkit.layout.menus import CompletionsMenu
 from prompt_toolkit.layout.processors import AppendAutoSuggestion
-from prompt_toolkit.mouse_events import MouseEvent, MouseEventType
-from rich.console import Console
 
 from harness.agent import (
     Agent,
@@ -37,11 +41,18 @@ from harness.agent import (
     AgentEvent,
     AgentState,
     AgentTextDeltaEvent,
+    ContextCompactedEvent,
     ExecutionBudget,
     MessageCompletedEvent,
+    RetryScheduledEvent,
     RunCancelledEvent,
     RunCompletedEvent,
     RunFailedEvent,
+    RunStartedEvent,
+    ToolExecutionCompletedEvent,
+    ToolExecutionStartedEvent,
+    TurnStartedEvent,
+    UsageUpdatedEvent,
 )
 from harness.cli.commands import (
     SessionContext,
@@ -49,14 +60,44 @@ from harness.cli.commands import (
     SlashCommandCompleter,
     handle_slash_command,
 )
-from harness.cli.render import TerminalRenderer, build_markdown, render_to_ansi
 from harness.cli.sessions import Conversation
-from harness.cli.theme import (
-    MONOCHROME_THEME,
-    PROMPT_STYLE,
-    sanitize_terminal_text,
+from harness.cli.theme import PROMPT_STYLE, sanitize_terminal_text
+from harness.cli.tui_clipboard import copy_to_clipboard
+from harness.cli.tui_dialogs import (
+    NEW_SESSION_SENTINEL,
+    PickerDialog,
+    build_custom_model_option,
+    build_model_picker_options,
+    build_session_picker_options,
 )
-from harness.context import ContextBuilder, ContextError
+from harness.cli.tui_markdown import (
+    IncrementalMarkdownStream,
+    MarkdownSegment,
+    render_markdown_segment,
+)
+from harness.cli.tui_scrollbar import InteractiveScrollbarControl
+from harness.cli.tui_state import (
+    SPINNER_FRAMES,
+    ActivityState,
+    DraftSnapshot,
+    ScrollState,
+    ThroughputTracker,
+    format_header_text,
+    format_status_text,
+)
+from harness.cli.tui_transcript import (
+    DEFAULT_MAX_TRANSCRIPT_BLOCKS,
+    DEFAULT_MAX_TRANSCRIPT_LINES,
+    SYNC_REFLOW_BLOCK_LIMIT,
+    ToolOutputBlock,
+    TranscriptBlock,
+    TranscriptControl,
+    ansi_to_lines,
+    capture_renderer,
+    make_markdown_block,
+    make_render_block,
+)
+from harness.context import ContextBuilder, ContextError, ContextUsage
 from harness.permissions import ApprovalOutcome, PermissionMode, PermissionPolicy
 from harness.provider import ModelProvider, ProviderError
 from harness.runtime import LocalRuntime
@@ -65,32 +106,24 @@ from harness.session.redaction import redact_text
 from harness.tools import ToolRegistry
 from harness.types import ToolCallBlock, ToolResultBlock
 
+MIN_REDRAW_INTERVAL = 1 / 60
+STREAM_RENDER_INTERVAL = 1 / 30
+SPINNER_INTERVAL = 0.1
+LEADER_TIMEOUT_SECONDS = 1.5
+REFLOW_DEBOUNCE_SECONDS = 0.04
+SYNC_PREVIEW_CHAR_LIMIT = 2048
+MAX_TRANSCRIPT_LINES = DEFAULT_MAX_TRANSCRIPT_LINES
+MAX_TRANSCRIPT_BLOCKS = DEFAULT_MAX_TRANSCRIPT_BLOCKS
 
-class _ScrollableControl(FormattedTextControl):
-    """FormattedTextControl with cursor-aligned scrolling and mouse-wheel hooks."""
-
-    def __init__(
-        self,
-        text: Callable[[], AnyFormattedText],
-        *,
-        get_cursor_position: Callable[[], Point],
-        on_scroll: Callable[[int], None],
-    ) -> None:
-        super().__init__(
-            text=text,
-            focusable=False,
-            get_cursor_position=get_cursor_position,
-        )
-        self._on_scroll = on_scroll
-
-    def mouse_handler(self, mouse_event: MouseEvent):  # type: ignore[override]
-        if mouse_event.event_type == MouseEventType.SCROLL_UP:
-            self._on_scroll(-3)
-            return None
-        if mouse_event.event_type == MouseEventType.SCROLL_DOWN:
-            self._on_scroll(3)
-            return None
-        return NotImplemented
+__all__ = [
+    "MAX_TRANSCRIPT_BLOCKS",
+    "MAX_TRANSCRIPT_LINES",
+    "MIN_REDRAW_INTERVAL",
+    "SPINNER_FRAMES",
+    "SPINNER_INTERVAL",
+    "STREAM_RENDER_INTERVAL",
+    "HarnessTUI",
+]
 
 
 class _PromptHistory(FileHistory):
@@ -107,6 +140,39 @@ def _load_history(secrets: tuple[str, ...]) -> History:
         return _PromptHistory(str(Path.home() / ".harness_history"), secrets)
     except OSError:
         return InMemoryHistory()
+
+
+def _render_segments_worker(
+    frozen_segments: list[MarkdownSegment],
+    tail_segment: MarkdownSegment | None,
+    *,
+    width: int,
+    starts_message: bool,
+) -> tuple[
+    list[tuple[MarkdownSegment, bool, list[StyleAndTextTuples]]],
+    list[StyleAndTextTuples],
+]:
+    """Pure worker that renders Markdown segments to cached line tuples off-loop."""
+    rendered_frozen: list[tuple[MarkdownSegment, bool, list[StyleAndTextTuples]]] = []
+    is_first = starts_message
+    for seg in frozen_segments:
+        ansi = render_markdown_segment(seg, width=width, is_first=is_first)
+        rendered_frozen.append((seg, is_first, ansi_to_lines(ansi)))
+        is_first = False
+
+    tail_lines: list[StyleAndTextTuples] = []
+    if tail_segment is not None:
+        ansi = render_markdown_segment(tail_segment, width=width, is_first=is_first)
+        tail_lines = ansi_to_lines(ansi)
+    return rendered_frozen, tail_lines
+
+
+def _reflow_blocks_worker(
+    items: list[tuple[TranscriptBlock, Callable[[int], str]]],
+    width: int,
+) -> list[tuple[TranscriptBlock, list[StyleAndTextTuples]]]:
+    """Pure worker that re-renders transcript blocks at a new terminal width."""
+    return [(block, ansi_to_lines(render_fn(width))) for block, render_fn in items]
 
 
 class HarnessTUI:
@@ -130,6 +196,8 @@ class HarnessTUI:
         max_output_tokens: int | None = None,
         history_secrets: tuple[str, ...] = (),
         provider_factories: Mapping[str, Callable[[], ModelProvider]] | None = None,
+        max_transcript_lines: int = MAX_TRANSCRIPT_LINES,
+        max_transcript_blocks: int = MAX_TRANSCRIPT_BLOCKS,
     ) -> None:
         self._providers = {provider_name: provider}
         self._provider_factories = provider_factories or {}
@@ -156,17 +224,39 @@ class HarnessTUI:
             approval_handler=self._request_approval,
         )
 
-        self._committed_blocks: list[str] = []
-        self._streaming_md: str = ""
-        self._cached_ansi: str = ""
-        self._cached_line_count: int = 1
-        self._auto_scroll: bool = True
-        self._scroll_offset: int = 0
+        self._scroll = ScrollState()
+        self._activity = ActivityState()
+        self._throughput = ThroughputTracker()
+        self._pending_tool_calls: dict[str, tuple[str, dict[str, object], float]] = {}
+        self._md_stream = IncrementalMarkdownStream()
+        self._uncommitted_frozen: list[MarkdownSegment] = []
+        self._message_has_committed_block = False
+
+        self._active_dialog: PickerDialog | None = None
+        self._leader_active = False
+        self._leader_timer: asyncio.TimerHandle | None = None
+        self._mouse_enabled = True
+
+        self._render_timer: asyncio.TimerHandle | None = None
+        self._render_task: asyncio.Task[None] | None = None
+        self._render_generation = 0
+        self._render_dirty = False
+        self._next_render = 0.0
+
+        self._reflow_timer: asyncio.TimerHandle | None = None
+        self._reflow_task: asyncio.Task[None] | None = None
+        self._pending_reflow_width: int | None = None
+        self._reflow_generation = 0
+
+        self._spinner_timer: asyncio.TimerHandle | None = None
+        self._last_invalidate = 0.0
+        self._render_executor: ThreadPoolExecutor | None = None
 
         self._storage_failed = False
         self._turn_task: asyncio.Task[None] | None = None
         self._approval_future: asyncio.Future[ApprovalOutcome] | None = None
         self._status_note: str = ""
+        self._context_usage: ContextUsage | None = None
 
         self._input_buffer = Buffer(
             history=_load_history(history_secrets),
@@ -178,32 +268,68 @@ class HarnessTUI:
             multiline=True,
         )
 
+        initial_width = max(40, shutil.get_terminal_size((100, 30)).columns - 2)
+        self._transcript = TranscriptControl(
+            get_cursor_position=self._get_transcript_cursor,
+            on_scroll=self._scroll_by,
+            initial_width=initial_width,
+            max_lines=max_transcript_lines,
+            max_blocks=max_transcript_blocks,
+            on_width_change=self._on_transcript_width_change,
+            on_trim=self._scroll.on_trim,
+            on_invalidate=self._invalidate,
+            on_copy=self._copy_text,
+        )
+
         self._app: Application[int] = self._build_application()
+        self._refresh_context_usage()
         self._seed_welcome()
         if state and conversation and conversation.session_id:
             self._restore_transcript()
 
-    def _restore_transcript(self) -> None:
-        self._committed_blocks.clear()
-        self._auto_scroll = True
-        self._scroll_offset = 0
-        renderer, buf = self._capture_renderer()
-        renderer.render_info(f"Session {self._ctx.state.session_id}")
-        for message in self._ctx.state.messages:
-            if message.role == "user":
-                renderer.render_user_prompt(message.text)
-            elif message.role == "assistant":
-                renderer.render_markdown(message.text)
-                for block in message.content:
-                    if isinstance(block, ToolCallBlock):
-                        renderer.render_info(f"▸ {block.name}")
-            elif message.role == "tool":
-                for result in message.content:
-                    if isinstance(result, ToolResultBlock):
-                        renderer.render_info(
-                            "× tool error" if result.is_error else "✓ tool completed"
-                        )
-        self._append_ansi(buf.getvalue())
+    # ------------------------------------------------------------------
+    # Properties & helpers preserving clean introspection/testing hooks
+    # ------------------------------------------------------------------
+
+    @property
+    def _streaming_md(self) -> str:
+        return self._md_stream.text
+
+    @property
+    def _auto_scroll(self) -> bool:
+        return self._scroll.auto_scroll
+
+    @_auto_scroll.setter
+    def _auto_scroll(self, value: bool) -> None:
+        self._scroll.auto_scroll = value
+
+    @property
+    def _scroll_offset(self) -> int:
+        return self._scroll.offset
+
+    @_scroll_offset.setter
+    def _scroll_offset(self, value: int) -> None:
+        self._scroll.offset = value
+
+    @property
+    def _has_pending_render(self) -> bool:
+        return self._render_timer is not None or (
+            self._render_task is not None and not self._render_task.done()
+        )
+
+    def _ensure_executor(self) -> ThreadPoolExecutor:
+        if self._render_executor is None:
+            self._render_executor = ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="harness-tui-render"
+            )
+        return self._render_executor
+
+    def _invalidate(self) -> None:
+        try:
+            self._last_invalidate = asyncio.get_running_loop().time()
+        except RuntimeError:
+            pass
+        self._app.invalidate()
 
     def _terminal_width(self) -> int:
         try:
@@ -212,53 +338,359 @@ class HarnessTUI:
                 return max(40, cols - 2)
         except AttributeError, OSError:
             pass
-        return max(40, shutil.get_terminal_size((100, 30)).columns - 2)
+        return self._transcript.rendered_width
 
-    def _capture_renderer(self) -> tuple[TerminalRenderer, io.StringIO]:
-        buf = io.StringIO()
-        console = Console(
-            file=buf,
-            theme=MONOCHROME_THEME,
-            force_terminal=True,
-            color_system="truecolor",
-            highlight=False,
-            width=self._terminal_width(),
-        )
-        return (
-            TerminalRenderer(
-                console=console,
-                err_console=console,
-                render_markdown_on_complete=True,
-            ),
-            buf,
-        )
+    def _refresh_context_usage(self) -> None:
+        try:
+            self._context_usage = self._context_builder().usage(self._ctx.state)
+        except ContextError, ValueError, TypeError:
+            self._context_usage = None
 
-    def _rebuild_transcript(self) -> None:
-        parts = list(self._committed_blocks)
-        if self._streaming_md.strip():
-            parts.append(
-                "\n"
-                + render_to_ansi(
-                    build_markdown(self._streaming_md),
-                    width=self._terminal_width(),
-                )
-            )
-        self._cached_ansi = "".join(parts)
-        self._cached_line_count = max(1, len(self._cached_ansi.splitlines()))
-        self._app.invalidate()
+    # ------------------------------------------------------------------
+    # Transcript restoration & block helpers
+    # ------------------------------------------------------------------
+
+    def _append_render_block(self, render_fn: Callable[[int], str]) -> None:
+        self._finish_preview()
+        self._transcript.append_block(
+            make_render_block(render_fn, width=self._transcript.rendered_width)
+        )
+        self._invalidate()
 
     def _append_ansi(self, ansi_chunk: str) -> None:
-        if not ansi_chunk:
-            return
-        self._committed_blocks.append(ansi_chunk)
-        self._rebuild_transcript()
+        if ansi_chunk:
+            self._finish_preview()
+            self._transcript.append(ansi_chunk)
+            self._invalidate()
+
+    def _append_info(self, message: str) -> None:
+        def _render(width: int) -> str:
+            renderer, buf = capture_renderer(width)
+            renderer.render_info(message)
+            return buf.getvalue()
+
+        self._append_render_block(_render)
+
+    def _append_error(self, message: str) -> None:
+        def _render(width: int) -> str:
+            renderer, buf = capture_renderer(width)
+            renderer.render_error(message)
+            return buf.getvalue()
+
+        self._append_render_block(_render)
+
+    def _append_user_prompt(self, prompt: str) -> None:
+        def _render(width: int) -> str:
+            renderer, buf = capture_renderer(width)
+            renderer.render_user_prompt(prompt)
+            return buf.getvalue()
+
+        self._append_render_block(_render)
 
     def _seed_welcome(self) -> None:
-        renderer, buf = self._capture_renderer()
-        renderer.render_info(
+        self._append_info(
             f"workspace: {self._runtime.workspace_root}  ·  type /help for commands"
         )
-        self._append_ansi(buf.getvalue())
+
+    def _restore_transcript(self) -> None:
+        self._cancel_pending_renders()
+        self._cancel_pending_reflow()
+        self._pending_tool_calls.clear()
+        self._transcript.clear()
+        self._scroll.reset()
+        self._append_info(f"Session {self._ctx.state.session_id}")
+        tool_calls_by_id: dict[str, ToolCallBlock] = {}
+        for message in self._ctx.state.messages:
+            if message.role == "user":
+                self._append_user_prompt(message.text)
+            elif message.role == "assistant":
+                if message.text.strip():
+                    stream = IncrementalMarkdownStream()
+                    segments = stream.finalize(message.text)
+                    for idx, seg in enumerate(segments):
+                        self._transcript.append_block(
+                            make_markdown_block(
+                                seg,
+                                is_first=(idx == 0),
+                                width=self._transcript.rendered_width,
+                            )
+                        )
+                for block in message.content:
+                    if isinstance(block, ToolCallBlock):
+                        tool_calls_by_id[block.id] = block
+            elif message.role == "tool":
+                for result in message.content:
+                    if isinstance(result, ToolResultBlock):
+                        call = tool_calls_by_id.get(result.tool_call_id)
+                        tool_name = call.name if call is not None else "tool"
+                        tool_args = call.arguments if call is not None else None
+                        self._transcript.append_block(
+                            ToolOutputBlock(tool_name, result, arguments=tool_args)
+                        )
+        self._refresh_context_usage()
+        self._invalidate()
+
+    # ------------------------------------------------------------------
+    # Incremental Markdown streaming & off-loop rendering
+    # ------------------------------------------------------------------
+
+    def _cancel_pending_renders(self) -> None:
+        if self._render_timer is not None:
+            self._render_timer.cancel()
+            self._render_timer = None
+        if self._render_task is not None and not self._render_task.done():
+            self._render_task.cancel()
+        self._render_task = None
+        self._render_dirty = False
+        self._render_generation += 1
+
+    def _apply_rendered_preview(
+        self,
+        rendered_frozen: list[tuple[MarkdownSegment, bool, list[StyleAndTextTuples]]],
+        tail_lines: list[StyleAndTextTuples],
+        *,
+        width: int,
+    ) -> None:
+        if rendered_frozen:
+            del self._uncommitted_frozen[: len(rendered_frozen)]
+            for seg, is_first, lines in rendered_frozen:
+                self._transcript.append_block(
+                    make_markdown_block(
+                        seg,
+                        is_first=is_first,
+                        width=width,
+                        pre_rendered_lines=lines,
+                    )
+                )
+                self._message_has_committed_block = True
+        self._transcript.set_preview_lines(tail_lines)
+        self._invalidate()
+
+    def _render_preview_sync(self) -> None:
+        self._render_timer = None
+        try:
+            self._next_render = (
+                asyncio.get_running_loop().time() + STREAM_RENDER_INTERVAL
+            )
+        except RuntimeError:
+            self._next_render = 0.0
+        newly_frozen, tail_segment = self._md_stream.advance()
+        if newly_frozen:
+            self._uncommitted_frozen.extend(newly_frozen)
+        width = self._transcript.rendered_width
+        rendered_frozen, tail_lines = _render_segments_worker(
+            list(self._uncommitted_frozen),
+            tail_segment,
+            width=width,
+            starts_message=not self._message_has_committed_block,
+        )
+        self._apply_rendered_preview(rendered_frozen, tail_lines, width=width)
+
+    def _start_preview_worker(self) -> None:
+        loop = asyncio.get_running_loop()
+        self._render_timer = None
+        self._next_render = loop.time() + STREAM_RENDER_INTERVAL
+        newly_frozen, tail_segment = self._md_stream.advance()
+        if newly_frozen:
+            self._uncommitted_frozen.extend(newly_frozen)
+
+        frozen_snapshot = list(self._uncommitted_frozen)
+        if not frozen_snapshot and tail_segment is None:
+            return
+
+        generation = self._render_generation
+        width = self._transcript.rendered_width
+        starts_message = not self._message_has_committed_block
+
+        async def _worker() -> None:
+            try:
+                rendered_frozen, tail_lines = await loop.run_in_executor(
+                    self._ensure_executor(),
+                    lambda: _render_segments_worker(
+                        frozen_snapshot,
+                        tail_segment,
+                        width=width,
+                        starts_message=starts_message,
+                    ),
+                )
+            except asyncio.CancelledError:
+                return
+            finally:
+                if self._render_task is asyncio.current_task():
+                    self._render_task = None
+
+            if generation != self._render_generation:
+                return
+            self._apply_rendered_preview(rendered_frozen, tail_lines, width=width)
+            if self._render_dirty:
+                self._render_dirty = False
+                self._schedule_preview()
+
+        self._render_task = asyncio.create_task(_worker())
+
+    def _schedule_preview(self) -> None:
+        if self._render_timer is not None:
+            return
+        if self._render_task is not None and not self._render_task.done():
+            self._render_dirty = True
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._render_preview_sync()
+            return
+        if loop.time() >= self._next_render:
+            # First/leading chunk renders immediately if small so first-token
+            # latency is zero; large chunks offload to the worker thread.
+            if (
+                len(self._md_stream._tail)
+                + sum(len(c) for c in self._md_stream._pending_chunks)
+                <= SYNC_PREVIEW_CHAR_LIMIT
+            ):
+                self._render_preview_sync()
+            else:
+                self._start_preview_worker()
+        else:
+            self._render_timer = loop.call_at(
+                self._next_render, self._start_preview_worker
+            )
+
+    def _finish_preview(self, fallback: str = "") -> None:
+        had_pending = (
+            self._has_pending_render
+            or bool(self._md_stream)
+            or bool(self._uncommitted_frozen)
+        )
+        self._cancel_pending_renders()
+        pending_frozen = list(self._uncommitted_frozen)
+        self._uncommitted_frozen.clear()
+        final_segments = pending_frozen + self._md_stream.finalize(fallback)
+
+        self._transcript.clear_preview()
+        width = self._transcript.rendered_width
+        if final_segments:
+            is_first = not self._message_has_committed_block
+            for seg in final_segments:
+                self._transcript.append_block(
+                    make_markdown_block(seg, is_first=is_first, width=width)
+                )
+                is_first = False
+            self._invalidate()
+        elif had_pending:
+            self._invalidate()
+
+        self._message_has_committed_block = False
+        self._next_render = 0.0
+
+    # ------------------------------------------------------------------
+    # Terminal resize reflow (sync for small transcripts, async for large)
+    # ------------------------------------------------------------------
+
+    def _cancel_pending_reflow(self) -> None:
+        if self._reflow_timer is not None:
+            self._reflow_timer.cancel()
+            self._reflow_timer = None
+        if self._reflow_task is not None and not self._reflow_task.done():
+            self._reflow_task.cancel()
+        self._reflow_task = None
+        self._pending_reflow_width = None
+        self._reflow_generation += 1
+
+    def _on_transcript_width_change(self, width: int) -> None:
+        if self._transcript.block_count <= SYNC_REFLOW_BLOCK_LIMIT:
+            if self._md_stream:
+                self._schedule_preview()
+            return
+
+        self._pending_reflow_width = width
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._transcript.reflow(width)
+            return
+
+        if self._reflow_timer is not None:
+            self._reflow_timer.cancel()
+        self._reflow_timer = loop.call_later(
+            REFLOW_DEBOUNCE_SECONDS, self._start_reflow_worker
+        )
+
+    def _start_reflow_worker(self) -> None:
+        self._reflow_timer = None
+        target = self._pending_reflow_width
+        if target is None or target == self._transcript.rendered_width:
+            return
+        if self._reflow_task is not None and not self._reflow_task.done():
+            self._reflow_task.cancel()
+
+        self._reflow_generation += 1
+        generation = self._reflow_generation
+        items = [
+            (block, block.render_fn)
+            for block in self._transcript._blocks
+            if block.reflowable and block.rendered_width != target
+        ]
+        loop = asyncio.get_running_loop()
+
+        async def _worker() -> None:
+            try:
+                rendered = await loop.run_in_executor(
+                    self._ensure_executor(),
+                    lambda: _reflow_blocks_worker(items, target),
+                )
+            except asyncio.CancelledError:
+                return
+            finally:
+                if self._reflow_task is asyncio.current_task():
+                    self._reflow_task = None
+
+            if generation != self._reflow_generation:
+                return
+            self._transcript._rendered_width = target
+            for block, lines in rendered:
+                block.lines = lines
+                block.rendered_width = target
+            if self._transcript.trimmed_blocks > 0:
+                self._transcript._update_trim_notice()
+            self._transcript._rebuild_flat_lines()
+            self._transcript._enforce_limits()
+            if self._md_stream:
+                self._schedule_preview()
+            self._invalidate()
+
+        self._reflow_task = asyncio.create_task(_worker())
+
+    # ------------------------------------------------------------------
+    # Spinner lifecycle (paused during approvals, skipped if recently redrawn)
+    # ------------------------------------------------------------------
+
+    def _start_spinner(self) -> None:
+        if self._spinner_timer is not None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._spinner_timer = loop.call_later(SPINNER_INTERVAL, self._advance_spinner)
+
+    def _stop_spinner(self) -> None:
+        if self._spinner_timer is not None:
+            self._spinner_timer.cancel()
+            self._spinner_timer = None
+
+    def _advance_spinner(self) -> None:
+        self._spinner_timer = None
+        if not self._is_busy() or self._approval_future is not None:
+            return
+        self._activity.advance_spinner()
+        loop = asyncio.get_running_loop()
+        if loop.time() - self._last_invalidate >= SPINNER_INTERVAL * 0.75:
+            self._invalidate()
+        self._spinner_timer = loop.call_later(SPINNER_INTERVAL, self._advance_spinner)
+
+    # ------------------------------------------------------------------
+    # Scroll & collapsible tool controls
+    # ------------------------------------------------------------------
 
     def _is_busy(self) -> bool:
         return self._turn_task is not None and not self._turn_task.done()
@@ -276,139 +708,487 @@ class HarnessTUI:
         return 20
 
     def _scroll_by(self, delta: int) -> None:
+        self._scroll.scroll_by(
+            delta,
+            total_lines=len(self._transcript.lines),
+            viewport_height=self._viewport_height(),
+        )
+        self._invalidate()
+
+    def _scroll_to(self, offset: int) -> None:
+        self._scroll.scroll_to(
+            offset,
+            total_lines=len(self._transcript.lines),
+            viewport_height=self._viewport_height(),
+        )
+        self._invalidate()
+
+    def _get_scrollbar_metrics(self) -> tuple[int, int, int]:
+        total = len(self._transcript.lines)
         viewport = self._viewport_height()
-        max_scroll = max(0, self._cached_line_count - viewport)
-        current = max_scroll if self._auto_scroll else self._scroll_offset
-        next_offset = max(0, min(current + delta, max_scroll))
-        self._scroll_offset = next_offset
-        self._auto_scroll = next_offset >= max_scroll
-        self._app.invalidate()
+        offset = self._scroll.resolve_scroll(
+            total_lines=total, viewport_height=viewport
+        )
+        return total, viewport, offset
+
+    def _jump_to_bottom(self) -> None:
+        self._scroll.jump_to_bottom(
+            total_lines=len(self._transcript.lines),
+            viewport_height=self._viewport_height(),
+        )
+        self._invalidate()
+
+    def _jump_to_top(self) -> None:
+        self._scroll.jump_to_top(
+            total_lines=len(self._transcript.lines),
+            viewport_height=self._viewport_height(),
+        )
+        self._invalidate()
+
+    def _toggle_latest_tool(self) -> None:
+        if self._transcript.toggle_latest_tool():
+            self._invalidate()
+
+    def _toggle_all_tools(self) -> None:
+        if self._transcript.toggle_all_tools():
+            self._invalidate()
 
     def _get_vertical_scroll(self, window: Window) -> int:
-        viewport = self._viewport_height(window)
-        max_scroll = max(0, self._cached_line_count - viewport)
-        if self._auto_scroll:
-            self._scroll_offset = max_scroll
-            return max_scroll
-        self._scroll_offset = max(0, min(self._scroll_offset, max_scroll))
-        return self._scroll_offset
+        return self._scroll.resolve_scroll(
+            total_lines=len(self._transcript.lines),
+            viewport_height=self._viewport_height(window),
+        )
 
     def _get_transcript_cursor(self) -> Point:
         # Window._scroll_without_linewrapping always forces the cursor line to
         # stay visible; keeping cursor y aligned with our desired scroll position
         # prevents prompt_toolkit from clamping vertical_scroll back to 0.
-        last_line = max(0, self._cached_line_count - 1)
-        if self._auto_scroll:
+        last_line = max(0, len(self._transcript.lines) - 1)
+        if self._scroll.auto_scroll:
             return Point(x=0, y=last_line)
-        return Point(x=0, y=max(0, min(self._scroll_offset, last_line)))
+        return Point(x=0, y=max(0, min(self._scroll.offset, last_line)))
 
-    def _get_header_text(self) -> list[tuple[str, str]]:
-        return [
-            ("class:header.accent", " harness "),
-            ("class:header.muted", " · "),
-            ("class:header", f"{self._ctx.provider_name}/{self._ctx.model_id}"),
-            ("class:header.muted", " · "),
-            ("class:header", self._ctx.policy.mode),
-            ("class:header.muted", f" · {self._runtime.workspace_root.name}"),
-        ]
+    # ------------------------------------------------------------------
+    # Header, prompt prefix, status bar
+    # ------------------------------------------------------------------
 
-    def _get_prompt_prefix(self) -> list[tuple[str, str]]:
+    def _get_header_text(self) -> StyleAndTextTuples:
+        return format_header_text(
+            provider_name=self._ctx.provider_name,
+            model_id=self._ctx.model_id,
+            permission_mode=self._ctx.policy.mode,
+            workspace_name=self._runtime.workspace_root.name,
+        )
+
+    def _get_prompt_prefix(self) -> StyleAndTextTuples:
         if self._approval_future is not None and not self._approval_future.done():
             return [("class:prompt.approval", " allow [y/s/n] › ")]
         if self._is_busy():
             return [("class:prompt.muted", " … ")]
         return [("class:prompt", " › ")]
 
-    def _get_status_text(self) -> list[tuple[str, str]]:
+    def _get_status_text(self) -> StyleAndTextTuples:
         usage = self._ctx.state.total_usage
         total_tokens = usage.total_tokens or (
             (usage.prompt_tokens or 0) + (usage.completion_tokens or 0)
         )
-        if self._approval_future is not None and not self._approval_future.done():
-            activity = "awaiting approval"
-        elif self._is_busy():
-            activity = "streaming… (Ctrl+C cancel)"
-        else:
-            activity = "idle"
+        lines_below = self._scroll.lines_below(
+            total_lines=len(self._transcript.lines),
+            viewport_height=self._viewport_height(),
+        )
+        collapsed_tools, total_collapsible = self._transcript.collapsible_tool_counts()
+        return format_status_text(
+            activity_label=self._activity.label(is_busy=self._is_busy()),
+            total_tokens=total_tokens,
+            tok_per_sec=self._throughput.current_rate(),
+            context_usage=self._context_usage,
+            lines_below=lines_below,
+            auto_scroll=self._scroll.auto_scroll,
+            collapsed_tools=collapsed_tools,
+            total_collapsible_tools=total_collapsible,
+            status_note=self._status_note,
+            leader_active=self._leader_active,
+        )
 
-        parts: list[tuple[str, str]] = [
-            ("class:status.accent", f" {activity} "),
-            (
-                "class:status",
-                f" · {total_tokens} tokens · {self._ctx.state.turns} turns",
-            ),
-        ]
-        if not self._auto_scroll:
-            parts.append(("class:status.accent", " · [scrolled]"))
-        if self._status_note:
-            parts.append(("class:status", f" · {self._status_note}"))
+    # ------------------------------------------------------------------
+    # Clipboard, leader key state, and OpenCode-style modal pickers
+    # ------------------------------------------------------------------
+
+    def _copy_text(self, text: str, *, label: str = "") -> bool:
+        if not text:
+            self._status_note = "nothing to copy"
+            self._invalidate()
+            return False
+        copied = copy_to_clipboard(text, output=getattr(self._app, "output", None))
+        prefix = f"copied {label}" if label else "copied"
+        if copied:
+            self._status_note = f"{prefix} ({len(text)} chars)"
         else:
-            parts.append(
-                (
-                    "class:status",
-                    " · Enter send · Tab complete · Alt+Enter ↵ · PgUp/Dn scroll · Ctrl+D exit",
-                )
+            self._status_note = "clipboard unavailable (use Shift+drag)"
+        self._invalidate()
+        return copied
+
+    def _copy_selection_or_last_message(self) -> bool:
+        selected = self._transcript.selected_text
+        if selected:
+            return self._copy_text(selected, label="selection")
+        for message in reversed(self._ctx.state.messages):
+            if message.role == "assistant" and message.text.strip():
+                return self._copy_text(message.text.strip(), label="last response")
+        transcript_text = self._transcript.text.strip()
+        if transcript_text:
+            return self._copy_text(transcript_text, label="transcript")
+        return self._copy_text("")
+
+    def _toggle_mouse_support(self) -> None:
+        self._mouse_enabled = not self._mouse_enabled
+        mode_str = (
+            "on (drag copies, click expands)"
+            if self._mouse_enabled
+            else "off (native terminal selection)"
+        )
+        self._status_note = f"mouse {mode_str}"
+        self._invalidate()
+
+    def _enter_leader(self) -> None:
+        self._cancel_leader(invalidate=False)
+        self._leader_active = True
+        try:
+            loop = asyncio.get_running_loop()
+            self._leader_timer = loop.call_later(
+                LEADER_TIMEOUT_SECONDS, self._cancel_leader
             )
-        return parts
+        except RuntimeError:
+            self._leader_timer = None
+        self._invalidate()
+
+    def _cancel_leader(self, *, invalidate: bool = True) -> None:
+        if self._leader_timer is not None:
+            self._leader_timer.cancel()
+            self._leader_timer = None
+        was_active = self._leader_active
+        self._leader_active = False
+        if invalidate and was_active:
+            self._invalidate()
+
+    def _open_dialog(self, dialog: PickerDialog) -> None:
+        self._cancel_leader(invalidate=False)
+        self._active_dialog = dialog
+        try:
+            self._app.layout.focus(dialog.filter_window)
+        except ValueError:
+            pass
+        self._invalidate()
+
+    def _close_dialog(self) -> None:
+        if self._active_dialog is None:
+            return
+        self._active_dialog = None
+        try:
+            self._app.layout.focus(self._input_window)
+        except ValueError:
+            pass
+        self._invalidate()
+
+    def _apply_model_selection(self, provider_name: str, model_id: str) -> None:
+        self._close_dialog()
+        if (
+            provider_name != self._ctx.provider_name
+            and provider_name not in self._ctx.available_providers
+        ):
+            self._append_error(
+                f"Configure credentials for {provider_name} before switching."
+            )
+            return
+        if self._ctx.conversation and self._ctx.conversation.session_id:
+            try:
+                self._ctx.conversation.prepare(self._ctx.state, provider_name, model_id)
+            except (OSError, SessionError) as exc:
+                self._append_error(str(exc))
+                return
+        self._ctx.provider_name = provider_name
+        self._ctx.model_id = model_id
+        if model_id in self._ctx.recent_models:
+            self._ctx.recent_models.remove(model_id)
+        self._ctx.recent_models.insert(0, model_id)
+        self._throughput.reset()
+        self._refresh_context_usage()
+        self._append_info(f"switched model to {provider_name}/{model_id}")
+
+    def _open_model_dialog(self) -> None:
+        if self._is_busy():
+            self._status_note = "wait for stream or press Ctrl+C to cancel"
+            self._invalidate()
+            return
+        options = build_model_picker_options(
+            current_provider=self._ctx.provider_name,
+            current_model=self._ctx.model_id,
+            available_providers=self._ctx.available_providers,
+            recent_models=self._ctx.recent_models,
+        )
+        dialog = PickerDialog(
+            title="Select Model & Provider",
+            options=options,
+            on_select=lambda val: self._apply_model_selection(val[0], val[1]),
+            on_cancel=self._close_dialog,
+            on_invalidate=self._invalidate,
+            footer_hint="type to filter or enter provider/model · ↑/↓ move · Enter select · Esc close",
+            custom_option_builder=lambda q: build_custom_model_option(
+                q,
+                current_provider=self._ctx.provider_name,
+                available_providers=self._ctx.available_providers,
+            ),
+        )
+        self._open_dialog(dialog)
+
+    def _cycle_recent_model(self, delta: int) -> None:
+        if self._is_busy() or len(self._ctx.recent_models) < 2:
+            return
+        recent = self._ctx.recent_models
+        try:
+            idx = recent.index(self._ctx.model_id)
+        except ValueError:
+            idx = 0
+        next_model = recent[(idx + delta) % len(recent)]
+        self._apply_model_selection(self._ctx.provider_name, next_model)
+
+    def _start_new_session(self) -> None:
+        self._close_dialog()
+        if self._ctx.conversation:
+            self._ctx.conversation = Conversation(
+                self._ctx.conversation.store, Path(self._ctx.conversation.workspace)
+            )
+        self._ctx.state = AgentState()
+        self._ctx.policy = PermissionPolicy(
+            mode=self._ctx.policy.mode,
+            approval_handler=self._ctx.approval_handler,
+        )
+        self._storage_failed = False
+        self._pending_tool_calls.clear()
+        self._transcript.clear()
+        self._scroll.reset()
+        self._throughput.reset()
+        self._refresh_context_usage()
+        self._append_info("Started a new conversation.")
+
+    def _resume_session_by_id(self, session_id: str) -> None:
+        self._close_dialog()
+        current = self._ctx.conversation
+        if not current:
+            self._append_error("Session storage unavailable.")
+            return
+        store = current.store
+        try:
+            tree = store.load(session_id)
+            saved = tree.model()
+            if (
+                saved.provider != self._ctx.provider_name
+                and saved.provider not in self._ctx.available_providers
+            ):
+                raise SessionError(
+                    f"Configure credentials for {saved.provider} before resuming."
+                )
+            state = tree.resume()
+        except (OSError, SessionError) as exc:
+            self._append_error(str(exc))
+            return
+        self._ctx.conversation = Conversation(store, Path(current.workspace), tree)
+        self._ctx.state = state
+        self._ctx.provider_name = saved.provider
+        self._ctx.model_id = saved.model
+        if saved.model not in self._ctx.recent_models:
+            self._ctx.recent_models.insert(0, saved.model)
+        self._ctx.policy = PermissionPolicy(
+            mode=self._ctx.policy.mode,
+            approval_handler=self._ctx.approval_handler,
+        )
+        self._storage_failed = False
+        self._throughput.reset()
+        self._restore_transcript()
+        self._append_info(
+            f"Session {tree.root.id} · entry {tree.active[:12]} · {len(state.messages)} messages"
+        )
+
+    def _open_session_dialog(self, *, prefer_latest: bool = False) -> None:
+        if self._is_busy():
+            self._status_note = "wait for stream or press Ctrl+C to cancel"
+            self._invalidate()
+            return
+        current = self._ctx.conversation
+        if not current:
+            self._append_error("Session storage unavailable.")
+            return
+        options = build_session_picker_options(
+            current.store, active_session_id=current.session_id
+        )
+        initial_value: str | None = current.session_id
+        if initial_value is None and prefer_latest and len(options) > 1:
+            for opt in options[1:]:
+                if not opt.disabled:
+                    initial_value = str(opt.value)
+                    break
+
+        def _on_select(value: str) -> None:
+            if value == NEW_SESSION_SENTINEL:
+                self._start_new_session()
+            else:
+                self._resume_session_by_id(value)
+
+        dialog = PickerDialog(
+            title="Sessions",
+            options=options,
+            on_select=_on_select,
+            on_cancel=self._close_dialog,
+            on_invalidate=self._invalidate,
+            footer_hint="type to filter · ↑/↓ move · Enter resume · Esc close",
+            initial_value=initial_value,
+        )
+        self._open_dialog(dialog)
+
+    # ------------------------------------------------------------------
+    # Approvals (with draft preservation) & Agent events
+    # ------------------------------------------------------------------
 
     async def _request_approval(self, call: ToolCallBlock) -> ApprovalOutcome:
-        renderer, buf = self._capture_renderer()
-        renderer.render_approval_box(call)
-        self._append_ansi(buf.getvalue())
+        def _render_approval(width: int) -> str:
+            renderer, buf = capture_renderer(width)
+            renderer.render_approval_box(call)
+            return buf.getvalue()
 
+        self._append_render_block(_render_approval)
+
+        saved_draft = DraftSnapshot(
+            text=self._input_buffer.text,
+            cursor_position=self._input_buffer.cursor_position,
+        )
         loop = asyncio.get_running_loop()
         self._approval_future = loop.create_future()
+        self._stop_spinner()
+        self._activity.enter_approval()
         self._input_buffer.reset()
-        self._auto_scroll = True
-        self._app.invalidate()
+        self._scroll.auto_scroll = True
+        self._invalidate()
         try:
             return await self._approval_future
         finally:
             self._approval_future = None
-            self._app.invalidate()
+            self._activity.exit_approval()
+            cursor = min(saved_draft.cursor_position, len(saved_draft.text))
+            self._input_buffer.set_document(
+                Document(saved_draft.text, cursor_position=cursor),
+                bypass_readonly=True,
+            )
+            if self._is_busy():
+                self._start_spinner()
+            self._invalidate()
 
     def _handle_event(self, event: AgentEvent) -> None:
+        self._activity.on_event(event)
         match event:
+            case TurnStartedEvent():
+                self._throughput.on_turn_start()
+                self._invalidate()
+                return
+
             case AgentTextDeltaEvent(text=delta):
                 safe = sanitize_terminal_text(delta)
                 if safe:
-                    self._streaming_md += safe
-                    self._rebuild_transcript()
+                    self._throughput.on_text_delta(safe)
+                    self._md_stream.append(safe)
+                    self._schedule_preview()
                 return
 
             case MessageCompletedEvent(message=msg):
-                final_text = self._streaming_md or msg.text
-                self._streaming_md = ""
-                if final_text.strip():
-                    self._committed_blocks.append(
-                        "\n"
-                        + render_to_ansi(
-                            build_markdown(final_text),
-                            width=self._terminal_width(),
-                        )
-                    )
-                self._rebuild_transcript()
+                self._throughput.on_turn_end()
+                self._finish_preview(msg.text)
+                self._refresh_context_usage()
                 return
 
-            case RunCompletedEvent() | RunCancelledEvent() | RunFailedEvent():
-                if self._streaming_md.strip():
-                    self._committed_blocks.append(
-                        "\n"
-                        + render_to_ansi(
-                            build_markdown(self._streaming_md),
-                            width=self._terminal_width(),
-                        )
+            case ToolExecutionStartedEvent(tool_call=call):
+                self._pending_tool_calls[call.id] = (
+                    call.name,
+                    dict(call.arguments),
+                    time.monotonic(),
+                )
+                captured_event = event
+
+                def _render_started(width: int) -> str:
+                    renderer, buf = capture_renderer(width)
+                    renderer.render_event(captured_event)
+                    return buf.getvalue()
+
+                self._append_render_block(_render_started)
+                return
+
+            case ToolExecutionCompletedEvent(tool_name=name, result=result):
+                self._finish_preview()
+                pending = self._pending_tool_calls.pop(result.tool_call_id, None)
+                args = pending[1] if pending is not None else None
+                duration_ms = (
+                    (time.monotonic() - pending[2]) * 1000.0
+                    if pending is not None
+                    else None
+                )
+                self._transcript.append_block(
+                    ToolOutputBlock(
+                        name,
+                        result,
+                        arguments=args,
+                        duration_ms=duration_ms,
                     )
-                    self._streaming_md = ""
-                renderer, buf = self._capture_renderer()
-                renderer.render_event(event)
-                self._append_ansi(buf.getvalue())
+                )
+                self._refresh_context_usage()
+                self._invalidate()
+                return
+
+            case UsageUpdatedEvent(turn_usage=turn_usage):
+                self._throughput.on_usage(turn_usage.completion_tokens)
+                self._refresh_context_usage()
+                self._invalidate()
+                return
+
+            case RunStartedEvent() | RetryScheduledEvent():
+                self._invalidate()
+                return
+
+            case ContextCompactedEvent(compacted_count=compacted, total_messages=total):
+                self._refresh_context_usage()
+                self._append_info(
+                    f"Compacted {compacted} of {total} messages to fit context window."
+                )
+                return
+
+            case RunCompletedEvent(stop_reason=reason, total_usage=usage):
+                self._throughput.on_turn_end()
+                rate = self._throughput.current_rate()
+
+                def _render_completed(width: int) -> str:
+                    renderer, buf = capture_renderer(width)
+                    if reason != "completed":
+                        renderer.render_info(f"[stopped: {reason}]")
+                    renderer.render_usage_inline(usage, tok_per_sec=rate)
+                    return buf.getvalue()
+
+                self._append_render_block(_render_completed)
+                self._refresh_context_usage()
                 return
 
             case _:
-                renderer, buf = self._capture_renderer()
-                renderer.render_event(event)
-                self._append_ansi(buf.getvalue())
+                captured_event = event
+
+                def _render_event(width: int) -> str:
+                    renderer, buf = capture_renderer(width)
+                    renderer.render_event(captured_event)
+                    return buf.getvalue()
+
+                self._append_render_block(_render_event)
+                if isinstance(event, (RunCancelledEvent, RunFailedEvent)):
+                    self._throughput.on_turn_end()
+                    self._refresh_context_usage()
+
+    # ------------------------------------------------------------------
+    # Provider / Agent execution & slash commands
+    # ------------------------------------------------------------------
 
     def _config(self) -> AgentConfig:
         return AgentConfig(
@@ -436,10 +1216,12 @@ class HarnessTUI:
         return self._providers[name]
 
     async def _compact_with_model(self) -> None:
-        renderer, buf = self._capture_renderer()
         state = self._ctx.state
         conversation = self._ctx.conversation
         old = state.summary, state.compacted_count
+        self._activity.start("compacting")
+        self._start_spinner()
+        self._invalidate()
         try:
             provider = self._current_provider()
             builder = self._context_builder()
@@ -451,14 +1233,18 @@ class HarnessTUI:
             builder.apply_summary(state, cut, response)
             if conversation:
                 conversation.save_summary(state)
-            renderer.render_info(builder.report(state))
+            self._append_info(builder.report(state))
         except (ContextError, ProviderError, SessionError, OSError) as exc:
             state.summary, state.compacted_count = old
-            renderer.render_error(str(exc))
+            self._append_error(str(exc))
+        except asyncio.CancelledError:
+            state.summary, state.compacted_count = old
         finally:
+            self._stop_spinner()
+            self._activity.reset()
             self._turn_task = None
-            self._append_ansi(buf.getvalue())
-            self._app.invalidate()
+            self._refresh_context_usage()
+            self._invalidate()
 
     async def _run_agent_turn(self, prompt: str) -> None:
         agent = Agent(
@@ -467,6 +1253,9 @@ class HarnessTUI:
             tools=self._ctx.tools,
             permission_policy=self._ctx.policy,
         )
+        self._activity.start("thinking")
+        self._start_spinner()
+        self._invalidate()
         try:
             conversation = self._ctx.conversation
             if conversation:
@@ -479,19 +1268,19 @@ class HarnessTUI:
                         conversation.record(event, self._ctx.state)
                     self._handle_event(event)
         except (SessionError, OSError) as exc:
-            self._streaming_md = ""
-            renderer, buf = self._capture_renderer()
-            renderer.render_error(
+            self._storage_failed = True
+            self._append_error(
                 f"Session write failed: {exc}. Use /resume or /new before continuing."
             )
-            self._storage_failed = True
-            self._append_ansi(buf.getvalue())
         except asyncio.CancelledError:
-            self._streaming_md = ""
-            self._rebuild_transcript()
+            pass
         finally:
+            self._stop_spinner()
+            self._finish_preview()
+            self._activity.reset()
             self._turn_task = None
-            self._app.invalidate()
+            self._refresh_context_usage()
+            self._invalidate()
 
     def _submit_input(self) -> None:
         raw = self._input_buffer.text
@@ -513,7 +1302,7 @@ class HarnessTUI:
         # 2. Ignore submits while a turn is actively running
         if self._is_busy():
             self._status_note = "wait for stream or press Ctrl+C to cancel"
-            self._app.invalidate()
+            self._invalidate()
             return
 
         prompt = raw.strip()
@@ -522,46 +1311,183 @@ class HarnessTUI:
 
         self._input_buffer.append_to_history()
         self._input_buffer.reset()
-        self._auto_scroll = True
+        self._scroll.auto_scroll = True
 
         if prompt.lower() == "/compact llm" and not self._storage_failed:
             self._turn_task = asyncio.create_task(self._compact_with_model())
-            self._app.invalidate()
+            self._invalidate()
             return
 
-        # 3. Slash commands
+        # 3. Slash commands (interactive modals for bare /model, /sessions, /resume)
         if prompt.startswith("/"):
-            renderer, buf = self._capture_renderer()
+            cmd_parts = prompt.split(maxsplit=1)
+            cmd_name = cmd_parts[0].lower()
+            cmd_arg = cmd_parts[1].strip() if len(cmd_parts) > 1 else ""
+
+            if cmd_name == "/model" and not cmd_arg:
+                self._open_model_dialog()
+                return
+            if cmd_name == "/sessions" and not cmd_arg:
+                self._open_session_dialog(prefer_latest=False)
+                return
+            if cmd_name == "/resume" and not cmd_arg:
+                self._open_session_dialog(prefer_latest=True)
+                return
+            if cmd_name == "/copy":
+                self._copy_selection_or_last_message()
+                return
+            if cmd_name == "/mouse":
+                self._toggle_mouse_support()
+                return
+
+            renderer, buf = capture_renderer(self._transcript.rendered_width)
             renderer.render_user_prompt(prompt)
             previous = self._ctx.state
             keep_going = handle_slash_command(prompt, self._ctx, renderer)
             if previous is not self._ctx.state:
                 self._storage_failed = False
+                self._throughput.reset()
                 if self._ctx.conversation and self._ctx.conversation.session_id:
                     self._restore_transcript()
                 else:
-                    self._committed_blocks.clear()
+                    self._transcript.clear()
+                    self._scroll.reset()
             self._append_ansi(buf.getvalue())
+            self._refresh_context_usage()
             if not keep_going:
                 self._app.exit(result=0)
             return
 
         if self._storage_failed:
             self._status_note = "storage error · /resume or /new"
-            self._app.invalidate()
+            self._invalidate()
             return
 
         # 4. Regular user prompt -> launch async agent turn
-        renderer, buf = self._capture_renderer()
-        renderer.render_user_prompt(prompt)
-        self._append_ansi(buf.getvalue())
+        self._append_user_prompt(prompt)
         self._turn_task = asyncio.create_task(self._run_agent_turn(prompt))
-        self._app.invalidate()
+        self._invalidate()
+
+    # ------------------------------------------------------------------
+    # Keybindings & layout
+    # ------------------------------------------------------------------
+
+    def _run_slash_action(self, command_text: str) -> None:
+        self._input_buffer.text = command_text
+        self._submit_input()
 
     def _build_key_bindings(self) -> KeyBindings:
         kb = KeyBindings()
+        dialog_open = Condition(lambda: self._active_dialog is not None)
+        leader_open = Condition(
+            lambda: self._leader_active and self._active_dialog is None
+        )
+        normal_mode = ~dialog_open & ~leader_open
 
-        @kb.add("enter")
+        # --- Modal picker bindings ---
+        @kb.add("up", filter=dialog_open)
+        @kb.add("c-p", filter=dialog_open)
+        @kb.add("c-k", filter=dialog_open)
+        def _on_dialog_up(event: KeyPressEvent) -> None:
+            if self._active_dialog is not None:
+                self._active_dialog.move(-1)
+
+        @kb.add("down", filter=dialog_open)
+        @kb.add("c-n", filter=dialog_open)
+        @kb.add("c-j", filter=dialog_open)
+        def _on_dialog_down(event: KeyPressEvent) -> None:
+            if self._active_dialog is not None:
+                self._active_dialog.move(1)
+
+        @kb.add("enter", filter=dialog_open)
+        def _on_dialog_confirm(event: KeyPressEvent) -> None:
+            if self._active_dialog is not None:
+                self._active_dialog.confirm()
+
+        @kb.add("escape", filter=dialog_open)
+        @kb.add("c-c", filter=dialog_open)
+        def _on_dialog_cancel(event: KeyPressEvent) -> None:
+            if self._active_dialog is not None:
+                self._active_dialog.cancel()
+
+        # --- OpenCode leader key (Ctrl+X) bindings ---
+        @kb.add("c-x", filter=normal_mode)
+        def _on_leader(event: KeyPressEvent) -> None:
+            self._enter_leader()
+
+        @kb.add("m", filter=leader_open)
+        def _on_leader_model(event: KeyPressEvent) -> None:
+            self._cancel_leader(invalidate=False)
+            self._open_model_dialog()
+
+        @kb.add("l", filter=leader_open)
+        def _on_leader_sessions(event: KeyPressEvent) -> None:
+            self._cancel_leader(invalidate=False)
+            self._open_session_dialog(prefer_latest=False)
+
+        @kb.add("n", filter=leader_open)
+        def _on_leader_new_session(event: KeyPressEvent) -> None:
+            self._cancel_leader(invalidate=False)
+            if not self._is_busy():
+                self._start_new_session()
+
+        @kb.add("y", filter=leader_open)
+        def _on_leader_copy(event: KeyPressEvent) -> None:
+            self._cancel_leader(invalidate=False)
+            self._copy_selection_or_last_message()
+
+        @kb.add("d", filter=leader_open)
+        def _on_leader_toggle_tool(event: KeyPressEvent) -> None:
+            self._cancel_leader(invalidate=False)
+            self._toggle_latest_tool()
+
+        @kb.add("D", filter=leader_open)
+        def _on_leader_toggle_all_tools(event: KeyPressEvent) -> None:
+            self._cancel_leader(invalidate=False)
+            self._toggle_all_tools()
+
+        @kb.add("c", filter=leader_open)
+        def _on_leader_compact(event: KeyPressEvent) -> None:
+            self._cancel_leader(invalidate=False)
+            if not self._is_busy():
+                self._run_slash_action("/compact")
+
+        @kb.add("x", filter=leader_open)
+        def _on_leader_export(event: KeyPressEvent) -> None:
+            self._cancel_leader(invalidate=False)
+            if not self._is_busy():
+                self._run_slash_action("/export")
+
+        @kb.add("h", filter=leader_open)
+        def _on_leader_help(event: KeyPressEvent) -> None:
+            self._cancel_leader(invalidate=False)
+            if not self._is_busy():
+                self._run_slash_action("/help")
+
+        @kb.add("q", filter=leader_open)
+        def _on_leader_quit(event: KeyPressEvent) -> None:
+            self._cancel_leader(invalidate=False)
+            if self._approval_future is not None and not self._approval_future.done():
+                self._approval_future.set_result("deny")
+            if self._is_busy() and self._turn_task is not None:
+                self._turn_task.cancel()
+            event.app.exit(result=0)
+
+        @kb.add("<any>", filter=leader_open)
+        def _on_leader_cancel(event: KeyPressEvent) -> None:
+            self._cancel_leader()
+
+        # --- Direct OpenCode & input bindings ---
+        @kb.add("f2", filter=normal_mode)
+        def _on_cycle_model_next(event: KeyPressEvent) -> None:
+            self._cycle_recent_model(1)
+
+        @kb.add("f14", filter=normal_mode)
+        @kb.add("escape", "f2", filter=normal_mode)
+        def _on_cycle_model_prev(event: KeyPressEvent) -> None:
+            self._cycle_recent_model(-1)
+
+        @kb.add("enter", filter=normal_mode)
         def _on_enter(event: KeyPressEvent) -> None:
             buf = self._input_buffer
             if buf.complete_state and buf.complete_state.current_completion:
@@ -569,7 +1495,7 @@ class HarnessTUI:
                 return
             self._submit_input()
 
-        @kb.add("tab")
+        @kb.add("tab", filter=normal_mode)
         def _on_tab(event: KeyPressEvent) -> None:
             buf = self._input_buffer
             if buf.complete_state:
@@ -579,13 +1505,13 @@ class HarnessTUI:
             else:
                 buf.start_completion(select_first=True)
 
-        @kb.add("s-tab")
+        @kb.add("s-tab", filter=normal_mode)
         def _on_shift_tab(event: KeyPressEvent) -> None:
             buf = self._input_buffer
             if buf.complete_state:
                 buf.complete_previous()
 
-        @kb.add("right")
+        @kb.add("right", filter=normal_mode)
         def _on_right(event: KeyPressEvent) -> None:
             buf = self._input_buffer
             if (
@@ -597,30 +1523,63 @@ class HarnessTUI:
             else:
                 buf.cursor_right()
 
-        @kb.add("escape", "enter")
-        @kb.add("c-j")
+        @kb.add("escape", "enter", filter=normal_mode)
+        @kb.add("c-j", filter=normal_mode)
         def _on_newline(event: KeyPressEvent) -> None:
             self._input_buffer.insert_text("\n")
 
-        @kb.add("pageup")
+        @kb.add("pageup", filter=normal_mode)
         def _on_page_up(event: KeyPressEvent) -> None:
             self._scroll_by(-10)
 
-        @kb.add("pagedown")
+        @kb.add("pagedown", filter=normal_mode)
         def _on_page_down(event: KeyPressEvent) -> None:
             self._scroll_by(10)
 
-        @kb.add("s-up")
-        @kb.add("c-up")
+        @kb.add("s-up", filter=normal_mode)
+        @kb.add("c-up", filter=normal_mode)
         def _on_scroll_up(event: KeyPressEvent) -> None:
             self._scroll_by(-3)
 
-        @kb.add("s-down")
-        @kb.add("c-down")
+        @kb.add("s-down", filter=normal_mode)
+        @kb.add("c-down", filter=normal_mode)
         def _on_scroll_down(event: KeyPressEvent) -> None:
             self._scroll_by(3)
 
-        @kb.add("c-c")
+        @kb.add("c-g", filter=normal_mode)
+        @kb.add("escape", ">", filter=normal_mode)
+        def _on_jump_bottom(event: KeyPressEvent) -> None:
+            self._jump_to_bottom()
+
+        @kb.add("escape", "<", filter=normal_mode)
+        def _on_jump_top(event: KeyPressEvent) -> None:
+            self._jump_to_top()
+
+        @kb.add("end", filter=normal_mode)
+        def _on_end(event: KeyPressEvent) -> None:
+            buf = self._input_buffer
+            if not buf.text and not self._scroll.auto_scroll:
+                self._jump_to_bottom()
+            else:
+                buf.cursor_position += buf.document.get_end_of_line_position()
+
+        @kb.add("home", filter=normal_mode)
+        def _on_home(event: KeyPressEvent) -> None:
+            buf = self._input_buffer
+            if not buf.text:
+                self._jump_to_top()
+            else:
+                buf.cursor_position += buf.document.get_start_of_line_position()
+
+        @kb.add("c-o", filter=normal_mode)
+        def _on_toggle_latest_tool(event: KeyPressEvent) -> None:
+            self._toggle_latest_tool()
+
+        @kb.add("escape", "o", filter=normal_mode)
+        def _on_toggle_all_tools(event: KeyPressEvent) -> None:
+            self._toggle_all_tools()
+
+        @kb.add("c-c", filter=normal_mode)
         def _on_ctrl_c(event: KeyPressEvent) -> None:
             if self._approval_future is not None and not self._approval_future.done():
                 self._approval_future.set_result("deny")
@@ -630,8 +1589,8 @@ class HarnessTUI:
             if self._input_buffer.text:
                 self._input_buffer.reset()
                 return
-            self._status_note = "press Ctrl+D or /exit to quit"
-            self._app.invalidate()
+            self._status_note = "press Ctrl+D, Ctrl+X q, or /exit to quit"
+            self._invalidate()
 
         @kb.add("c-d")
         def _on_ctrl_d(event: KeyPressEvent) -> None:
@@ -652,16 +1611,22 @@ class HarnessTUI:
         top_divider = Window(height=1, char="─", style="class:divider")
 
         self._transcript_window = Window(
-            content=_ScrollableControl(
-                lambda: ANSI(self._cached_ansi),
-                get_cursor_position=self._get_transcript_cursor,
-                on_scroll=self._scroll_by,
-            ),
+            content=self._transcript,
             get_vertical_scroll=self._get_vertical_scroll,
-            right_margins=[ScrollbarMargin(display_arrows=False)],
             wrap_lines=False,
             style="class:transcript",
         )
+        self._scrollbar_control = InteractiveScrollbarControl(
+            get_metrics=self._get_scrollbar_metrics,
+            on_scroll_to=self._scroll_to,
+            on_scroll_by=self._scroll_by,
+        )
+        self._scrollbar_window = Window(
+            content=self._scrollbar_control,
+            width=1,
+            style="class:transcript",
+        )
+        transcript_area = VSplit([self._transcript_window, self._scrollbar_window])
 
         input_divider = Window(height=1, char="─", style="class:divider")
         prompt_prefix = Window(
@@ -669,7 +1634,7 @@ class HarnessTUI:
             dont_extend_width=True,
             style="class:input",
         )
-        input_window = Window(
+        self._input_window = Window(
             content=BufferControl(
                 buffer=self._input_buffer,
                 input_processors=[AppendAutoSuggestion(style="class:auto-suggestion")],
@@ -678,7 +1643,7 @@ class HarnessTUI:
             wrap_lines=True,
             style="class:input",
         )
-        chat_bar = VSplit([prompt_prefix, input_window], style="class:input")
+        chat_bar = VSplit([prompt_prefix, self._input_window], style="class:input")
 
         status_bar = Window(
             content=FormattedTextControl(self._get_status_text),
@@ -686,12 +1651,25 @@ class HarnessTUI:
             style="class:status",
         )
 
+        modal_float = Float(
+            content=ConditionalContainer(
+                content=DynamicContainer(
+                    lambda: (
+                        self._active_dialog.container
+                        if self._active_dialog is not None
+                        else Window()
+                    )
+                ),
+                filter=Condition(lambda: self._active_dialog is not None),
+            )
+        )
+
         root = FloatContainer(
             content=HSplit(
                 [
                     header,
                     top_divider,
-                    self._transcript_window,
+                    transcript_area,
                     input_divider,
                     chat_bar,
                     status_bar,
@@ -702,25 +1680,40 @@ class HarnessTUI:
                     xcursor=True,
                     ycursor=True,
                     content=CompletionsMenu(max_height=8, scroll_offset=1),
-                )
+                ),
+                modal_float,
             ],
         )
 
         return Application(
-            layout=Layout(root, focused_element=input_window),
+            layout=Layout(root, focused_element=self._input_window),
             key_bindings=self._build_key_bindings(),
             style=PROMPT_STYLE,
+            min_redraw_interval=MIN_REDRAW_INTERVAL,
             full_screen=True,
-            mouse_support=True,
+            mouse_support=Condition(lambda: self._mouse_enabled),
         )
 
+    def close(self) -> None:
+        """Release timers and the background render thread pool."""
+        self._cancel_leader(invalidate=False)
+        self._stop_spinner()
+        self._cancel_pending_renders()
+        self._cancel_pending_reflow()
+        if self._render_executor is not None:
+            self._render_executor.shutdown(wait=False, cancel_futures=True)
+            self._render_executor = None
+
     async def run(self) -> int:
-        async with self._stack, self._providers[self._ctx.provider_name]:
-            result = await self._app.run_async()
-            if self._turn_task is not None and not self._turn_task.done():
-                self._turn_task.cancel()
-                try:
-                    await self._turn_task
-                except asyncio.CancelledError:
-                    pass
-            return result if isinstance(result, int) else 0
+        try:
+            async with self._stack, self._providers[self._ctx.provider_name]:
+                result = await self._app.run_async()
+                if self._turn_task is not None and not self._turn_task.done():
+                    self._turn_task.cancel()
+                    try:
+                        await self._turn_task
+                    except asyncio.CancelledError:
+                        pass
+                return result if isinstance(result, int) else 0
+        finally:
+            self.close()

@@ -1,13 +1,15 @@
 import asyncio
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from uuid import uuid4
 
 from harness.agent.events import (
     AgentEvent,
     AgentTextDeltaEvent,
+    ContextCompactedEvent,
     MessageCompletedEvent,
+    RetryScheduledEvent,
     RunCancelledEvent,
     RunCompletedEvent,
     RunFailedEvent,
@@ -63,10 +65,7 @@ def _check_pre_turn_budget(
         and (time.monotonic() - started_at) >= budget.max_duration_seconds
     ):
         return "max_duration"
-    if (
-        budget.max_total_tokens is not None
-        and total_tokens >= budget.max_total_tokens
-    ):
+    if budget.max_total_tokens is not None and total_tokens >= budget.max_total_tokens:
         return "max_tokens"
     return None
 
@@ -117,7 +116,7 @@ class Agent:
         prompt: str,
         *,
         state: AgentState | None = None,
-    ) -> AsyncIterator[AgentEvent]:
+    ) -> AsyncGenerator[AgentEvent]:
         # 1. Setup run state
         state = state if state is not None else AgentState()
         run_id = uuid4().hex
@@ -163,14 +162,21 @@ class Agent:
                     return
 
                 # Build a bounded view before recording or charging a model turn.
+                prior_compacted = state.compacted_count
                 try:
                     request = ContextBuilder.create(
-                        self._config,self._provider,self._tools.to_specs()
+                        self._config, self._provider, self._tools.to_specs()
                     ).request(state)
                 except ContextError as exc:
                     state.status = "failed"
-                    yield RunFailedEvent(run_id=run_id,error=str(exc),retryable=False)
+                    yield RunFailedEvent(run_id=run_id, error=str(exc), retryable=False)
                     return
+                if state.compacted_count > prior_compacted:
+                    yield ContextCompactedEvent(
+                        run_id=run_id,
+                        compacted_count=state.compacted_count,
+                        total_messages=len(state.messages),
+                    )
                 run_turns += 1
                 state.turns += 1
                 yield TurnStartedEvent(run_id=run_id, turn=run_turns)
@@ -211,6 +217,13 @@ class Agent:
                             ):
                                 error += f" Automatic retry skipped (delay: {delay:g} seconds)."
                             else:
+                                yield RetryScheduledEvent(
+                                    run_id=run_id,
+                                    turn=run_turns,
+                                    attempt=attempt + 1,
+                                    delay_seconds=delay,
+                                    error=exc.message,
+                                )
                                 if delay > 0:
                                     await asyncio.sleep(delay)
                                 continue

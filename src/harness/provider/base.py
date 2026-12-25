@@ -1,4 +1,4 @@
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from types import TracebackType
 from typing import Protocol, Self, runtime_checkable
 
@@ -77,7 +77,7 @@ class ModelProvider(Protocol):
         """Provider identifier, e.g. ``"openai"``, ``"anthropic"``, ``"ollama"``."""
         ...
 
-    def stream(self, request: ModelRequest) -> AsyncIterator[StreamEvent]:
+    def stream(self, request: ModelRequest) -> AsyncGenerator[StreamEvent]:
         """Stream events for ``request``."""
         ...
 
