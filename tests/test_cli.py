@@ -564,9 +564,11 @@ def test_core_library_has_no_ui_dependencies() -> None:
             )
 
 
-def test_headless_restart_with_saved_model_and_workspace(tmp_path, monkeypatch):
+@pytest.mark.parametrize("name", ["openai", "opencode_zen"])
+def test_headless_restart_with_saved_model_and_workspace(tmp_path, monkeypatch, name):
     monkeypatch.setenv("HARNESS_SESSION_DIR", str(tmp_path / "data"))
-    monkeypatch.setenv("OPENAI_API_KEY", "secret-provider-token")
+    monkeypatch.setenv("PROVIDER", "openrouter")
+    monkeypatch.setenv(f"{name.upper()}_API_KEY", "secret-provider-token")
     provider = _ScriptedProvider(
         [
             [
@@ -580,7 +582,8 @@ def test_headless_restart_with_saved_model_and_workspace(tmp_path, monkeypatch):
 
     class Registry:
         def create(self, config):
-            assert config.provider == "openai"
+            assert config.provider == name
+            assert config.api_key.get_secret_value() == "secret-provider-token"
             return provider
 
     monkeypatch.setattr(
@@ -593,7 +596,7 @@ def test_headless_restart_with_saved_model_and_workspace(tmp_path, monkeypatch):
         [
             *args,
             "--provider",
-            "openai",
+            name,
             "-m",
             "model-one",
             "-p",
@@ -772,3 +775,14 @@ async def test_tui_cross_provider_and_storage_failure(tmp_path, monkeypatch):
     tui._submit_input()
     assert not tui._storage_failed
     await tui._stack.aclose()
+
+def test_zen_prefix_uses_its_own_key():
+    env = {"PROVIDER": "openrouter", "OPENROUTER_API_KEY": "router-key"}
+    with pytest.raises(ValueError, match="OPENCODE_ZEN_API_KEY"):
+        resolve_provider_and_model(
+            model_arg="opencode_zen/qwen3.8-max", provider_arg=None, env=env
+        )
+    env["OPENCODE_ZEN_API_KEY"] = "zen-key"
+    assert resolve_provider_and_model(
+        model_arg="opencode_zen/qwen3.8-max", provider_arg=None, env=env
+    ) == ("opencode_zen", "qwen3.8-max", "zen-key")

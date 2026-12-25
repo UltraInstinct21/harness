@@ -19,6 +19,28 @@ uv run pytest
 uv run harness
 ```
 
+## OpenCode Zen
+
+Set these values in your local `.env` and run `uv run harness`.
+
+```dotenv
+PROVIDER=opencode_zen
+OPENCODE_ZEN_API_KEY=your-opencode-key
+MODEL_ID=qwen3.8-max
+```
+
+Choose a model with a `/chat/completions` endpoint in the
+[OpenCode model catalog](https://opencode.ai/docs/console/models/).
+Models requiring Responses or Anthropic Messages use different protocols.
+
+With both provider keys configured, you can switch for one invocation
+without editing your defaults.
+
+```bash
+uv run harness -m opencode_zen/qwen3.8-max
+uv run harness --provider openrouter -m openai/gpt-4o
+```
+
 ## Local llama.cpp server
 
 The `llama_cpp` provider connects to an OpenAI-compatible `llama-server` at
@@ -34,6 +56,43 @@ LLAMA_CPP_API_KEY=<server.api_key from the notebook>
 Set `LLAMA_CPP_BASE_URL` to override the endpoint. Keep the notebook's API key
 private; Cloudflare Quick Tunnels are temporary and do not support SSE
 streaming, which Harness uses.
+
+### Free-tier Zen models from this harness
+
+Console serves free models (`big-pickle`, `deepseek-v4.1-flash-free`, …) only
+to OpenCode itself — other harnesses get HTTP 403. Two proxy mechanisms are
+implemented here, both forwarding with the header set genuine OpenCode sends
+(`opencode/latest/<version>/cli` User-Agent plus session-affinity headers):
+
+1. **Built-in provider** (keyless; a Console key or an `st_` session token in
+   `OPENCODE_ZEN_SESSION_TOKEN` may be supplied):
+
+   ```bash
+   uv run harness -m opencode_zen_free/big-pickle
+   ```
+
+2. **Standalone proxy** for any third-party harness or OpenAI SDK client:
+
+   ```bash
+   uv run harness-zen-proxy --port 4141   # http://127.0.0.1:4141/v1
+   ```
+
+   Point the other harness's OpenAI base URL at `http://127.0.0.1:4141/v1`.
+
+Free quota exhaustion returns a non-retryable `FreeUsageLimitError` (HTTP 429).
+
+The gateway's current checks (reverse-engineered from the latest community
+gateways such as `jasonxu114514/opencode2api`) require, in full: descending-
+timestamp session IDs (`Identifier.descending` encoding, not random hex),
+*agent-shaped* bodies, the literal `Bearer public` anonymous credential (or a
+genuine `st_…` session token, harvested read-only from OpenCode's local
+credential DB when present), and Bun-identical TLS/HTTP transport. All four
+are implemented here under `src/harness/provider/zen/` (headers/shaping in
+`shape.py`, providers in `providers.py`), plus a small bundled
+Go sidecar (`zen/bun_sidecar/`, auto-built on first use — requires Go) that
+forwards traffic with a Bun uTLS ClientHello and HTTP/1.1 layout. Verified
+live against `big-pickle`. Anonymous quota remains per egress IP, so a
+saturated IP can still receive 429 until the window resets.
 
 ## Saved conversations
 

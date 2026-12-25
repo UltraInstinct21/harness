@@ -36,6 +36,7 @@ from harness.provider.openai import (
     message_to_openai,
     openrouter_provider,
 )
+from harness.provider.zen import opencode_zen_provider
 from harness.types import (
     Message,
     MessageEndEvent,
@@ -1150,3 +1151,27 @@ async def test_openrouter_errors_carry_openrouter_name() -> None:
     with pytest.raises(RateLimitError) as info:
         await collect(provider)
     assert info.value.provider == "openrouter"
+
+
+async def test_zen_chat_completions_endpoint() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "https://opencode.ai/inference/openai/v1/chat/completions"
+        assert request.headers["authorization"] == "Bearer zen-key"
+        return httpx.Response(200, text=sse(chunk(finish_reason="stop"), "[DONE]"))
+
+    provider = opencode_zen_provider("zen-key", transport=httpx.MockTransport(handler))
+    assert provider.name == "opencode_zen"
+    await collect(provider)
+
+
+def test_zen_free_usage_limit_fails_immediately() -> None:
+    exc = _error_from_response(
+        429,
+        httpx.Headers({"Retry-After": "4482"}),
+        '{"error":{"type":"FreeUsageLimitError","message":"Free usage limit reached"}}',
+        "opencode_zen",
+    )
+    assert isinstance(exc, RateLimitError)
+    assert not exc.retryable
+    assert exc.retry_after == 4482
+    assert "Free usage limit reached" in exc.message

@@ -43,6 +43,8 @@ from harness.provider import (
     RateLimitError,
     UnsupportedCapabilityError,
     create_default_registry,
+    opencode_zen_free_provider,
+    opencode_zen_provider,
     openrouter_provider,
 )
 from harness.runtime import CommandResult, LocalRuntime, Runtime
@@ -150,6 +152,8 @@ __all__ = [
     "accumulate_stream",
     "create_builtin_tools",
     "create_default_registry",
+    "opencode_zen_free_provider",
+    "opencode_zen_provider",
     "openrouter_provider",
     "register_builtin_tools",
     "truncate_head_tail",

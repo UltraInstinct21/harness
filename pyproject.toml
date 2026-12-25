@@ -18,6 +18,7 @@ dependencies = [
 
 [project.scripts]
 harness = "harness.cli:main"
+harness-zen-proxy = "harness.provider.zen.proxy:main"
 
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14.0"]

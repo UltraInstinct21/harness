@@ -93,7 +93,10 @@ def test_registry_duplicate_and_overwrite() -> None:
 
 def test_registry_unknown_provider_lists_available() -> None:
     registry = create_default_registry()
-    with pytest.raises(ValueError, match="anthropic, llama_cpp, openai, openrouter"):
+    with pytest.raises(
+        ValueError,
+        match="anthropic, llama_cpp, openai, opencode_zen, opencode_zen_free, openrouter",
+    ):
         registry.create(ProviderConfig(provider="nonexistent"))
 
 
@@ -102,6 +105,7 @@ def test_registry_unknown_provider_lists_available() -> None:
     [
         ("openai", OpenAICompatibleProvider),
         ("llama_cpp", OpenAICompatibleProvider),
+        ("opencode_zen", OpenAICompatibleProvider),
         ("openrouter", OpenAICompatibleProvider),
         ("anthropic", AnthropicProvider),
     ],
@@ -126,7 +130,7 @@ async def test_default_registry_creates_builtin_providers(
         assert provider.name == provider_name
 
 
-@pytest.mark.parametrize("provider_name", ["openai", "openrouter", "anthropic"])
+@pytest.mark.parametrize("provider_name", ["openai", "openrouter", "anthropic", "opencode_zen"])
 def test_default_registry_requires_non_empty_api_key(provider_name: str) -> None:
     registry = create_default_registry()
 

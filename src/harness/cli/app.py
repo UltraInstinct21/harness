@@ -33,12 +33,14 @@ from harness.tools import ToolRegistry, register_builtin_tools
 _API_KEY_ENV: dict[str, str] = {
     "openrouter": "OPENROUTER_API_KEY",
     "llama_cpp": "LLAMA_CPP_API_KEY",
+    "opencode_zen": "OPENCODE_ZEN_API_KEY",
+    "opencode_zen_free": "OPENCODE_ZEN_API_KEY",
     "openai": "OPENAI_API_KEY",
     "anthropic": "ANTHROPIC_API_KEY",
 }
 
 _BASE_URL_ENV: dict[str, str] = {"llama_cpp": "LLAMA_CPP_BASE_URL"}
-_KEYLESS_PROVIDERS = frozenset({"llama_cpp"})
+_KEYLESS_PROVIDERS = frozenset({"llama_cpp", "opencode_zen_free"})
 
 app = typer.Typer(
     name="harness",
@@ -76,9 +78,12 @@ def resolve_provider_and_model(
         prefix, rest = raw_model.split("/", 1)
         prefix_lower = prefix.strip().lower()
         if prefix_lower in _API_KEY_ENV and rest.strip():
-            if prefix_lower in ("openrouter", "llama_cpp") or (
-                not env_provider and _API_KEY_ENV[prefix_lower] in env
-            ):
+            if prefix_lower in (
+                "openrouter",
+                "llama_cpp",
+                "opencode_zen",
+                "opencode_zen_free",
+            ) or (not env_provider and _API_KEY_ENV[prefix_lower] in env):
                 provider_name = prefix_lower
                 model_id = rest.strip()
             else:
@@ -103,6 +108,8 @@ def resolve_provider_and_model(
         raise ValueError(
             f"Environment variable {key_var} is required for provider {provider_name!r}."
         )
+    if provider_name == "opencode_zen_free":
+        api_key = env.get("OPENCODE_ZEN_SESSION_TOKEN", "").strip() or api_key
 
     return provider_name, model_id, api_key
 
@@ -151,7 +158,8 @@ def cli(
         typer.Option(
             "--provider",
             help=(
-                "Explicit provider name (openrouter, llama_cpp, openai, anthropic)."
+                "Explicit provider name (openrouter, llama_cpp, opencode_zen, "
+                "opencode_zen_free, openai, anthropic)."
             ),
         ),
     ] = None,

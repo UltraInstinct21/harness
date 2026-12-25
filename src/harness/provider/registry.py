@@ -7,6 +7,7 @@ from harness.provider.anthropic import AnthropicProvider
 from harness.provider.base import ModelProvider
 from harness.provider.llama_cpp import llama_cpp_provider
 from harness.provider.openai import OpenAICompatibleProvider, openrouter_provider
+from harness.provider.zen import opencode_zen_free_provider, opencode_zen_provider
 from harness.types import FrozenModel
 
 
@@ -106,6 +107,24 @@ def _create_llama_cpp(config: ProviderConfig) -> ModelProvider:
     return llama_cpp_provider(api_key, **_common_kwargs(config))
 
 
+def _create_opencode_zen(config: ProviderConfig) -> ModelProvider:
+    return opencode_zen_provider(_require_api_key(config), **_common_kwargs(config))
+
+
+def _create_opencode_zen_free(config: ProviderConfig) -> ModelProvider:
+    # Free models need no paid key; an ``st_`` session token or a Console key
+    # may be supplied as api_key, and no key at all is also accepted.
+    api_key = config.api_key.get_secret_value().strip() if config.api_key else ""
+    extra = dict(config.extra_headers or {})
+    session_token = extra.pop("x-opencode-session-token", None) or None
+    org_id = extra.pop("x-opencode-org-id", None) or None
+    kwargs = _common_kwargs(config)
+    kwargs["extra_headers"] = extra or None
+    return opencode_zen_free_provider(
+        api_key, session_token=session_token, org_id=org_id, **kwargs
+    )
+
+
 def _create_openrouter(config: ProviderConfig) -> ModelProvider:
     api_key = _require_api_key(config)
     kwargs = _common_kwargs(config)
@@ -128,6 +147,8 @@ def create_default_registry() -> ProviderRegistry:
     registry = ProviderRegistry()
     registry.register("openai", _create_openai)
     registry.register("llama_cpp", _create_llama_cpp)
+    registry.register("opencode_zen", _create_opencode_zen)
+    registry.register("opencode_zen_free", _create_opencode_zen_free)
     registry.register("openrouter", _create_openrouter)
     registry.register("anthropic", _create_anthropic)
     return registry

@@ -22,6 +22,12 @@ from harness.provider.registry import (
     ProviderRegistry,
     create_default_registry,
 )
+from harness.provider.zen import (
+    new_opencode_session_id,
+    opencode_free_headers,
+    opencode_zen_free_provider,
+    opencode_zen_provider,
+)
 
 __all__ = [
     "DEFAULT_LLAMA_CPP_BASE_URL",
@@ -42,5 +48,9 @@ __all__ = [
     "UnsupportedCapabilityError",
     "create_default_registry",
     "llama_cpp_provider",
+    "new_opencode_session_id",
+    "opencode_free_headers",
+    "opencode_zen_free_provider",
+    "opencode_zen_provider",
     "openrouter_provider",
 ]
