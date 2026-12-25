@@ -11,6 +11,10 @@ from harness.provider.base import (
     RateLimitError,
     UnsupportedCapabilityError,
 )
+from harness.provider.llama_cpp import (
+    DEFAULT_LLAMA_CPP_BASE_URL,
+    llama_cpp_provider,
+)
 from harness.provider.openai import OpenAICompatibleProvider, openrouter_provider
 from harness.provider.registry import (
     ProviderConfig,
@@ -20,6 +24,7 @@ from harness.provider.registry import (
 )
 
 __all__ = [
+    "DEFAULT_LLAMA_CPP_BASE_URL",
     "AnthropicProvider",
     "AuthenticationError",
     "ContextLengthError",
@@ -36,5 +41,6 @@ __all__ = [
     "RateLimitError",
     "UnsupportedCapabilityError",
     "create_default_registry",
+    "llama_cpp_provider",
     "openrouter_provider",
 ]

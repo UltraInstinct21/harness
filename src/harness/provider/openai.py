@@ -251,7 +251,7 @@ class OpenAICompatibleProvider:
         self._client = httpx.AsyncClient(
             base_url=base_url,
             headers={
-                "Authorization": f"Bearer {api_key}",
+                **({"Authorization": f"Bearer {api_key}"} if api_key else {}),
                 **(extra_headers or {}),
             },
             timeout=timeout,

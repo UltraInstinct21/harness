@@ -31,9 +31,13 @@ from harness.tools import ToolRegistry, register_builtin_tools
 
 _API_KEY_ENV: dict[str, str] = {
     "openrouter": "OPENROUTER_API_KEY",
+    "llama_cpp": "LLAMA_CPP_API_KEY",
     "openai": "OPENAI_API_KEY",
     "anthropic": "ANTHROPIC_API_KEY",
 }
+
+_BASE_URL_ENV: dict[str, str] = {"llama_cpp": "LLAMA_CPP_BASE_URL"}
+_KEYLESS_PROVIDERS = frozenset({"llama_cpp"})
 
 app = typer.Typer(
     name="harness",
@@ -71,7 +75,7 @@ def resolve_provider_and_model(
         prefix, rest = raw_model.split("/", 1)
         prefix_lower = prefix.strip().lower()
         if prefix_lower in _API_KEY_ENV and rest.strip():
-            if prefix_lower == "openrouter" or (
+            if prefix_lower in ("openrouter", "llama_cpp") or (
                 not env_provider and _API_KEY_ENV[prefix_lower] in env
             ):
                 provider_name = prefix_lower
@@ -94,12 +98,24 @@ def resolve_provider_and_model(
         )
 
     api_key = env.get(key_var, "").strip()
-    if not api_key:
+    if not api_key and provider_name not in _KEYLESS_PROVIDERS:
         raise ValueError(
             f"Environment variable {key_var} is required for provider {provider_name!r}."
         )
 
     return provider_name, model_id, api_key
+
+
+def _provider_config(
+    provider_name: str, api_key: str, env: Mapping[str, str]
+) -> ProviderConfig:
+    base_url_env = _BASE_URL_ENV.get(provider_name)
+    base_url = env.get(base_url_env, "").strip() if base_url_env else ""
+    return ProviderConfig(
+        provider=provider_name,
+        api_key=SecretStr(api_key),
+        base_url=base_url or None,
+    )
 
 
 @app.command()
@@ -133,7 +149,9 @@ def cli(
         str | None,
         typer.Option(
             "--provider",
-            help="Explicit provider name (openrouter, openai, anthropic).",
+            help=(
+                "Explicit provider name (openrouter, llama_cpp, openai, anthropic)."
+            ),
         ),
     ] = None,
     workspace: Annotated[
@@ -240,7 +258,7 @@ def cli(
     registry = create_default_registry()
     try:
         model_provider = registry.create(
-            ProviderConfig(provider=provider_name, api_key=SecretStr(api_key))
+            _provider_config(provider_name, api_key, os.environ)
         )
     except ValueError as exc:
         renderer.render_error(str(exc))
@@ -288,13 +306,13 @@ def cli(
             code = EXIT_CANCELLED
         raise typer.Exit(code=code)
 
-    factories = {
-        name: partial(
-            registry.create, ProviderConfig(provider=name, api_key=SecretStr(key))
-        )
-        for name, env_name in _API_KEY_ENV.items()
-        if (key := os.environ.get(env_name, "").strip())
-    }
+    factories = {}
+    for name, env_name in _API_KEY_ENV.items():
+        key = os.environ.get(env_name, "").strip()
+        if key or name == "llama_cpp":
+            factories[name] = partial(
+                registry.create, _provider_config(name, key, os.environ)
+            )
     tui = HarnessTUI(
         provider_factories=factories,
         conversation=conversation,

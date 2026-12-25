@@ -26,7 +26,7 @@ from harness.agent import (
     ToolExecutionCompletedEvent,
     ToolExecutionStartedEvent,
 )
-from harness.cli.app import app, resolve_provider_and_model
+from harness.cli.app import _provider_config, app, resolve_provider_and_model
 from harness.cli.commands import (
     SessionContext,
     SlashAutoSuggest,
@@ -158,6 +158,37 @@ def test_resolve_provider_and_model_modes() -> None:
             provider_arg="openai",
             env={},
         )
+
+    # Local llama.cpp does not require an API key unless one is configured.
+    prov, model, key = resolve_provider_and_model(
+        model_arg="llama_cpp/qwen4-35b-l4",
+        provider_arg=None,
+        env={},
+    )
+    assert (prov, model, key) == ("llama_cpp", "qwen4-35b-l4", "")
+
+
+def test_llama_cpp_provider_config_uses_base_url_and_supplied_api_key() -> None:
+    provider, model, api_key = resolve_provider_and_model(
+        model_arg="qwen4-35b-l4",
+        provider_arg="llama_cpp",
+        env={"LLAMA_CPP_API_KEY": "notebook-key"},
+    )
+    assert (provider, model, api_key) == (
+        "llama_cpp",
+        "qwen4-35b-l4",
+        "notebook-key",
+    )
+
+    config = _provider_config(
+        "llama_cpp",
+        api_key,
+        {"LLAMA_CPP_BASE_URL": "https://tunnel.example/v1"},
+    )
+    assert config.provider == "llama_cpp"
+    assert config.base_url == "https://tunnel.example/v1"
+    assert config.api_key is not None
+    assert config.api_key.get_secret_value() == "notebook-key"
 
 
 def test_slash_commands(tmp_path: Path) -> None:
