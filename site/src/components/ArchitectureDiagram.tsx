@@ -37,9 +37,9 @@ export function ArchitectureDiagram() {
             <span className="arch-layer-path mono">src/harness/agent/</span>
           </div>
           <p className="arch-layer-desc">
-            Multi-turn think/act orchestration: execution budgets, pre-output
-            retries, tool-output truncation, live text forwarding, and{" "}
-            <code>incomplete_turn_start</code> rollback on cancellation.
+            Before each turn, <code>ContextBuilder</code> reserves space for the
+            reply and compacts older history when needed. The loop enforces
+            execution budgets, streams output and rolls back incomplete turns.
           </p>
         </div>
 
@@ -141,7 +141,7 @@ export function ArchitectureDiagram() {
       </div>
 
       <figcaption className="diagram-caption">
-        Five-layer architecture after Stage 8. Terminal UI dependencies (Typer,
+        Five-layer architecture after Stage 9. Terminal UI dependencies (Typer,
         Rich, Prompt Toolkit) stay strictly inside Layer 5, verified by an
         automated import-boundary test.
       </figcaption>

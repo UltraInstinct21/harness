@@ -497,16 +497,16 @@ assert raw_stream.closed is True`,
       },
       {
         id: "coverage-inventory",
-        heading: "Scaling from 27 Stage 2 tests to 263 tests across 16 suites",
+        heading: "Scaling from 27 Stage 2 tests to 281 tests across 17 suites",
         paragraphs: [
-          "Configured with pytest-asyncio (`asyncio_mode = 'auto'` and `asyncio_default_fixture_loop_scope = 'function'` in pyproject.toml), the full test suite now runs 263 deterministic tests without a single live API call:",
+          "Configured with pytest-asyncio (`asyncio_mode = 'auto'` and `asyncio_default_fixture_loop_scope = 'function'` in pyproject.toml), the full test suite now runs 281 deterministic tests without a single live API call:",
         ],
         table: {
           headers: ["Suite", "Count", "Scenarios Verified"],
           rows: [
             [
               "tests/test_openai_provider.py",
-              "114 tests",
+              "116 tests",
               "Message translation, body construction, retry-after parsing, HTTP error mapping, _StreamNormalizer state machine, MockTransport E2E streams, tool calls, lifecycle, and OpenRouter attribution.",
             ],
             [
@@ -526,13 +526,18 @@ assert raw_stream.closed is True`,
             ],
             [
               "tests/test_provider_registry.py",
-              "11 tests",
+              "16 tests",
               "ProviderConfig name normalization, SecretStr masking, register/overwrite rules, unknown provider errors, and built-in openai/openrouter/anthropic factories.",
             ],
             [
               "tests/test_cli.py",
-              "15 tests",
+              "18 tests",
               "TUI rendering, headless output, import isolation, restart, workspace selection, branch navigation, history filtering and storage failures.",
+            ],
+            [
+              "tests/test_context.py",
+              "7 tests",
+              "Input estimates, repeated compaction, tool pairing, local overflow, summary rejection and branch recovery.",
             ],
             [
               "tests/test_sessions.py",
@@ -561,7 +566,7 @@ assert raw_stream.closed is True`,
             ],
             [
               "tests/test_agent_loop.py",
-              "8 tests",
+              "9 tests",
               "Scripted ModelProvider tests covering direct text, parallel multi-step tool calls, malformed/unknown tool self-correction, tool output truncation, max_turns/max_tool_calls/max_total_tokens budgets, retries vs fatal errors, and mid-tool cancellation rollback.",
             ],
             [
@@ -1373,6 +1378,78 @@ with TemporaryDirectory() as directory:
           "Use /export review.jsonl to write the selected ancestry to a new file. In the example, exporting after the switch includes the question and Redis. The SQLite answer stays in the original session.",
           "An export can include tool outputs and interrupted exchanges that replay omits. Credential filtering covers known patterns and configured keys, but arbitrary source text can contain secrets. Read the plaintext file before sharing it.",
         ],
+      },
+    ],
+  },
+  {
+    id: "context-budget",
+    title: "When should a conversation shrink?",
+    subtitle: "Trace a single question through four output reservations.",
+    readingTime: "3 min read",
+    sourceFiles: ["src/harness/context.py", "src/harness/agent/loop.py", "src/harness/session/models.py", "tests/test_context.py"],
+    lead: "A session can hold a year of conversation. The next request has one context window. Reserving more room for the reply changes which parts of that year the model can see.",
+    sections: [
+      {
+        id: "count-input",
+        heading: "Count everything that travels with the question",
+        paragraphs: [
+          "An explicit window wins over provider metadata, then the configured model mapping. The final fallback is 32,768 tokens. Verify the deployment limit before relying on that assumption. By default Harness reserves a quarter of the window for output, capped at 4,096 tokens.",
+          "The remaining space must cover system instructions, project guidance, tool definitions and conversation history. Harness estimates roughly one token per three UTF-8 bytes of serialized content plus framing. Use /context for the current estimate. The /usage total can be larger because previous turns processed some of the same history repeatedly.",
+        ],
+      },
+      {
+        id: "measure-compaction",
+        heading: "Reproduce the experiment without a provider",
+        paragraphs: [
+          "Run this example with uv run python from the repository root. Each iteration starts from the same three messages. Their estimated cost is 730 tokens including framing. There are no tools or project instructions in this example.",
+        ],
+        code: {
+          title: "Same branch, different reply limits",
+          language: "python",
+          code: `from harness.agent import AgentConfig, AgentState
+from harness.context import ContextBuilder, ContextError
+from harness.types import Message
+
+history = [
+    Message.user("Keep add(a, b) compatible."),
+    Message.assistant("Inspection log " + "result " * 270),
+    Message.user("Which test verifies add(2, 3)?"),
+]
+for reserve in (128, 192, 384, 1000):
+    config = AgentConfig(model="example", context_window=1024, max_tokens=reserve)
+    builder = ContextBuilder.create(config, provider=None, tools=[])
+    state = AgentState(messages=history.copy())
+    try:
+        request = builder.request(state)
+        print(builder.report(state))
+        assert request.messages[-1] == history[-1]
+    except ContextError as error:
+        print(error)
+    assert state.messages == history`,
+        },
+        table: {
+          headers: ["Reserved", "Input budget", "Estimated request"],
+          rows: [
+            ["128", "896", "730 tokens. All three messages fit below the trigger."],
+            ["192", "832", "234 tokens. Compaction starts before overflow."],
+            ["384", "640", "234 tokens. The summary makes the request fit."],
+            ["1,000", "24", "ContextError before the provider call."],
+          ],
+        },
+      },
+      {
+        id: "choose-cut",
+        heading: "Keep a tool result attached to its request",
+        paragraphs: [
+          "Above 85% of the input budget, Harness walks backward, aiming to keep recent exchanges and fixed overhead within 65%. The difference leaves space for a summary. The target is flexible. Cutting immediately before a tool result would leave the model with an answer to a missing call.",
+          "For a large tool result the request keeps the beginning, end, call ID and error status. Local compaction combines earlier excerpts with the newly covered prefix. The builder checks the final size before changing state.",
+          "The session stores the summary and the count of original messages it covers. Fork before that entry to recover the earlier view. The full messages remain available for inspection.",
+        ],
+        callout: {
+          kind: "trap",
+          title: "A summary request needs room too",
+          body: "The /compact llm command sends older context to the active provider with tools disabled. If that request cannot fit, try /compact locally. A rejected provider summary can still incur usage. Verify critical details against the saved branch.",
+        },
       },
     ],
   },
