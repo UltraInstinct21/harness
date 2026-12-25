@@ -1,3 +1,4 @@
+import asyncio
 import io
 from collections.abc import AsyncIterator
 from importlib import import_module
@@ -21,6 +22,7 @@ from harness.agent import (
     AgentTextDeltaEvent,
     ExecutionBudget,
     MessageCompletedEvent,
+    RunCancelledEvent,
     RunCompletedEvent,
     RunFailedEvent,
     ToolExecutionCompletedEvent,
@@ -444,7 +446,7 @@ def test_markdown_rendering_is_monochrome_and_sanitized(
     assert "48;2;255;255;255" not in ansi
 
 
-def test_tui_markdown_streaming_and_slash_commands(tmp_path: Path) -> None:
+async def test_tui_markdown_streaming_and_slash_commands(tmp_path: Path) -> None:
     provider = _ScriptedProvider([])
     runtime = LocalRuntime(tmp_path)
     tools = register_builtin_tools(ToolRegistry(), runtime)
@@ -461,8 +463,8 @@ def test_tui_markdown_streaming_and_slash_commands(tmp_path: Path) -> None:
     tui._handle_event(
         AgentTextDeltaEvent(run_id="r1", turn=1, text="## Summary\n\n- item **1**")
     )
-    assert "Summary" in tui._cached_ansi
-    assert "item 1" in sanitize_terminal_text(tui._cached_ansi)
+    assert "Summary" in tui._transcript.text
+    assert "item 1" in sanitize_terminal_text(tui._transcript.text)
 
     tui._handle_event(
         MessageCompletedEvent(
@@ -473,13 +475,80 @@ def test_tui_markdown_streaming_and_slash_commands(tmp_path: Path) -> None:
         )
     )
     assert tui._streaming_md == ""
-    assert "Summary" in sanitize_terminal_text(tui._cached_ansi)
+    assert "Summary" in sanitize_terminal_text(tui._transcript.text)
 
     # Slash command via pinned input bar updates permission mode live
     tui._input_buffer.text = "/permissions read_only"
     tui._submit_input()
     assert tui._ctx.policy.mode == "read_only"
     assert tui._input_buffer.text == ""
+
+
+@pytest.mark.parametrize("boundary", ["message", "cancel", "tool"])
+async def test_stream_flushes_pending_text_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, boundary: str
+) -> None:
+    monkeypatch.setattr("harness.cli.tui.STREAM_RENDER_INTERVAL", 60)
+    tui = HarnessTUI(
+        provider=_ScriptedProvider([]),
+        provider_name="openrouter",
+        model_id="test",
+        runtime=LocalRuntime(tmp_path),
+        tools=ToolRegistry(),
+        permission_mode="workspace",
+    )
+    welcome = tui._transcript.lines[0]
+    for text in ("first", " second", " third"):
+        tui._handle_event(AgentTextDeltaEvent(run_id="r", turn=1, text=text))
+    timer = tui._render_timer
+    assert timer is not None
+    assert "first" in tui._transcript.text and "second" not in tui._transcript.text
+    if boundary == "message":
+        tui._handle_event(
+            MessageCompletedEvent(
+                run_id="r",
+                turn=1,
+                message=Message.assistant("first second third"),
+                finish_reason="stop",
+            )
+        )
+    elif boundary == "cancel":
+        tui._handle_event(RunCancelledEvent(run_id="r"))
+    else:
+        tui._handle_event(
+            ToolExecutionStartedEvent(
+                run_id="r",
+                turn=1,
+                tool_call=ToolCallBlock(id="c", name="edit_file", arguments={}),
+            )
+        )
+    assert timer.cancelled()
+    assert tui._render_timer is None
+    assert tui._transcript.lines[0] is welcome
+    assert tui._transcript.text.count("first second third") == 1
+    if boundary != "message":
+        marker = "cancelled" if boundary == "cancel" else "edit_file"
+        assert tui._transcript.text.index("third") < tui._transcript.text.index(marker)
+
+
+async def test_stream_preview_updates_before_completion(tmp_path: Path) -> None:
+    tui = HarnessTUI(
+        provider=_ScriptedProvider([]),
+        provider_name="openrouter",
+        model_id="test",
+        runtime=LocalRuntime(tmp_path),
+        tools=ToolRegistry(),
+        permission_mode="workspace",
+    )
+    try:
+        for text in ("live", " preview"):
+            tui._handle_event(AgentTextDeltaEvent(run_id="r", turn=1, text=text))
+        async with asyncio.timeout(1):
+            while tui._has_pending_render:
+                await asyncio.sleep(0.01)
+        assert "live preview" in tui._transcript.text
+    finally:
+        tui.close()
 
 
 def test_tui_transcript_auto_scrolls_and_manual_scroll_works(tmp_path: Path) -> None:
@@ -672,27 +741,34 @@ async def test_tui_navigation_restores_transcript_and_branch(tmp_path, monkeypat
     original = store.load(sid)
     first = next(e for e in original.entries.values() if isinstance(e, MessageEntry))
     command("/tree")
-    assert first.id[:12] in tui._cached_ansi
+    assert first.id[:12] in tui._transcript.text
     command(f"/branch {first.id[:12]}")
     assert tui._ctx.model_id == "one"
-    assert "original-answer" not in tui._cached_ansi
+    assert "original-answer" not in tui._transcript.text
     await tui._run_agent_turn("different")
     assert [m.text for m in provider.requests[-1].messages] == ["question", "different"]
     command("/branches")
-    assert original.active[:12] in tui._cached_ansi
+    assert original.active[:12] in tui._transcript.text
     command(f"/switch {original.active[:12]}")
     assert tui._ctx.model_id == "two"
     assert (
-        "original-answer" in tui._cached_ansi
-        and "alternate-answer" not in tui._cached_ansi
+        "original-answer" in tui._transcript.text
+        and "alternate-answer" not in tui._transcript.text
     )
     command("/export out.jsonl")
     assert "original-answer" in (tmp_path / "out.jsonl").read_text()
     command("/new")
     assert not tui._ctx.state.messages
     command("/sessions")
-    assert sid in tui._cached_ansi
+    assert tui._active_dialog is not None
+    assert any(
+        row.option is not None and row.option.value == sid
+        for row in tui._active_dialog.visible_rows
+    )
+    tui._active_dialog.cancel()
     command("/resume")
+    assert tui._active_dialog is not None
+    assert tui._active_dialog.confirm() is True
     assert tui._ctx.state.session_id == sid
     assert tui._ctx.state.messages[-1].text == "original-answer"
     assert len(provider.requests) == 2
@@ -757,6 +833,8 @@ async def test_tui_cross_provider_and_storage_failure(tmp_path, monkeypatch):
     )
     tui._input_buffer.text = "/resume"
     tui._submit_input()
+    assert tui._active_dialog is not None
+    assert tui._active_dialog.confirm() is True
     assert tui._ctx.provider_name == "anthropic"
     await tui._run_agent_turn("question")
     assert other.requests[0].model == "two"
@@ -768,13 +846,14 @@ async def test_tui_cross_provider_and_storage_failure(tmp_path, monkeypatch):
     tui._input_buffer.text = "my-credential"
     tui._submit_input()
     await tui._turn_task
-    assert "disk full" in tui._cached_ansi
+    assert "disk full" in tui._transcript.text
     assert "my-credential" not in (tmp_path / ".harness_history").read_text()
     assert len(other.requests) == 1
     tui._input_buffer.text = "/new"
     tui._submit_input()
     assert not tui._storage_failed
     await tui._stack.aclose()
+
 
 def test_zen_prefix_uses_its_own_key():
     env = {"PROVIDER": "openrouter", "OPENROUTER_API_KEY": "router-key"}

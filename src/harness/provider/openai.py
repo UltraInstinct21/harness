@@ -1,7 +1,5 @@
-
-
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from types import TracebackType
 from typing import Any, Self
@@ -38,14 +36,14 @@ from harness.types import (
 )
 
 
-def message_to_openai(msg : Message) -> list[dict[str, object]]:
-    
-    match msg.role: 
+def message_to_openai(msg: Message) -> list[dict[str, object]]:
+
+    match msg.role:
         case "system" | "user":
             if any(not isinstance(b, TextBlock) for b in msg.content):
                 raise InvalidRequestError(f"{msg.role} message may only contain text")
             return [{"role": msg.role, "content": msg.text}]
-        
+
         case "assistant":
             out: dict[str, object] = {"role": "assistant", "content": msg.text or None}
             calls = [b for b in msg.content if isinstance(b, ToolCallBlock)]
@@ -56,13 +54,13 @@ def message_to_openai(msg : Message) -> list[dict[str, object]]:
                         "type": "function",
                         "function": {
                             "name": c.name,
-                            "arguments": json.dumps(c.arguments),   # ← must be a STRING
+                            "arguments": json.dumps(c.arguments),  # ← must be a STRING
                         },
                     }
                     for c in calls
                 ]
             return [out]
-        
+
         case "tool":
             return [
                 {
@@ -75,7 +73,8 @@ def message_to_openai(msg : Message) -> list[dict[str, object]]:
                 for b in msg.content
                 if isinstance(b, ToolResultBlock)
             ]
-    
+
+
 def _tool_to_openai(tool: ToolSpec) -> dict[str, object]:
     return {
         "type": "function",
@@ -84,16 +83,23 @@ def _tool_to_openai(tool: ToolSpec) -> dict[str, object]:
             "description": tool.description,
             "parameters": tool.input_schema,
         },
-    }    
-    
-def _build_body(request: ModelRequest, *, include_usage: bool = True) -> dict[str, object]:    
-    messages :list[dict[str, object]] = []
+    }
+
+
+def _build_body(
+    request: ModelRequest, *, include_usage: bool = True
+) -> dict[str, object]:
+    messages: list[dict[str, object]] = []
     if request.system is not None:
         messages.append({"role": "system", "content": request.system})
     for msg in request.messages:
-        messages.extend(message_to_openai(msg))    
-        
-    body: dict[str, object] = {"model": request.model, "messages": messages, "stream": True}
+        messages.extend(message_to_openai(msg))
+
+    body: dict[str, object] = {
+        "model": request.model,
+        "messages": messages,
+        "stream": True,
+    }
 
     if request.tools:
         body["tools"] = [_tool_to_openai(t) for t in request.tools]
@@ -102,21 +108,24 @@ def _build_body(request: ModelRequest, *, include_usage: bool = True) -> dict[st
     if request.max_tokens is not None:
         body["max_tokens"] = request.max_tokens
     if include_usage:
-        body["stream_options"] = {"include_usage": True}  # otherwise OpenAI never streams usage
-    return body    
-        
-        
-def _parse_retry_after(value: str | None) -> float  | None:
+        body["stream_options"] = {
+            "include_usage": True
+        }  # otherwise OpenAI never streams usage
+    return body
+
+
+def _parse_retry_after(value: str | None) -> float | None:
     if value is None:
         return None
     try:
-        return max(0.0, float(value))       
+        return max(0.0, float(value))
     except ValueError:
-        return None         
-    
-    
-    
-def _error_from_response(status: int, headers: httpx.Headers, body_text: str, provider: str) -> ProviderError:
+        return None
+
+
+def _error_from_response(
+    status: int, headers: httpx.Headers, body_text: str, provider: str
+) -> ProviderError:
     # 1. Try to pull a readable message out of {"error": {"message": ..., "code": ...}}
     message, code = body_text[:500], None
     try:
@@ -126,8 +135,8 @@ def _error_from_response(status: int, headers: httpx.Headers, body_text: str, pr
             code = err.get("code") or err.get("type")
         elif isinstance(err, str):
             message = err
-    except (ValueError, AttributeError):
-        pass                                  # body was not JSON (e.g. an HTML 502 page)
+    except ValueError, AttributeError:
+        pass  # body was not JSON (e.g. an HTML 502 page)
 
     # 2. Pick the exception class
     kw = {"provider": provider, "status_code": status}
@@ -142,13 +151,18 @@ def _error_from_response(status: int, headers: httpx.Headers, body_text: str, pr
         return RateLimitError(message, retry_after=delay, **kw)
     if status in (400, 413, 422):
         text = f"{code} {message}".lower()
-        if "context_length" in text or "maximum context" in text or "too many tokens" in text:
+        if (
+            "context_length" in text
+            or "maximum context" in text
+            or "too many tokens" in text
+        ):
             return ContextLengthError(message, **kw)
         return InvalidRequestError(message, **kw)
     if status >= 500:
         return ProviderUnavailableError(message, **kw)
     return ProviderError(message, **kw)
-       
+
+
 _FINISH_REASONS = {
     "stop": "stop",
     "length": "length",
@@ -272,7 +286,7 @@ class OpenAICompatibleProvider:
     def name(self) -> str:
         return self._name
 
-    async def stream(self, request: ModelRequest) -> AsyncIterator[StreamEvent]:
+    async def stream(self, request: ModelRequest) -> AsyncGenerator[StreamEvent]:
         body = _build_body(request, include_usage=self._include_usage)
         tool_names: dict[str, str] = {}
         if self._free_model_shaping or (

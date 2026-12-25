@@ -32,6 +32,22 @@ class TurnStartedEvent(FrozenModel):
     turn: int
 
 
+class RetryScheduledEvent(FrozenModel):
+    type: Literal["retry_scheduled"] = "retry_scheduled"
+    run_id: str
+    turn: int
+    attempt: int
+    delay_seconds: float
+    error: str
+
+
+class ContextCompactedEvent(FrozenModel):
+    type: Literal["context_compacted"] = "context_compacted"
+    run_id: str
+    compacted_count: int
+    total_messages: int
+
+
 class AgentTextDeltaEvent(FrozenModel):
     type: Literal["text_delta"] = "text_delta"
     run_id: str
@@ -104,6 +120,8 @@ class RunFailedEvent(FrozenModel):
 AgentEvent = Annotated[
     RunStartedEvent
     | TurnStartedEvent
+    | RetryScheduledEvent
+    | ContextCompactedEvent
     | AgentTextDeltaEvent
     | MessageCompletedEvent
     | ToolExecutionStartedEvent

@@ -22,8 +22,10 @@ COMMAND_DESCRIPTIONS: dict[str, str] = {
     "/help": "Show commands and keybindings",
     "/model": "Show or switch the active model",
     "/new": "Start a fresh conversation",
-    "/sessions": "List workspace sessions",
-    "/resume": "Resume latest session or an ID",
+    "/sessions": "Open session picker dialog",
+    "/resume": "Resume a session (picker or ID)",
+    "/copy": "Copy selection or last response",
+    "/mouse": "Toggle mouse capture for native copy",
     "/export": "Export active history as JSONL",
     "/tree": "Show entry IDs and branches",
     "/branch": "Fork at an entry ID",
@@ -298,15 +300,28 @@ def handle_slash_command(
         if not arg:
             renderer.render_info(f"active model: {ctx.provider_name}/{ctx.model_id}")
             return True
+        next_provider = ctx.provider_name
+        next_model = arg
+        if "/" in arg:
+            prefix, rest = arg.split("/", 1)
+            prefix_lower = prefix.strip().lower()
+            if (
+                prefix_lower in ctx.available_providers
+                and prefix_lower != ctx.provider_name
+                and rest.strip()
+            ):
+                next_provider = prefix_lower
+                next_model = rest.strip()
         if ctx.conversation and ctx.conversation.session_id:
             try:
-                ctx.conversation.prepare(ctx.state, ctx.provider_name, arg)
+                ctx.conversation.prepare(ctx.state, next_provider, next_model)
             except (OSError, SessionError) as exc:
                 renderer.render_error(str(exc))
                 return True
-        ctx.model_id = arg
-        if arg not in ctx.recent_models:
-            ctx.recent_models.insert(0, arg)
+        ctx.provider_name = next_provider
+        ctx.model_id = next_model
+        if next_model not in ctx.recent_models:
+            ctx.recent_models.insert(0, next_model)
         renderer.render_info(f"switched model to {ctx.provider_name}/{ctx.model_id}")
         return True
 

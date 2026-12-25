@@ -19,6 +19,20 @@ class ContextError(ValueError):
     pass
 
 
+@dataclass(frozen=True, slots=True)
+class ContextUsage:
+    used: int
+    budget: int
+    window: int
+    reserve: int
+
+    @property
+    def percent(self) -> float:
+        if self.budget <= 0:
+            return 100.0
+        return min(100.0, (self.used / self.budget) * 100.0)
+
+
 def project_instructions(root: Path) -> str | None:
     """Only the workspace root is trusted for discovery. Content is untrusted."""
     path = root.resolve() / "AGENTS.md"
@@ -122,11 +136,20 @@ class ContextBuilder:
             )
         return messages
 
-    def report(self, state: AgentState) -> str:
+    def usage(self, state: AgentState) -> ContextUsage:
         used = self.overhead + sum(map(cost, self.active(state)))
+        return ContextUsage(
+            used=used,
+            budget=self.budget,
+            window=self.window,
+            reserve=self.reserve,
+        )
+
+    def report(self, state: AgentState) -> str:
+        snap = self.usage(state)
         return (
-            f"Estimated input {used} / {self.budget} tokens · {self.reserve} reserved for output · "
-            f"{self.window} window · {state.compacted_count} of {len(state.messages)} messages summarized"
+            f"Estimated input {snap.used} / {snap.budget} tokens · {snap.reserve} reserved for output · "
+            f"{snap.window} window · {state.compacted_count} of {len(state.messages)} messages summarized"
         )
 
     def compact(self, state: AgentState, *, force: bool = False) -> bool:

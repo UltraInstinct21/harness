@@ -1,10 +1,9 @@
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass
 
 
 @dataclass(frozen=True, slots=True)
 class SSEEvent:
-
     data: str
     event: str | None = None
     id: str | None = None
@@ -12,7 +11,6 @@ class SSEEvent:
 
 
 class SSEParser:
-
     def __init__(self) -> None:
         self._buffer = ""
         self._data_lines: list[str] = []
@@ -104,7 +102,7 @@ class SSEParser:
         self._retry = None
 
 
-async def iter_sse_events(chunks: AsyncIterator[str]) -> AsyncIterator[SSEEvent]:
+async def iter_sse_events(chunks: AsyncIterator[str]) -> AsyncGenerator[SSEEvent]:
     """Yield SSEEvents incrementally from an async iterator of text chunks."""
     parser = SSEParser()
     try:
