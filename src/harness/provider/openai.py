@@ -123,7 +123,7 @@ def _error_from_response(status: int, headers: httpx.Headers, body_text: str, pr
         err = json.loads(body_text).get("error", {})
         if isinstance(err, dict):
             message = err.get("message") or message
-            code = err.get("code")
+            code = err.get("code") or err.get("type")
         elif isinstance(err, str):
             message = err
     except (ValueError, AttributeError):
@@ -134,7 +134,12 @@ def _error_from_response(status: int, headers: httpx.Headers, body_text: str, pr
     if status in (401, 403):
         return AuthenticationError(message, **kw)
     if status == 429:
-        return RateLimitError(message, retry_after=_parse_retry_after(headers.get("retry-after")), **kw)
+        delay = _parse_retry_after(headers.get("retry-after"))
+        if code in ("FreeUsageLimitError", "insufficient_quota"):
+            if delay:
+                message = f"{message} Provider retry delay: {delay:g} seconds."
+            return RateLimitError(message, retryable=False, retry_after=delay, **kw)
+        return RateLimitError(message, retry_after=delay, **kw)
     if status in (400, 413, 422):
         text = f"{code} {message}".lower()
         if "context_length" in text or "maximum context" in text or "too many tokens" in text:
@@ -156,7 +161,8 @@ _FINISH_REASONS = {
 class _StreamNormalizer:
     """Turn decoded OpenAI chunk dicts into StreamEvents. No I/O."""
 
-    def __init__(self) -> None:
+    def __init__(self, tool_names: dict[str, str] | None = None) -> None:
+        self._tool_names = tool_names or {}
         self.started = False
         self.open_tool_calls: dict[int, str] = {}
         self.finish_reason: str | None = None
@@ -169,7 +175,7 @@ class _StreamNormalizer:
         if "error" in payload:
             err = payload["error"]
             msg = err.get("message", str(err)) if isinstance(err, dict) else str(err)
-            code = err.get("code") if isinstance(err, dict) else None
+            code = err.get("code") or err.get("type") if isinstance(err, dict) else None
             events.append(
                 ProviderErrorEvent(message=msg, code=str(code) if code else None)
             )
@@ -204,7 +210,7 @@ class _StreamNormalizer:
 
             if idx not in self.open_tool_calls:
                 call_id = tc.get("id") or f"call_{idx}"
-                name = fn.get("name") or ""
+                name = self._tool_names.get(fn.get("name") or "", fn.get("name") or "")
                 self.open_tool_calls[idx] = call_id
                 events.append(ToolCallStartEvent(id=call_id, name=name))
 
@@ -244,10 +250,14 @@ class OpenAICompatibleProvider:
         timeout: float | httpx.Timeout = 60.0,
         extra_headers: dict[str, str] | None = None,
         include_usage: bool = True,
+        free_model_shaping: bool = False,
+        auto_free_lane: bool = False,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._name = provider_name
         self._include_usage = include_usage
+        self._free_model_shaping = free_model_shaping
+        self._auto_free_lane = auto_free_lane
         self._client = httpx.AsyncClient(
             base_url=base_url,
             headers={
@@ -264,7 +274,14 @@ class OpenAICompatibleProvider:
 
     async def stream(self, request: ModelRequest) -> AsyncIterator[StreamEvent]:
         body = _build_body(request, include_usage=self._include_usage)
-        normalizer = _StreamNormalizer()
+        tool_names: dict[str, str] = {}
+        if self._free_model_shaping or (
+            self._auto_free_lane and _is_free_model_id(request.model)
+        ):
+            from harness.provider.zen.shape import shape_chat_body
+
+            body, tool_names = shape_chat_body(body)
+        normalizer = _StreamNormalizer(tool_names)
 
         try:
             async with self._client.stream(
@@ -330,6 +347,14 @@ class OpenAICompatibleProvider:
         exc_tb: TracebackType | None,
     ) -> None:
         await self.aclose()
+
+
+_FREE_MODEL_IDS = frozenset({"big-pickle"})
+
+
+def _is_free_model_id(model: str) -> bool:
+    """True for Zen free-tier chat models (``*-free`` and stealth ``big-pickle``)."""
+    return model in _FREE_MODEL_IDS or model.lower().endswith("-free")
 
 
 def openrouter_provider(

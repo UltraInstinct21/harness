@@ -1,0 +1,15 @@
+"""OpenCode Zen: paid/free provider factories, shaping, proxy, Bun sidecar."""
+
+from harness.provider.zen.providers import (
+    new_opencode_session_id,
+    opencode_free_headers,
+    opencode_zen_free_provider,
+    opencode_zen_provider,
+)
+
+__all__ = [
+    "new_opencode_session_id",
+    "opencode_free_headers",
+    "opencode_zen_free_provider",
+    "opencode_zen_provider",
+]
