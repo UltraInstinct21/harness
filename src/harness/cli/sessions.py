@@ -5,6 +5,7 @@ from pathlib import Path
 
 from harness.agent import AgentEvent, AgentState
 from harness.session import (
+    Compaction,
     Marker,
     MessageEntry,
     Metadata,
@@ -18,7 +19,7 @@ from harness.session import (
     SessionTree,
     UsageEntry,
 )
-from harness.types import ToolCallBlock, ToolResultBlock
+from harness.types import ToolCallBlock, ToolResultBlock, Usage
 
 
 def resolve_id(prefix: str, ids: list[str]) -> str:
@@ -42,6 +43,13 @@ class Conversation:
         self, store: SessionStore, workspace: Path, tree: SessionTree | None = None
     ):
         self.store = store
+        self.covered = (
+            max(
+                (e.covered for e in tree.path() if isinstance(e, Compaction)), default=0
+            )
+            if tree
+            else 0
+        )
         self.workspace = str(workspace)
         self.session_id = tree.root.id if tree else None
         self.tip = tree.active if tree else None
@@ -74,14 +82,29 @@ class Conversation:
         state.session_id = self.session_id
         self.model = current
 
+    def save_usage(self, usage: Usage) -> None:
+        self._append(UsageEntry(parent_id=self.tip, data=usage))
+
+    def save_summary(self, state: AgentState) -> None:
+        if state.compacted_count > self.covered:
+            self._append(
+                Compaction(
+                    parent_id=self.tip,
+                    covered=state.compacted_count,
+                    data=state.summary,
+                )
+            )
+            self.covered = state.compacted_count
+
     def record(self, event: AgentEvent, state: AgentState) -> None:
         match event.type:
             case "run_started" | "message_completed" | "tool_execution_completed":
                 self._append(MessageEntry(parent_id=self.tip, data=state.messages[-1]))
             case "turn_started":
+                self.save_summary(state)
                 self._append(Marker(parent_id=self.tip, type="turn"))
             case "usage_updated":
-                self._append(UsageEntry(parent_id=self.tip, data=event.turn_usage))
+                self.save_usage(event.turn_usage)
             case "run_completed" | "run_failed" | "run_cancelled":
                 reason = (
                     event.stop_reason

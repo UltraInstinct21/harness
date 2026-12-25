@@ -41,8 +41,12 @@ class AgentConfig(FrozenModel):
     system: str | None = None
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     max_tokens: int | None = Field(default=None, gt=0)
+    context_window: int | None = Field(default=None, ge=128)
+    model_windows: dict[str, int] = Field(default_factory=dict)
+    project_instructions: str | None = None
     tool_timeout: float | None = Field(default=30.0, gt=0)
     max_provider_retries: int = Field(default=2, ge=0)
+    max_retry_delay_seconds: float = Field(default=10.0, ge=0.0)
     retry_base_delay: float = Field(default=0.5, ge=0.0)
     budget: ExecutionBudget = Field(default_factory=ExecutionBudget)
 
@@ -54,6 +58,8 @@ class AgentState:
     session_id: str = field(default_factory=_new_id)
     run_id: str = field(default_factory=_new_id)
     messages: list[Message] = field(default_factory=list)
+    compacted_count: int = 0
+    summary: str = ""
     status: RunStatus = "idle"
     turns: int = 0
     tool_calls_executed: int = 0

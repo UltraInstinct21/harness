@@ -23,6 +23,7 @@ from harness.cli.headless import (
 from harness.cli.render import TerminalRenderer
 from harness.cli.sessions import Conversation, select
 from harness.cli.tui import HarnessTUI
+from harness.context import project_instructions
 from harness.permissions import PermissionMode, PermissionPolicy
 from harness.provider import ProviderConfig, create_default_registry
 from harness.runtime import LocalRuntime
@@ -184,6 +185,20 @@ def cli(
             help="Optional system prompt.",
         ),
     ] = None,
+    context_window: Annotated[
+        int | None,
+        typer.Option(
+            "--context-window",
+            min=128,
+            help="Override the model context window in tokens.",
+        ),
+    ] = None,
+    max_output_tokens: Annotated[
+        int | None,
+        typer.Option(
+            "--max-output-tokens", min=1, help="Reserve tokens for each response."
+        ),
+    ] = None,
     max_turns: Annotated[
         int,
         typer.Option(
@@ -251,7 +266,8 @@ def cli(
 
     try:
         runtime = LocalRuntime(workspace_path)
-    except ValueError as exc:
+        instructions = project_instructions(workspace_path)
+    except (ValueError, OSError) as exc:
         renderer.render_error(str(exc))
         raise typer.Exit(code=EXIT_ERROR) from exc
 
@@ -282,6 +298,9 @@ def cli(
                 config=AgentConfig(
                     model=model_id,
                     system=system,
+                    project_instructions=instructions,
+                    context_window=context_window,
+                    max_tokens=max_output_tokens,
                     budget=ExecutionBudget(max_turns=max_turns),
                 ),
                 tools=tools,
@@ -315,6 +334,9 @@ def cli(
             )
     tui = HarnessTUI(
         provider_factories=factories,
+        project=instructions,
+        context_window=context_window,
+        max_output_tokens=max_output_tokens,
         conversation=conversation,
         state=state,
         history_secrets=store.secrets,

@@ -19,13 +19,13 @@ from harness.agent.events import (
     UsageUpdatedEvent,
 )
 from harness.agent.state import AgentConfig, AgentState, ExecutionBudget
+from harness.context import ContextBuilder, ContextError
 from harness.permissions import PermissionPolicy
 from harness.provider.base import ModelProvider, ProviderError
 from harness.tools.accumulator import AccumulatedResponse, StreamAccumulator
 from harness.tools.registry import ToolRegistry
 from harness.types import (
     Message,
-    ModelRequest,
     TextDeltaEvent,
     ToolResultBlock,
 )
@@ -162,19 +162,18 @@ class Agent:
                     )
                     return
 
-                # 3. Start next turn
+                # Build a bounded view before recording or charging a model turn.
+                try:
+                    request = ContextBuilder.create(
+                        self._config,self._provider,self._tools.to_specs()
+                    ).request(state)
+                except ContextError as exc:
+                    state.status = "failed"
+                    yield RunFailedEvent(run_id=run_id,error=str(exc),retryable=False)
+                    return
                 run_turns += 1
                 state.turns += 1
                 yield TurnStartedEvent(run_id=run_id, turn=run_turns)
-
-                request = ModelRequest(
-                    model=self._config.model,
-                    messages=list(state.messages),  # defensive copy
-                    system=self._config.system,
-                    temperature=self._config.temperature,
-                    max_tokens=self._config.max_tokens,
-                    tools=self._tools.to_specs(),
-                )
 
                 # 4. Stream from provider with safe retries
                 response: AccumulatedResponse | None = None
@@ -200,19 +199,27 @@ class Agent:
                             and not yielded_text
                             and attempt < self._config.max_provider_retries
                         )
+                        error = exc.message
                         if can_retry:
                             delay = _retry_delay(
                                 exc, attempt, self._config.retry_base_delay
                             )
-                            if delay > 0:
-                                await asyncio.sleep(delay)
-                            continue
+                            elapsed = time.monotonic() - started_at
+                            if delay > self._config.max_retry_delay_seconds or (
+                                budget.max_duration_seconds is not None
+                                and elapsed + delay >= budget.max_duration_seconds
+                            ):
+                                error += f" Automatic retry skipped (delay: {delay:g} seconds)."
+                            else:
+                                if delay > 0:
+                                    await asyncio.sleep(delay)
+                                continue
 
                         # Fatal error or retries exhausted
                         state.status = "failed"
                         yield RunFailedEvent(
                             run_id=run_id,
-                            error=exc.message,
+                            error=error,
                             retryable=exc.retryable,
                         )
                         return
