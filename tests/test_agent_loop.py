@@ -426,3 +426,13 @@ async def test_cancellation_during_tool_execution_preserves_valid_state() -> Non
     # Assistant message with unanswered ToolCallBlock was rolled back cleanly
     assert len(state.messages) == 1
     assert state.messages[0].role == "user"
+
+
+async def test_long_retry_after_surfaces_without_sleeping() -> None:
+    provider = _ScriptedProvider([RateLimitError("slow down", retry_after=4482)])
+    async with asyncio.timeout(1):
+        events = await _collect(Agent(provider, AgentConfig(model="m")), "hello")
+    final = events[-1]
+    assert isinstance(final, RunFailedEvent)
+    assert "slow down" in final.error and "4482 seconds" in final.error
+    assert len(provider.requests) == 1

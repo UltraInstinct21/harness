@@ -65,6 +65,7 @@ class RunEnd(Entry):
 
 class Compaction(Entry):
     type: Literal["compaction"] = "compaction"
+    covered: int = Field(default=0, ge=0)
     data: str
 
 
@@ -128,7 +129,19 @@ class SessionTree:
         pending: set[str] = set()
         exchange: list[Message] = []
         for entry in self.path(leaf):
-            if isinstance(entry, UsageEntry):
+            if isinstance(entry, Compaction) and entry.covered:
+                if (
+                    entry.covered > len(state.messages)
+                    or not entry.data
+                    or (
+                        entry.covered < len(state.messages)
+                        and state.messages[entry.covered].role == "tool"
+                    )
+                ):
+                    raise SessionError("Invalid compaction boundary.")
+                state.compacted_count = entry.covered
+                state.summary = entry.data
+            elif isinstance(entry, UsageEntry):
                 state.record_usage(entry.data)
             elif entry.type == "turn":
                 state.turns += 1

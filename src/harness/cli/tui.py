@@ -56,8 +56,9 @@ from harness.cli.theme import (
     PROMPT_STYLE,
     sanitize_terminal_text,
 )
+from harness.context import ContextBuilder, ContextError
 from harness.permissions import ApprovalOutcome, PermissionMode, PermissionPolicy
-from harness.provider import ModelProvider
+from harness.provider import ModelProvider, ProviderError
 from harness.runtime import LocalRuntime
 from harness.session import SessionError
 from harness.session.redaction import redact_text
@@ -124,6 +125,9 @@ class HarnessTUI:
         max_turns: int = 10,
         conversation: Conversation | None = None,
         state: AgentState | None = None,
+        project: str | None = None,
+        context_window: int | None = None,
+        max_output_tokens: int | None = None,
         history_secrets: tuple[str, ...] = (),
         provider_factories: Mapping[str, Callable[[], ModelProvider]] | None = None,
     ) -> None:
@@ -132,6 +136,9 @@ class HarnessTUI:
         self._stack = AsyncExitStack()
         self._runtime = runtime
         self._system = system
+        self._project = project
+        self._window = context_window
+        self._output = max_output_tokens
         self._max_turns = max_turns
 
         self._ctx = SessionContext(
@@ -139,6 +146,7 @@ class HarnessTUI:
             model_id=model_id,
             state=state or AgentState(),
             conversation=conversation,
+            context_builder=self._context_builder,
             available_providers=frozenset({provider_name, *self._provider_factories}),
             policy=PermissionPolicy(
                 mode=permission_mode,
@@ -402,19 +410,60 @@ class HarnessTUI:
                 renderer.render_event(event)
                 self._append_ansi(buf.getvalue())
 
-    async def _run_agent_turn(self, prompt: str) -> None:
+    def _config(self) -> AgentConfig:
+        return AgentConfig(
+            model=self._ctx.model_id,
+            system=self._system,
+            project_instructions=self._project,
+            context_window=self._window,
+            max_tokens=self._output,
+            budget=ExecutionBudget(max_turns=self._max_turns),
+        )
+
+    def _context_builder(self) -> ContextBuilder:
+        return ContextBuilder.create(
+            self._config(),
+            self._providers.get(self._ctx.provider_name),
+            self._ctx.tools.to_specs(),
+        )
+
+    def _current_provider(self) -> ModelProvider:
         name = self._ctx.provider_name
         if name not in self._providers:
             provider = self._provider_factories[name]()
             self._stack.push_async_callback(provider.aclose)
             self._providers[name] = provider
+        return self._providers[name]
+
+    async def _compact_with_model(self) -> None:
+        renderer, buf = self._capture_renderer()
+        state = self._ctx.state
+        conversation = self._ctx.conversation
+        old = state.summary, state.compacted_count
+        try:
+            provider = self._current_provider()
+            builder = self._context_builder()
+            cut, response = await builder.model_summary(state, provider)
+            if response.usage:
+                state.record_usage(response.usage)
+                if conversation:
+                    conversation.save_usage(response.usage)
+            builder.apply_summary(state, cut, response)
+            if conversation:
+                conversation.save_summary(state)
+            renderer.render_info(builder.report(state))
+        except (ContextError, ProviderError, SessionError, OSError) as exc:
+            state.summary, state.compacted_count = old
+            renderer.render_error(str(exc))
+        finally:
+            self._turn_task = None
+            self._append_ansi(buf.getvalue())
+            self._app.invalidate()
+
+    async def _run_agent_turn(self, prompt: str) -> None:
         agent = Agent(
-            provider=self._providers[name],
-            config=AgentConfig(
-                model=self._ctx.model_id,
-                system=self._system,
-                budget=ExecutionBudget(max_turns=self._max_turns),
-            ),
+            provider=self._current_provider(),
+            config=self._config(),
             tools=self._ctx.tools,
             permission_policy=self._ctx.policy,
         )
@@ -474,6 +523,11 @@ class HarnessTUI:
         self._input_buffer.append_to_history()
         self._input_buffer.reset()
         self._auto_scroll = True
+
+        if prompt.lower() == "/compact llm" and not self._storage_failed:
+            self._turn_task = asyncio.create_task(self._compact_with_model())
+            self._app.invalidate()
+            return
 
         # 3. Slash commands
         if prompt.startswith("/"):

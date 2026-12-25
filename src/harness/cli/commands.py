@@ -13,6 +13,7 @@ from prompt_toolkit.document import Document
 from harness.agent import AgentState
 from harness.cli.render import TerminalRenderer
 from harness.cli.sessions import Conversation, resolve_id, select, tree_lines
+from harness.context import ContextBuilder, ContextError
 from harness.permissions import ApprovalHandler, PermissionMode, PermissionPolicy
 from harness.session import SessionError
 from harness.tools import ToolRegistry
@@ -29,6 +30,8 @@ COMMAND_DESCRIPTIONS: dict[str, str] = {
     "/branches": "List branch tips",
     "/switch": "Switch to a branch tip",
     "/tools": "List available tools",
+    "/context": "Estimate the active model input",
+    "/compact": "Summarize older messages locally",
     "/usage": "Show session token usage",
     "/permissions": "Show or switch permission mode",
     "/exit": "Exit harness",
@@ -63,6 +66,7 @@ class SessionContext:
     tools: ToolRegistry
     approval_handler: ApprovalHandler | None = None
     conversation: Conversation | None = None
+    context_builder: Callable[[], ContextBuilder] | None = None
     available_providers: frozenset[str] = frozenset()
     recent_models: list[str] = field(default_factory=list)
 
@@ -251,6 +255,34 @@ def handle_slash_command(
 
     if cmd == "/tools":
         renderer.render_tools(ctx.tools)
+        return True
+
+    if cmd in ("/context", "/compact"):
+        if not ctx.context_builder:
+            renderer.render_error("Context settings unavailable.")
+            return True
+        if arg:
+            renderer.render_error("Use /context, /compact or /compact llm.")
+            return True
+        builder = ctx.context_builder()
+        try:
+            if cmd == "/compact":
+                old = ctx.state.summary, ctx.state.compacted_count
+                if builder.compact(ctx.state, force=True):
+                    if ctx.conversation:
+                        try:
+                            ctx.conversation.save_summary(ctx.state)
+                        except SessionError, OSError:
+                            ctx.state.summary, ctx.state.compacted_count = old
+                            raise
+                    renderer.render_info(
+                        "Compacted older messages. Full history retained."
+                    )
+                else:
+                    renderer.render_info("No older messages to compact further.")
+            renderer.render_info(builder.report(ctx.state))
+        except (ContextError, SessionError, OSError) as exc:
+            renderer.render_error(str(exc))
         return True
 
     if cmd == "/usage":

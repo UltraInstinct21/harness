@@ -304,6 +304,8 @@ class TerminalRenderer:
             ("/branches", "List branch tips"),
             ("/switch <id>", "Switch to a branch tip"),
             ("/tools", "List available tools"),
+            ("/context","Estimate input and reserved output tokens"),
+            ("/compact [llm]","Local excerpts by default. llm makes a billed model call"),
             ("/usage", "Show cumulative token usage and tool counts"),
             (
                 "/permissions [mode]",
