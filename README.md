@@ -19,6 +19,22 @@ uv run pytest
 uv run harness
 ```
 
+## Local llama.cpp server
+
+The `llama_cpp` provider connects to an OpenAI-compatible `llama-server` at
+`http://127.0.0.1:8000/v1` by default. Start a model in the Qwen4 hot-swap
+notebook, then configure Harness with the matching profile key and API key:
+
+```dotenv
+PROVIDER=llama_cpp
+MODEL_ID=qwen4-35b-l4
+LLAMA_CPP_API_KEY=<server.api_key from the notebook>
+```
+
+Set `LLAMA_CPP_BASE_URL` to override the endpoint. Keep the notebook's API key
+private; Cloudflare Quick Tunnels are temporary and do not support SSE
+streaming, which Harness uses.
+
 ## Saved conversations
 
 The CLI saves interactive and headless conversations to private JSONL files in

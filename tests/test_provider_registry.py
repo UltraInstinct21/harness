@@ -6,6 +6,7 @@ import pytest
 from pydantic import SecretStr, ValidationError
 
 from harness.provider import (
+    DEFAULT_LLAMA_CPP_BASE_URL,
     AnthropicProvider,
     ModelProvider,
     OpenAICompatibleProvider,
@@ -92,7 +93,7 @@ def test_registry_duplicate_and_overwrite() -> None:
 
 def test_registry_unknown_provider_lists_available() -> None:
     registry = create_default_registry()
-    with pytest.raises(ValueError, match="anthropic, openai, openrouter"):
+    with pytest.raises(ValueError, match="anthropic, llama_cpp, openai, openrouter"):
         registry.create(ProviderConfig(provider="nonexistent"))
 
 
@@ -100,6 +101,7 @@ def test_registry_unknown_provider_lists_available() -> None:
     ("provider_name", "expected_cls"),
     [
         ("openai", OpenAICompatibleProvider),
+        ("llama_cpp", OpenAICompatibleProvider),
         ("openrouter", OpenAICompatibleProvider),
         ("anthropic", AnthropicProvider),
     ],
@@ -133,3 +135,28 @@ def test_default_registry_requires_non_empty_api_key(provider_name: str) -> None
 
     with pytest.raises(ValueError, match="non-empty api_key"):
         registry.create(ProviderConfig(provider=provider_name, api_key=SecretStr("  ")))
+
+
+async def test_llama_cpp_provider_defaults_to_local_server_without_api_key() -> None:
+    provider = create_default_registry().create(
+        ProviderConfig(provider="llama_cpp")
+    )
+    async with provider:
+        assert isinstance(provider, OpenAICompatibleProvider)
+        assert provider.name == "llama_cpp"
+        assert str(provider._client.base_url).rstrip("/") == DEFAULT_LLAMA_CPP_BASE_URL
+        assert "authorization" not in provider._client.headers
+
+
+async def test_llama_cpp_provider_accepts_api_key_and_custom_base_url() -> None:
+    provider = create_default_registry().create(
+        ProviderConfig(
+            provider="llama_cpp",
+            api_key=SecretStr("server-secret"),
+            base_url="https://example.test/v1",
+        )
+    )
+    async with provider:
+        assert isinstance(provider, OpenAICompatibleProvider)
+        assert str(provider._client.base_url).rstrip("/") == "https://example.test/v1"
+        assert provider._client.headers["authorization"] == "Bearer server-secret"
