@@ -22,8 +22,12 @@ ApprovalHandler = Callable[
     [ToolCallBlock], ApprovalOutcome | Awaitable[ApprovalOutcome]
 ]
 
-DEFAULT_READ_ONLY_TOOLS: frozenset[str] = frozenset({"read_file"})
-DEFAULT_WORKSPACE_WRITE_TOOLS: frozenset[str] = frozenset({"write_file", "edit_file"})
+DEFAULT_READ_ONLY_TOOLS: frozenset[str] = frozenset(
+    {"read_file", "list_dir", "glob", "grep", "todo_write", "ask_user"}
+)
+DEFAULT_WORKSPACE_WRITE_TOOLS: frozenset[str] = frozenset(
+    {"write_file", "edit_file", "delete_file", "move_file"}
+)
 
 
 @dataclass(frozen=True, slots=True)

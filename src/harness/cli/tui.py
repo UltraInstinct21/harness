@@ -103,7 +103,12 @@ from harness.provider import ModelProvider, ProviderError
 from harness.runtime import LocalRuntime
 from harness.session import SessionError
 from harness.session.redaction import redact_text
-from harness.tools import ToolRegistry
+from harness.tools import (
+    AskUserArgs,
+    ToolRegistry,
+    make_ask_user_tool,
+    make_todo_write_tool,
+)
 from harness.types import ToolCallBlock, ToolResultBlock
 
 MIN_REDRAW_INTERVAL = 1 / 60
@@ -188,7 +193,10 @@ class HarnessTUI:
         tools: ToolRegistry,
         permission_mode: PermissionMode,
         system: str | None = None,
-        max_turns: int = 10,
+        max_turns: int | None = None,
+        max_tool_calls: int | None = None,
+        max_duration_seconds: float | None = None,
+        max_total_tokens: int | None = None,
         conversation: Conversation | None = None,
         state: AgentState | None = None,
         project: str | None = None,
@@ -208,6 +216,9 @@ class HarnessTUI:
         self._window = context_window
         self._output = max_output_tokens
         self._max_turns = max_turns
+        self._max_tool_calls = max_tool_calls
+        self._max_duration_seconds = max_duration_seconds
+        self._max_total_tokens = max_total_tokens
 
         self._ctx = SessionContext(
             provider_name=provider_name,
@@ -255,6 +266,8 @@ class HarnessTUI:
         self._storage_failed = False
         self._turn_task: asyncio.Task[None] | None = None
         self._approval_future: asyncio.Future[ApprovalOutcome] | None = None
+        self._question_future: asyncio.Future[str] | None = None
+        self._question_options: list[str] | None = None
         self._status_note: str = ""
         self._context_usage: ContextUsage | None = None
 
@@ -680,7 +693,11 @@ class HarnessTUI:
 
     def _advance_spinner(self) -> None:
         self._spinner_timer = None
-        if not self._is_busy() or self._approval_future is not None:
+        if (
+            not self._is_busy()
+            or self._approval_future is not None
+            or self._question_future is not None
+        ):
             return
         self._activity.advance_spinner()
         loop = asyncio.get_running_loop()
@@ -783,6 +800,15 @@ class HarnessTUI:
     def _get_prompt_prefix(self) -> StyleAndTextTuples:
         if self._approval_future is not None and not self._approval_future.done():
             return [("class:prompt.approval", " allow [y/s/n] › ")]
+        if self._question_future is not None and not self._question_future.done():
+            if self._question_options:
+                return [
+                    (
+                        "class:prompt.approval",
+                        f" answer [1-{len(self._question_options)}/text] › ",
+                    )
+                ]
+            return [("class:prompt.approval", " answer › ")]
         if self._is_busy():
             return [("class:prompt.muted", " … ")]
         return [("class:prompt", " › ")]
@@ -1049,6 +1075,55 @@ class HarnessTUI:
     # Approvals (with draft preservation) & Agent events
     # ------------------------------------------------------------------
 
+    def bind_interactive_tools(self) -> None:
+        """Bind interactive ``todo_write`` (state-synced) and ``ask_user`` tools."""
+        self._ctx.tools.register(
+            make_todo_write_tool(
+                on_update=lambda items: setattr(self._ctx.state, "todos", items)
+            ),
+            overwrite=True,
+        )
+        self._ctx.tools.register(
+            make_ask_user_tool(self._request_user_answer),
+            overwrite=True,
+        )
+        self._refresh_context_usage()
+
+    async def _request_user_answer(self, args: AskUserArgs) -> str:
+        def _render_question(width: int) -> str:
+            renderer, buf = capture_renderer(width)
+            renderer.render_question_box(args)
+            return buf.getvalue()
+
+        self._append_render_block(_render_question)
+
+        saved_draft = DraftSnapshot(
+            text=self._input_buffer.text,
+            cursor_position=self._input_buffer.cursor_position,
+        )
+        loop = asyncio.get_running_loop()
+        self._question_future = loop.create_future()
+        self._question_options = list(args.options) if args.options else None
+        self._stop_spinner()
+        self._activity.enter_question()
+        self._input_buffer.reset()
+        self._scroll.auto_scroll = True
+        self._invalidate()
+        try:
+            return await self._question_future
+        finally:
+            self._question_future = None
+            self._question_options = None
+            self._activity.exit_question()
+            cursor = min(saved_draft.cursor_position, len(saved_draft.text))
+            self._input_buffer.set_document(
+                Document(saved_draft.text, cursor_position=cursor),
+                bypass_readonly=True,
+            )
+            if self._is_busy():
+                self._start_spinner()
+            self._invalidate()
+
     async def _request_approval(self, call: ToolCallBlock) -> ApprovalOutcome:
         def _render_approval(width: int) -> str:
             renderer, buf = capture_renderer(width)
@@ -1197,7 +1272,12 @@ class HarnessTUI:
             project_instructions=self._project,
             context_window=self._window,
             max_tokens=self._output,
-            budget=ExecutionBudget(max_turns=self._max_turns),
+            budget=ExecutionBudget(
+                max_turns=self._max_turns,
+                max_tool_calls=self._max_tool_calls,
+                max_duration_seconds=self._max_duration_seconds,
+                max_total_tokens=self._max_total_tokens,
+            ),
         )
 
     def _context_builder(self) -> ContextBuilder:
@@ -1297,6 +1377,17 @@ class HarnessTUI:
             else:
                 outcome = "deny"
             self._approval_future.set_result(outcome)
+            return
+
+        # 1b. If waiting for an ask_user answer, resolve the pending Future
+        if self._question_future is not None and not self._question_future.done():
+            answer = raw.strip()
+            self._input_buffer.reset()
+            if self._question_options and answer.isdigit():
+                idx = int(answer)
+                if 1 <= idx <= len(self._question_options):
+                    answer = self._question_options[idx - 1]
+            self._question_future.set_result(answer)
             return
 
         # 2. Ignore submits while a turn is actively running
@@ -1469,6 +1560,8 @@ class HarnessTUI:
             self._cancel_leader(invalidate=False)
             if self._approval_future is not None and not self._approval_future.done():
                 self._approval_future.set_result("deny")
+            if self._question_future is not None and not self._question_future.done():
+                self._question_future.set_result("")
             if self._is_busy() and self._turn_task is not None:
                 self._turn_task.cancel()
             event.app.exit(result=0)
@@ -1583,6 +1676,9 @@ class HarnessTUI:
         def _on_ctrl_c(event: KeyPressEvent) -> None:
             if self._approval_future is not None and not self._approval_future.done():
                 self._approval_future.set_result("deny")
+            if self._question_future is not None and not self._question_future.done():
+                self._question_future.set_result("")
+                return
             if self._is_busy() and self._turn_task is not None:
                 self._turn_task.cancel()
                 return
@@ -1596,6 +1692,8 @@ class HarnessTUI:
         def _on_ctrl_d(event: KeyPressEvent) -> None:
             if self._approval_future is not None and not self._approval_future.done():
                 self._approval_future.set_result("deny")
+            if self._question_future is not None and not self._question_future.done():
+                self._question_future.set_result("")
             if self._is_busy() and self._turn_task is not None:
                 self._turn_task.cancel()
             event.app.exit(result=0)

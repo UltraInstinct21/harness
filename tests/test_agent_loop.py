@@ -436,3 +436,31 @@ async def test_long_retry_after_surfaces_without_sleeping() -> None:
     assert isinstance(final, RunFailedEvent)
     assert "slow down" in final.error and "4482 seconds" in final.error
     assert len(provider.requests) == 1
+
+
+async def test_default_budget_is_unlimited_turns_and_tool_calls() -> None:
+    budget = ExecutionBudget()
+    assert budget.max_turns is None
+    assert budget.max_tool_calls is None
+
+    # 12 tool turns + 1 final answer turn (exceeds old 10-turn default cleanly)
+    turns: list[list[StreamEvent]] = [
+        [
+            ToolCallStartEvent(id=f"u{i}", name="add"),
+            ToolCallDeltaEvent(id=f"u{i}", arguments_delta='{"a": 1, "b": 1}'),
+            ToolCallEndEvent(id=f"u{i}"),
+            MessageEndEvent(finish_reason="tool_use"),
+        ]
+        for i in range(12)
+    ]
+    turns.append([TextDeltaEvent(text="All done"), MessageEndEvent(finish_reason="stop")])
+
+    provider = _ScriptedProvider(turns)
+    state = AgentState()
+    agent = Agent(provider, AgentConfig(model="m"), tools=_make_add_registry())
+    events = await _collect(agent, "run 12 turns", state=state)
+    final = events[-1]
+    assert isinstance(final, RunCompletedEvent)
+    assert final.stop_reason == "completed"
+    assert final.turns == 13
+    assert state.tool_calls_executed == 12

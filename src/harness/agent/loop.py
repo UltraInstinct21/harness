@@ -58,7 +58,7 @@ def _check_pre_turn_budget(
     budget: ExecutionBudget,
 ) -> StopReason | None:
     """Return a StopReason if any pre-turn budget is exhausted, else None."""
-    if turns_used >= budget.max_turns:
+    if budget.max_turns is not None and turns_used >= budget.max_turns:
         return "max_turns"
     if (
         budget.max_duration_seconds is not None
@@ -77,7 +77,7 @@ def _check_tool_budget(
     budget: ExecutionBudget,
 ) -> StopReason | None:
     """Check budgets right before running each individual tool call."""
-    if tool_calls_used >= budget.max_tool_calls:
+    if budget.max_tool_calls is not None and tool_calls_used >= budget.max_tool_calls:
         return "max_tool_calls"
     if (
         budget.max_duration_seconds is not None

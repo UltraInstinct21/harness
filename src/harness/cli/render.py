@@ -27,7 +27,7 @@ from harness.cli.theme import (
     sanitize_terminal_text,
 )
 from harness.permissions import PermissionPolicy
-from harness.tools import ToolRegistry
+from harness.tools import AskUserArgs, ToolRegistry
 from harness.types import ToolCallBlock, Usage
 
 _MAX_ARG_PREVIEW_CHARS = 120
@@ -223,6 +223,18 @@ class TerminalRenderer:
                                 padding=(0, 2),
                             )
                         )
+                    elif name == "todo_write" and result.content.strip():
+                        self.console.print(
+                            Panel(
+                                Text(
+                                    sanitize_terminal_text(result.content.strip()),
+                                    style="secondary",
+                                ),
+                                box=box.SIMPLE,
+                                border_style="border",
+                                padding=(0, 2),
+                            )
+                        )
 
             case RunCompletedEvent(
                 stop_reason=reason,
@@ -287,6 +299,29 @@ class TerminalRenderer:
             Panel(
                 body,
                 title="[secondary]approval required[/secondary]",
+                title_align="left",
+                border_style="border",
+                box=box.SQUARE,
+                padding=(0, 1),
+            )
+        )
+
+    def render_question_box(self, args: AskUserArgs) -> None:
+        self._end_text_stream()
+        body = Text()
+        body.append(sanitize_terminal_text(args.question), style="primary")
+        if args.options:
+            for idx, option in enumerate(args.options, start=1):
+                body.append(f"\n  {idx}. ", style="accent")
+                body.append(sanitize_terminal_text(option), style="secondary")
+            body.append(
+                f"\n\nEnter 1-{len(args.options)} or type a custom reply (Ctrl+C to skip)",
+                style="muted",
+            )
+        self.console.print(
+            Panel(
+                body,
+                title="[secondary]question[/secondary]",
                 title_align="left",
                 border_style="border",
                 box=box.SQUARE,

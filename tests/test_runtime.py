@@ -167,3 +167,153 @@ async def test_execute_cancellation_terminates_subprocess(tmp_path: Path) -> Non
     await asyncio.sleep(0.05)
     with pytest.raises(ProcessLookupError):
         os.kill(proc_pid, 0)
+
+
+async def test_list_dir_depth_filtering_and_truncation(tmp_path: Path) -> None:
+    (tmp_path / "src" / "pkg").mkdir(parents=True)
+    (tmp_path / "src" / "pkg" / "mod.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "README.md").write_text("hello", encoding="utf-8")
+    (tmp_path / ".secret").write_text("hidden", encoding="utf-8")
+    (tmp_path / "node_modules" / "lib").mkdir(parents=True)
+    (tmp_path / "node_modules" / "lib" / "a.js").write_text("", encoding="utf-8")
+
+    rt = LocalRuntime(tmp_path)
+
+    shallow = await rt.list_dir(".", depth=1)
+    names = [e.name for e in shallow.entries]
+    assert names == ["src", "README.md"]
+    assert shallow.entries[0].is_dir is True
+    assert shallow.entries[1].size == 5
+    assert shallow.truncated is False
+
+    deep = await rt.list_dir(".", depth=3)
+    paths = [e.path for e in deep.entries]
+    assert paths == ["src", "src/pkg", "src/pkg/mod.py", "README.md"]
+
+    hidden = await rt.list_dir(".", depth=1, include_hidden=True)
+    assert ".secret" in [e.name for e in hidden.entries]
+    assert "node_modules" in [e.name for e in hidden.entries]
+
+    capped = await rt.list_dir(".", depth=3, max_entries=2)
+    assert len(capped.entries) == 2
+    assert capped.truncated is True
+
+    with pytest.raises(NotADirectoryError):
+        await rt.list_dir("README.md")
+
+
+async def test_glob_sorting_pruning_and_validation(tmp_path: Path) -> None:
+    (tmp_path / "a.py").write_text("a", encoding="utf-8")
+    (tmp_path / "sub").mkdir()
+    older = tmp_path / "sub" / "old.py"
+    newer = tmp_path / "sub" / "new.py"
+    older.write_text("old", encoding="utf-8")
+    newer.write_text("new", encoding="utf-8")
+    os.utime(older, (1_000_000, 1_000_000))
+    os.utime(newer, (2_000_000, 2_000_000))
+    os.utime(tmp_path / "a.py", (1_500_000, 1_500_000))
+
+    # Ignored directory should be pruned
+    (tmp_path / "__pycache__").mkdir()
+    (tmp_path / "__pycache__" / "junk.py").write_text("", encoding="utf-8")
+
+    rt = LocalRuntime(tmp_path)
+    res = await rt.glob("**/*.py")
+    assert res.paths == ("sub/new.py", "a.py", "sub/old.py")
+    assert res.truncated is False
+
+    top_only = await rt.glob("*.py")
+    assert top_only.paths == ("a.py",)
+
+    capped = await rt.glob("**/*.py", max_results=2)
+    assert len(capped.paths) == 2
+    assert capped.truncated is True
+
+    with pytest.raises(ValueError, match="Invalid workspace glob"):
+        await rt.glob("../**/*.py")
+
+
+async def test_grep_regex_literal_glob_binary_and_files_only(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "app.py").write_text(
+        "def FooBar():\n    return 'a+b'\n", encoding="utf-8"
+    )
+    (tmp_path / "src" / "notes.txt").write_text("foobar here\n", encoding="utf-8")
+    (tmp_path / "src" / "bin.dat").write_bytes(b"foobar\x00binary")
+
+    rt = LocalRuntime(tmp_path)
+
+    case_ins = await rt.grep("foobar", case_sensitive=False)
+    assert [(m.path, m.line_number) for m in case_ins.matches] == [
+        ("src/app.py", 1),
+        ("src/notes.txt", 1),
+    ]
+
+    py_only = await rt.grep("foobar", case_sensitive=False, glob="*.py")
+    assert [m.path for m in py_only.matches] == ["src/app.py"]
+
+    lit = await rt.grep("a+b", literal=True)
+    assert len(lit.matches) == 1
+    assert lit.matches[0].path == "src/app.py"
+    assert lit.matches[0].line_number == 2
+
+    files_only = await rt.grep("foobar", case_sensitive=False, files_only=True)
+    assert [m.path for m in files_only.matches] == ["src/app.py", "src/notes.txt"]
+    assert all(m.line_number is None for m in files_only.matches)
+
+    with pytest.raises(ValueError, match="Invalid regular expression"):
+        await rt.grep("[unclosed")
+
+
+async def test_delete_and_move_file_safety(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    outside = tmp_path / "outside"
+    ws.mkdir()
+    outside.mkdir()
+    secret = outside / "secret.txt"
+    secret.write_text("keep", encoding="utf-8")
+
+    rt = LocalRuntime(ws)
+    (ws / "a.txt").write_text("hello", encoding="utf-8")
+    (ws / "dir" / "nested").mkdir(parents=True)
+    (ws / "dir" / "nested" / "f.txt").write_text("x", encoding="utf-8")
+
+    # Move file into new nested dir
+    await rt.move_file("a.txt", "moved/b.txt")
+    assert not (ws / "a.txt").exists()
+    assert (ws / "moved/b.txt").read_text(encoding="utf-8") == "hello"
+
+    # Overwrite protection
+    (ws / "target.txt").write_text("old", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        await rt.move_file("moved/b.txt", "target.txt", overwrite=False)
+    await rt.move_file("moved/b.txt", "target.txt", overwrite=True)
+    assert (ws / "target.txt").read_text(encoding="utf-8") == "hello"
+
+    # Reject moving dir into itself
+    with pytest.raises(ValueError, match="own subtree"):
+        await rt.move_file("dir", "dir/nested/sub")
+
+    # Delete file & in-workspace symlink (target preserved)
+    link = ws / "link.txt"
+    link.symlink_to(ws / "target.txt")
+    await rt.delete_file("link.txt")
+    assert not link.exists()
+    assert (ws / "target.txt").exists()
+
+    # Escaping symlink rejected
+    esc = ws / "esc.txt"
+    esc.symlink_to(secret)
+    with pytest.raises(PermissionError, match="escapes workspace"):
+        await rt.delete_file("esc.txt")
+    assert secret.exists()
+
+    # Non-empty dir requires recursive=True
+    with pytest.raises(IsADirectoryError, match="recursive=True"):
+        await rt.delete_file("dir")
+    await rt.delete_file("dir", recursive=True)
+    assert not (ws / "dir").exists()
+
+    # Cannot delete workspace root
+    with pytest.raises(ValueError, match="workspace root"):
+        await rt.delete_file(".")

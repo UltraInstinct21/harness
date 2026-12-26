@@ -104,9 +104,11 @@ class ToolRegistry:
                     is_error=True,
                 )
 
-        # 3. Effective timeout: tool-specific timeout wins over registry default
+        # 3. Effective timeout: no_timeout disables timeout; tool-specific wins over default
         effective_timeout = (
-            tool.timeout if tool.timeout is not None else default_timeout
+            None
+            if tool.no_timeout
+            else (tool.timeout if tool.timeout is not None else default_timeout)
         )
 
         # 3. Execute and normalize failures (CancelledError is NOT an Exception, so it propagates!)
