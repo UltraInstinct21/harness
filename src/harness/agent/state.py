@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from pydantic import Field, model_validator
 
+from harness.tools.workflow import TodoItem
 from harness.types import FrozenModel, Message, Usage
 
 RunStatus = Literal[
@@ -25,10 +26,10 @@ def _zero_usage() -> Usage:
 
 
 class ExecutionBudget(FrozenModel):
-    """Hard limits that prevent runaway agent loops."""
+    """Optional hard limits that prevent runaway agent loops (unlimited by default)."""
 
-    max_turns: int = Field(default=10, gt=0)
-    max_tool_calls: int = Field(default=25, gt=0)
+    max_turns: int | None = Field(default=None, gt=0)
+    max_tool_calls: int | None = Field(default=None, gt=0)
     max_duration_seconds: float | None = Field(default=None, gt=0)
     max_total_tokens: int | None = Field(default=None, gt=0)
     max_tool_output_chars: int = Field(default=16_000, gt=0)
@@ -72,6 +73,7 @@ class AgentState:
     turns: int = 0
     tool_calls_executed: int = 0
     total_usage: Usage = field(default_factory=_zero_usage)
+    todos: list[TodoItem] = field(default_factory=list)
 
     def record_usage(self, usage: Usage | None) -> Usage:
         """Add one turn's token usage into ``total_usage`` and return the new total."""

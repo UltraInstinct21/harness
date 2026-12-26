@@ -208,13 +208,37 @@ def cli(
         ),
     ] = None,
     max_turns: Annotated[
-        int,
+        int | None,
         typer.Option(
             "--max-turns",
             min=1,
-            help="Maximum model turns per run.",
+            help="Optional maximum model turns per run (unlimited by default).",
         ),
-    ] = 10,
+    ] = None,
+    max_tool_calls: Annotated[
+        int | None,
+        typer.Option(
+            "--max-tool-calls",
+            min=1,
+            help="Optional maximum tool calls per run (unlimited by default).",
+        ),
+    ] = None,
+    max_duration: Annotated[
+        float | None,
+        typer.Option(
+            "--max-duration",
+            min=0.1,
+            help="Optional wall-clock timeout in seconds per run (unlimited by default).",
+        ),
+    ] = None,
+    max_total_tokens: Annotated[
+        int | None,
+        typer.Option(
+            "--max-total-tokens",
+            min=1,
+            help="Optional total token budget per run (unlimited by default).",
+        ),
+    ] = None,
 ) -> None:
     """Run Harness interactively or in headless mode (-p / piped stdin)."""
     load_dotenv()
@@ -288,7 +312,11 @@ def cli(
         renderer.render_error(str(exc))
         raise typer.Exit(code=EXIT_ERROR) from exc
 
-    tools = register_builtin_tools(ToolRegistry(), runtime)
+    tools = register_builtin_tools(
+        ToolRegistry(),
+        runtime,
+        on_todos_update=lambda items: setattr(state, "todos", items),
+    )
 
     # Support piped stdin as automatic headless mode when -p is omitted.
     headless_prompt = prompt
@@ -309,7 +337,12 @@ def cli(
                     project_instructions=instructions,
                     context_window=context_window,
                     max_tokens=max_output_tokens,
-                    budget=ExecutionBudget(max_turns=max_turns),
+                    budget=ExecutionBudget(
+                        max_turns=max_turns,
+                        max_tool_calls=max_tool_calls,
+                        max_duration_seconds=max_duration,
+                        max_total_tokens=max_total_tokens,
+                    ),
                 ),
                 tools=tools,
                 permission_policy=policy,
@@ -358,7 +391,11 @@ def cli(
         permission_mode=mode,
         system=system,
         max_turns=max_turns,
+        max_tool_calls=max_tool_calls,
+        max_duration_seconds=max_duration,
+        max_total_tokens=max_total_tokens,
     )
+    tui.bind_interactive_tools()
     try:
         code = asyncio.run(tui.run())
     except KeyboardInterrupt:

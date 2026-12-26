@@ -1,53 +1,37 @@
 import difflib
+from collections.abc import Callable
 from pathlib import Path
-from uuid import uuid4
 
+import httpx
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from harness.runtime.base import CommandResult, Runtime
-from harness.tools.base import Tool
+from harness.tools.base import DEFAULT_MAX_OUTPUT_CHARS, Tool, truncate_head_tail
+from harness.tools.fs import (
+    make_delete_file_tool,
+    make_glob_tool,
+    make_grep_tool,
+    make_list_dir_tool,
+    make_move_file_tool,
+)
 from harness.tools.registry import ToolRegistry
+from harness.tools.web import make_web_fetch_tool
+from harness.tools.workflow import (
+    QuestionHandler,
+    TodoItem,
+    make_ask_user_tool,
+    make_todo_write_tool,
+)
 
-_DEFAULT_MAX_OUTPUT_CHARS = 16_000
-
-
-def truncate_head_tail(
-    text: str,
-    max_chars: int = _DEFAULT_MAX_OUTPUT_CHARS,
-    *,
-    spill_dir: Path | None = None,
-    label: str = "output",
-) -> str:
-    """Keep the head (~60%) and tail (~40%) of oversized output with a clear marker.
-
-    When ``spill_dir`` is provided and truncation occurs, the full untruncated
-    text is written to a file inside ``spill_dir`` and its path is included in
-    the truncation marker.
-    """
-    if len(text) <= max_chars:
-        return text
-
-    saved_note = ""
-    if spill_dir is not None:
-        spill_dir.mkdir(parents=True, exist_ok=True)
-        spill_path = spill_dir / f"{label}-{uuid4().hex[:8]}.txt"
-        spill_path.write_text(text, encoding="utf-8")
-        saved_note = f"; full output saved to {spill_path}"
-
-    head_chars = int(max_chars * 0.6)
-    tail_chars = max_chars - head_chars
-    omitted = len(text) - max_chars
-    marker = f"\n... [truncated {omitted} chars{saved_note}] ...\n"
-
-    if tail_chars <= 0:
-        return text[:max_chars] + marker
-    return text[:head_chars] + marker + text[-tail_chars:]
+_DEFAULT_MAX_OUTPUT_CHARS = DEFAULT_MAX_OUTPUT_CHARS
 
 
 class ReadFileArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    path: str = Field(min_length=1, description="Relative path to the file inside the workspace.")
+    path: str = Field(
+        min_length=1, description="Relative path to the file inside the workspace."
+    )
     start_line: int | None = Field(
         default=None, ge=1, description="1-based first line to read (inclusive)."
     )
@@ -81,7 +65,11 @@ def make_read_file_tool(
         total_lines = len(lines)
 
         start = args.start_line if args.start_line is not None else 1
-        end = min(args.end_line, total_lines) if args.end_line is not None else total_lines
+        end = (
+            min(args.end_line, total_lines)
+            if args.end_line is not None
+            else total_lines
+        )
 
         if start > total_lines:
             raise ValueError(
@@ -117,7 +105,9 @@ def make_read_file_tool(
 class WriteFileArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    path: str = Field(min_length=1, description="Relative path to write inside the workspace.")
+    path: str = Field(
+        min_length=1, description="Relative path to write inside the workspace."
+    )
     content: str = Field(description="Full UTF-8 text content to write.")
     create_parents: bool = Field(
         default=True, description="Create missing parent directories if needed."
@@ -146,16 +136,57 @@ def make_write_file_tool(runtime: Runtime) -> Tool:
     )
 
 
-class EditFileArgs(BaseModel):
+class EditOperation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    path: str = Field(min_length=1, description="Relative path to the file to edit.")
-    old_text: str = Field(min_length=1, description="Exact text snippet to find and replace.")
-    new_text: str = Field(description="Replacement text (may be empty to delete old_text).")
+    old_text: str = Field(
+        min_length=1, description="Exact text snippet to find and replace."
+    )
+    new_text: str = Field(
+        description="Replacement text (may be empty to delete old_text)."
+    )
     replace_all: bool = Field(
         default=False,
         description="Replace every occurrence. If False, fails when old_text matches more than once.",
     )
+
+
+class EditFileArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(min_length=1, description="Relative path to the file to edit.")
+    old_text: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Exact text snippet to replace (single-edit mode).",
+    )
+    new_text: str | None = Field(
+        default=None,
+        description="Replacement text in single-edit mode (may be empty to delete).",
+    )
+    replace_all: bool = Field(
+        default=False,
+        description="Replace every occurrence in single-edit mode.",
+    )
+    edits: list[EditOperation] | None = Field(
+        default=None,
+        min_length=1,
+        description="Ordered list of edits applied atomically in a single file write.",
+    )
+
+    @model_validator(mode="after")
+    def _validate_edit_mode(self) -> EditFileArgs:
+        if self.edits is not None:
+            if self.old_text is not None or self.new_text is not None:
+                raise ValueError(
+                    "Provide either 'edits' or 'old_text'/'new_text', not both."
+                )
+            return self
+        if self.old_text is None or self.new_text is None:
+            raise ValueError(
+                "Provide either 'edits' or both 'old_text' and 'new_text'."
+            )
+        return self
 
 
 def _apply_edit(
@@ -218,17 +249,39 @@ def make_edit_file_tool(
 ) -> Tool:
     async def _handle(args: EditFileArgs) -> str:
         original = await runtime.read_file(args.path)
-        updated, replacements = _apply_edit(
-            original,
-            args.old_text,
-            args.new_text,
-            replace_all=args.replace_all,
-            path=args.path,
-        )
-        await runtime.write_file(args.path, updated, create_parents=False)
+        if args.edits is not None:
+            operations = args.edits
+        else:
+            assert args.old_text is not None and args.new_text is not None
+            operations = [
+                EditOperation(
+                    old_text=args.old_text,
+                    new_text=args.new_text,
+                    replace_all=args.replace_all,
+                )
+            ]
 
-        diff = _build_unified_diff(args.path, original, updated)
-        summary = f"Applied {replacements} replacement(s) in {args.path}:\n{diff}"
+        current = original
+        total_replacements = 0
+        for idx, op in enumerate(operations, start=1):
+            try:
+                current, replacements = _apply_edit(
+                    current,
+                    op.old_text,
+                    op.new_text,
+                    replace_all=op.replace_all,
+                    path=args.path,
+                )
+            except ValueError as exc:
+                if len(operations) > 1:
+                    raise ValueError(f"Edit #{idx} failed: {exc}") from exc
+                raise
+            total_replacements += replacements
+
+        await runtime.write_file(args.path, current, create_parents=False)
+
+        diff = _build_unified_diff(args.path, original, current)
+        summary = f"Applied {total_replacements} replacement(s) in {args.path}:\n{diff}"
         return truncate_head_tail(
             summary,
             max_output_chars,
@@ -239,9 +292,8 @@ def make_edit_file_tool(
     return Tool(
         name="edit_file",
         description=(
-            "Edit an existing workspace file using exact text replacement. "
-            "Fails if old_text is missing or ambiguous (unless replace_all=True). "
-            "Returns a unified diff summary."
+            "Edit an existing workspace file using exact text replacement (single edit via "
+            "old_text/new_text, or atomic multi-edit via edits=[...]). Returns a unified diff."
         ),
         args_model=EditFileArgs,
         handler=_handle,
@@ -251,7 +303,9 @@ def make_edit_file_tool(
 class ShellArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    command: str = Field(min_length=1, description="Shell command to run inside the workspace.")
+    command: str = Field(
+        min_length=1, description="Shell command to run inside the workspace."
+    )
     cwd: str | None = Field(
         default=None, description="Optional subdirectory inside the workspace."
     )
@@ -322,9 +376,14 @@ def create_builtin_tools(
     max_output_chars: int = _DEFAULT_MAX_OUTPUT_CHARS,
     shell_max_timeout: float = 300.0,
     spill_dir: Path | None = None,
+    include_web_fetch: bool = True,
+    web_transport: httpx.AsyncBaseTransport | None = None,
+    allow_private_web_hosts: bool = False,
+    on_todos_update: Callable[[list[TodoItem]], None] | None = None,
+    question_handler: QuestionHandler | None = None,
 ) -> list[Tool]:
     """Build the default coding toolset bound to ``runtime``."""
-    return [
+    tools: list[Tool] = [
         make_read_file_tool(
             runtime, max_output_chars=max_output_chars, spill_dir=spill_dir
         ),
@@ -332,13 +391,33 @@ def create_builtin_tools(
         make_edit_file_tool(
             runtime, max_output_chars=max_output_chars, spill_dir=spill_dir
         ),
+        make_list_dir_tool(
+            runtime, max_output_chars=max_output_chars, spill_dir=spill_dir
+        ),
+        make_glob_tool(runtime, max_output_chars=max_output_chars, spill_dir=spill_dir),
+        make_grep_tool(runtime, max_output_chars=max_output_chars, spill_dir=spill_dir),
+        make_delete_file_tool(runtime),
+        make_move_file_tool(runtime),
         make_shell_tool(
             runtime,
             max_timeout=shell_max_timeout,
             max_output_chars=max_output_chars,
             spill_dir=spill_dir,
         ),
+        make_todo_write_tool(on_update=on_todos_update),
     ]
+    if include_web_fetch:
+        tools.append(
+            make_web_fetch_tool(
+                max_output_chars=max_output_chars,
+                spill_dir=spill_dir,
+                transport=web_transport,
+                allow_private_hosts=allow_private_web_hosts,
+            )
+        )
+    if question_handler is not None:
+        tools.append(make_ask_user_tool(question_handler))
+    return tools
 
 
 def register_builtin_tools(
@@ -349,6 +428,11 @@ def register_builtin_tools(
     max_output_chars: int = _DEFAULT_MAX_OUTPUT_CHARS,
     shell_max_timeout: float = 300.0,
     spill_dir: Path | None = None,
+    include_web_fetch: bool = True,
+    web_transport: httpx.AsyncBaseTransport | None = None,
+    allow_private_web_hosts: bool = False,
+    on_todos_update: Callable[[list[TodoItem]], None] | None = None,
+    question_handler: QuestionHandler | None = None,
 ) -> ToolRegistry:
     """Register all built-in coding tools on ``registry`` and return it."""
     for tool in create_builtin_tools(
@@ -356,6 +440,11 @@ def register_builtin_tools(
         max_output_chars=max_output_chars,
         shell_max_timeout=shell_max_timeout,
         spill_dir=spill_dir,
+        include_web_fetch=include_web_fetch,
+        web_transport=web_transport,
+        allow_private_web_hosts=allow_private_web_hosts,
+        on_todos_update=on_todos_update,
+        question_handler=question_handler,
     ):
         registry.register(tool, overwrite=overwrite)
     return registry

@@ -32,6 +32,7 @@ ActivityPhase = Literal[
     "retrying",
     "compacting",
     "approval",
+    "question",
 ]
 
 SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
@@ -191,6 +192,20 @@ class ActivityState:
             self._paused_phase = None
             self._paused_detail = ""
 
+    def enter_question(self) -> None:
+        if self.phase != "question":
+            self._paused_phase = self.phase
+            self._paused_detail = self.detail
+            self.phase = "question"
+            self.detail = ""
+
+    def exit_question(self) -> None:
+        if self.phase == "question":
+            self.phase = self._paused_phase or "idle"
+            self.detail = self._paused_detail
+            self._paused_phase = None
+            self._paused_detail = ""
+
     def elapsed_seconds(self, now: float | None = None) -> float | None:
         if self.started_at is None:
             return None
@@ -198,7 +213,7 @@ class ActivityState:
         return max(0.0, current - self.started_at)
 
     def on_event(self, event: AgentEvent) -> None:
-        if self.phase == "approval":
+        if self.phase in ("approval", "question"):
             return
         match event:
             case RunStartedEvent() | TurnStartedEvent():
@@ -227,6 +242,8 @@ class ActivityState:
     def label(self, *, is_busy: bool, now: float | None = None) -> str:
         if self.phase == "approval":
             return "awaiting approval"
+        if self.phase == "question":
+            return "awaiting answer"
         if not is_busy and self.phase == "idle":
             return "idle"
 

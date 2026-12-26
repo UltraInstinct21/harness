@@ -265,3 +265,104 @@ async def test_agent_end_to_end_coding_workflow_with_permissions(tmp_path: Path)
         for m in state.messages
         if m.role == "tool" and hasattr(m.content[0], "content")
     )
+
+
+async def test_edit_file_atomic_multi_edit_and_rollback(tmp_path: Path) -> None:
+    target = tmp_path / "code.py"
+    target.write_text("a = 1\nb = 2\nc = 3\n", encoding="utf-8")
+
+    reg = register_builtin_tools(ToolRegistry(), LocalRuntime(tmp_path))
+
+    # Multi-edit applies all edits atomically in one write
+    ok = await reg.execute(
+        ToolCallBlock(
+            id="me1",
+            name="edit_file",
+            arguments={
+                "path": "code.py",
+                "edits": [
+                    {"old_text": "a = 1", "new_text": "a = 10"},
+                    {"old_text": "c = 3", "new_text": "c = 30"},
+                ],
+            },
+        )
+    )
+    assert ok.is_error is False
+    assert "Applied 2 replacement(s)" in ok.content
+    assert target.read_text(encoding="utf-8") == "a = 10\nb = 2\nc = 30\n"
+
+    # If edit #2 fails, edit #1 must NOT be written to disk
+    failed = await reg.execute(
+        ToolCallBlock(
+            id="me2",
+            name="edit_file",
+            arguments={
+                "path": "code.py",
+                "edits": [
+                    {"old_text": "a = 10", "new_text": "a = 999"},
+                    {"old_text": "nonexistent", "new_text": "x"},
+                ],
+            },
+        )
+    )
+    assert failed.is_error is True
+    assert "Edit #2 failed" in failed.content
+    assert target.read_text(encoding="utf-8") == "a = 10\nb = 2\nc = 30\n"
+
+    # Mixing edits with old_text/new_text is rejected by schema validation
+    mixed = await reg.execute(
+        ToolCallBlock(
+            id="me3",
+            name="edit_file",
+            arguments={
+                "path": "code.py",
+                "old_text": "a = 10",
+                "new_text": "a = 1",
+                "edits": [{"old_text": "b = 2", "new_text": "b = 20"}],
+            },
+        )
+    )
+    assert mixed.is_error is True
+    assert "not both" in mixed.content
+
+
+async def test_fs_tools_via_registry(tmp_path: Path) -> None:
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "hello.py").write_text("print('hi')\n", encoding="utf-8")
+
+    reg = register_builtin_tools(ToolRegistry(), LocalRuntime(tmp_path))
+
+    listed = await reg.execute(
+        ToolCallBlock(id="l1", name="list_dir", arguments={"path": ".", "depth": 2})
+    )
+    assert listed.is_error is False
+    assert "pkg/" in listed.content
+    assert "hello.py" in listed.content
+
+    globbed = await reg.execute(
+        ToolCallBlock(id="g1", name="glob", arguments={"pattern": "**/*.py"})
+    )
+    assert globbed.is_error is False
+    assert "pkg/hello.py" in globbed.content
+
+    grepped = await reg.execute(
+        ToolCallBlock(id="r1", name="grep", arguments={"pattern": "print"})
+    )
+    assert grepped.is_error is False
+    assert "pkg/hello.py:1:print('hi')" in grepped.content
+
+    moved = await reg.execute(
+        ToolCallBlock(
+            id="m1",
+            name="move_file",
+            arguments={"source": "pkg/hello.py", "destination": "pkg/greet.py"},
+        )
+    )
+    assert moved.is_error is False
+    assert (tmp_path / "pkg" / "greet.py").exists()
+
+    deleted = await reg.execute(
+        ToolCallBlock(id="d1", name="delete_file", arguments={"path": "pkg/greet.py"})
+    )
+    assert deleted.is_error is False
+    assert not (tmp_path / "pkg" / "greet.py").exists()

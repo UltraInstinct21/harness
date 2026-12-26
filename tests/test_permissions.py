@@ -92,3 +92,35 @@ async def test_registry_enforces_permission_policy_without_running_tool(tmp_path
     assert res.is_error is True
     assert "Permission denied" in res.content
     assert not (tmp_path / "blocked.txt").exists()
+
+
+async def test_extended_builtin_tools_permission_buckets() -> None:
+    read_only = PermissionPolicy(mode="read_only")
+    for name in ("read_file", "list_dir", "glob", "grep", "todo_write", "ask_user"):
+        assert (await read_only.authorize(ToolCallBlock(id="1", name=name, arguments={}))).allowed is True
+    for name in ("write_file", "edit_file", "delete_file", "move_file", "shell", "web_fetch"):
+        assert (await read_only.authorize(ToolCallBlock(id="2", name=name, arguments={}))).allowed is False
+
+    prompts: list[str] = []
+    workspace = PermissionPolicy(
+        mode="workspace",
+        approval_handler=lambda call: (prompts.append(call.name) or "allow_once"),  # type: ignore[func-returns-value]
+    )
+    for name in (
+        "read_file",
+        "list_dir",
+        "glob",
+        "grep",
+        "todo_write",
+        "ask_user",
+        "write_file",
+        "edit_file",
+        "delete_file",
+        "move_file",
+    ):
+        assert (await workspace.authorize(ToolCallBlock(id="3", name=name, arguments={}))).allowed is True
+    assert prompts == []
+
+    for name in ("shell", "web_fetch"):
+        assert (await workspace.authorize(ToolCallBlock(id="4", name=name, arguments={}))).allowed is True
+    assert prompts == ["shell", "web_fetch"]
