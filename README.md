@@ -91,23 +91,140 @@ Press **Ctrl+X**, then `m` for models, `l` for sessions, `y` to copy the selecti
 
 Saved branches share the same files. Switching branches restores conversation history without undoing edits or running tools again. Sessions live under `~/.harness/sessions/<workspace-hash>/`. Set `HARNESS_SESSION_DIR` to change the base directory. Logs and exports are plaintext and may contain sensitive tool output.
 
-## How it works
+## Architecture
+
+### Current implementation (Stages 0–9)
 
 ```mermaid
-flowchart LR
-    CLI["Terminal / headless CLI"] --> Agent["Agent loop"]
-    CLI <--> Store["JSONL sessions"]
-    Agent --> Context["Context builder"]
-    Context --> Provider["Model provider"]
-    Provider -->|Streamed events| Agent
-    Agent -->|Tool request| Policy["Permission policy"]
-    Policy -->|Approved| Tools["Tool registry"]
-    Tools -->|Result| Agent
+flowchart TD
+    subgraph CLI["CLI layer (src/harness/cli/)"]
+        APP["Typer Entrypoint (cli/app.py)"]
+        TUI["HarnessTUI (prompt_toolkit + Rich)"]
+        HEADLESS["run_headless (text / jsonl)"]
+        APP --> TUI
+        APP --> HEADLESS
+    end
+
+    subgraph CORE["Core Agent Runtime (UI-free)"]
+        AGENT["Agent.run() Loop (agent/loop.py)"]
+        STATE["AgentState & ExecutionBudget (agent/state.py)"]
+        ACC["StreamAccumulator (tools/accumulator.py)"]
+        CTX["ContextBuilder (context.py)"]
+        AGENT --> CTX
+        CTX -- "History and summary" --> STATE
+        AGENT <--> STATE
+        AGENT --> ACC
+    end
+
+    subgraph MODEL["Model Layer"]
+        PROTO["ModelProvider Protocol"]
+        REG["ProviderRegistry"]
+        OAI["OpenAICompatibleProvider + _StreamNormalizer<br/>OpenAI, OpenRouter, llama.cpp, OpenCode Zen"]
+        ANT["AnthropicProvider + _AnthropicStreamNormalizer"]
+        SSE["Generic WHATWG SSEParser (sse.py)"]
+        HTTPX["httpx.AsyncClient (HTTP/TLS Pool)"]
+        PROTO -.-> OAI
+        PROTO -.-> ANT
+        REG --> OAI
+        REG --> ANT
+        OAI --> SSE
+        ANT --> SSE
+        OAI --> HTTPX
+        ANT --> HTTPX
+    end
+
+    subgraph TOOLS["Tool & Execution Layer"]
+        TREG["ToolRegistry (Validation + Timeouts)"]
+        PERM["PermissionPolicy (read_only/ask/workspace/unrestricted)"]
+        BUILT["Built-in tool handlers"]
+        FIND["list_dir, glob, grep, read_file"]
+        EDIT["write_file, edit_file, move_file, delete_file"]
+        CMD["shell"]
+        FETCH["web_fetch (HTTP client)"]
+        FLOW["todo_write and optional ask_user"]
+        RPROTO["Runtime Protocol"]
+        LOCAL["LocalRuntime (Path Guard, Atomic Writes, Process Groups)"]
+        TREG --> PERM
+        PERM -- "Allowed" --> BUILT
+        BUILT --> FIND
+        BUILT --> EDIT
+        BUILT --> CMD
+        BUILT --> FETCH
+        BUILT --> FLOW
+        FIND --> RPROTO
+        EDIT --> RPROTO
+        CMD --> RPROTO
+        RPROTO -.-> LOCAL
+    end
+
+    APP --> REG
+    TUI --> HISTORY["Conversation recorder"]
+    HEADLESS --> HISTORY
+    HISTORY --> STORE["SessionStore protocol"]
+    STORE -.-> JSONL["Workspace JSONL and branch tree"]
+    TUI -- "async for AgentEvent" --> AGENT
+    HEADLESS -- "async for AgentEvent" --> AGENT
+    TUI -. "ApprovalHandler (asyncio.Future)" .-> PERM
+    CTX -- "ModelRequest" --> PROTO
+    PROTO -- "StreamEvent" --> ACC
+    AGENT -- "ToolCallBlock → ToolResultBlock" --> TREG
 ```
 
 The CLI reads project guidance from the workspace root’s `AGENTS.md`. Before each model turn, Harness budgets for instructions, tools and the reply. With a known window, it starts compacting above 85% of the input budget and targets 65% for recent exchanges and fixed overhead. Library callers can tune these ratios with `AgentConfig.compact_threshold` and `AgentConfig.compact_target`. If the window is unknown, automatic compaction pauses. The full branch stays on disk.
 
 [Stage 9](docs/dev-notes-9.md) introduced context management. Recent updates expanded the tool registry, added searchable terminal pickers and made run budgets optional. The [12-lesson course](https://ultrainstinct21.github.io/harness/#/guide/chapter-0-first-stream) walks through the implementation from the first streamed reply.
+
+### Intended architecture and cloud roadmap
+
+```mermaid
+flowchart TD
+    subgraph APPS["Application Consumers"]
+        CLI_I["Interactive TUI (Implemented)"]
+        CLI_H["Headless JSONL CLI (Implemented)"]
+        ACP["ACP Adapter (Planned - Stage 13)"]
+        WEB["Cloud API + Web Frontend (Planned - Phase 2/3)"]
+    end
+
+    subgraph HARNESS["Core Agent Harness"]
+        LOOP["Agent Loop + Budgets + Retries (Implemented)"]
+        SESS["Session Store & Branching Tree (Implemented)"]
+        CTX["Context Builder & Compaction (Implemented)"]
+        CFG["Layered TOML Config & Logging (Planned - Stage 10)"]
+        HOOKS["Hooks & Skills Loader (Planned - Stage 11)"]
+        CLI_I --> SESS
+        CLI_H --> SESS
+        LOOP --> CTX
+        LOOP --> CFG
+        LOOP --> HOOKS
+    end
+
+    subgraph PROVIDERS["Model Layer"]
+        P_CUR["OpenAI / OpenRouter / Anthropic<br/>llama.cpp / OpenCode Zen (Implemented)"]
+        P_FUT["Ollama (Planned)"]
+    end
+
+    subgraph EXECUTION["Tool & Runtime Layer"]
+        T_CUR["Built-in Coding Tools + Permissions (Implemented)"]
+        MCP["MCP Client Tools (Planned - Stage 12)"]
+        R_LOC["LocalRuntime (Implemented)"]
+        R_CLD["Sandboxed Container / Remote Runtime (Planned - Phase 2)"]
+        T_CUR --> R_LOC
+        T_CUR --> R_CLD
+    end
+
+    CLI_I --> LOOP
+    CLI_H --> LOOP
+    ACP --> LOOP
+    WEB --> LOOP
+    SESS ~~~ P_CUR
+    CTX ~~~ P_FUT
+    CFG ~~~ T_CUR
+    HOOKS ~~~ MCP
+    LOOP --> P_CUR
+    LOOP --> P_FUT
+    LOOP --> T_CUR
+    LOOP --> MCP
+```
 
 ## Development
 
