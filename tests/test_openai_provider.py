@@ -36,7 +36,11 @@ from harness.provider.openai import (
     message_to_openai,
     openrouter_provider,
 )
-from harness.provider.zen import opencode_zen_provider
+from harness.provider.zen import (
+    default_opencode_version,
+    opencode_free_headers,
+    opencode_zen_provider,
+)
 from harness.types import (
     Message,
     MessageEndEvent,
@@ -1175,3 +1179,10 @@ def test_zen_free_usage_limit_fails_immediately() -> None:
     assert not exc.retryable
     assert exc.retry_after == 4482
     assert "Free usage limit reached" in exc.message
+
+
+def test_zen_default_user_agent_version_is_current() -> None:
+    # The gateway refuses stale versions (2.1.1) with FreeUsageLimitError.
+    version = default_opencode_version()
+    assert opencode_free_headers()["User-Agent"] == f"opencode/latest/{version}/cli"
+    assert tuple(int(p) for p in version.split(".")) >= (2, 6, 7)

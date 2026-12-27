@@ -1,12 +1,43 @@
 """OpenCode Zen provider factories (paid and free-tier lanes)."""
 
+import re
 import secrets
+import shutil
+import subprocess
 import time
+from functools import lru_cache
 from typing import Any
 
 from harness.provider.openai import OpenAICompatibleProvider
 
 ZEN_BASE_URL = "https://opencode.ai/inference/openai/v1"
+
+# Last-known-good OpenCode release, used when no `opencode` binary is found.
+# The gateway refuses free-tier requests whose User-Agent version is stale
+# (2.1.1 started returning 429 FreeUsageLimitError), so the default tracks
+# the locally installed OpenCode version and only falls back to this.
+_FALLBACK_OPENCODE_VERSION = "2.6.7"
+
+
+@lru_cache(maxsize=1)
+def default_opencode_version() -> str:
+    """Version of the installed OpenCode CLI, or the last-known-good fallback."""
+    binary = shutil.which("opencode")
+    if binary:
+        try:
+            out = subprocess.run(
+                [binary, "--version"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            ).stdout
+        except (OSError, subprocess.SubprocessError):
+            out = ""
+        match = re.search(r"\d+\.\d+\.\d+", out)
+        if match:
+            return match.group(0)
+    return _FALLBACK_OPENCODE_VERSION
 
 
 def opencode_zen_provider(
@@ -65,7 +96,7 @@ def opencode_free_headers(
     session_id: str | None = None,
     project_id: str | None = None,
     org_id: str | None = None,
-    opencode_version: str = "2.1.1",
+    opencode_version: str | None = None,
 ) -> dict[str, str]:
     """Headers genuine OpenCode sends to the Zen gateway (captured from opencode 2.6.7).
 
@@ -77,8 +108,9 @@ def opencode_free_headers(
     "Workspace access denied", so it is only sent when explicitly configured.
     """
     session = session_id or new_opencode_session_id()
+    version = opencode_version or default_opencode_version()
     headers = {
-        "User-Agent": f"opencode/latest/{opencode_version}/cli",
+        "User-Agent": f"opencode/latest/{version}/cli",
         "x-opencode-client": "cli",
         "x-opencode-project": project_id or secrets.token_hex(20),
         "x-opencode-session": session,
@@ -97,7 +129,7 @@ def opencode_zen_free_provider(
     session_token: str | None = None,
     org_id: str | None = None,
     session_id: str | None = None,
-    opencode_version: str = "2.1.1",
+    opencode_version: str | None = None,
     base_url: str = ZEN_BASE_URL,
     bun_sidecar: bool = True,
     **kwargs: Any,

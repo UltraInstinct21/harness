@@ -26,7 +26,7 @@ Set these values in your local `.env` and run `uv run harness`.
 ```dotenv
 PROVIDER=opencode_zen
 OPENCODE_ZEN_API_KEY=your-opencode-key
-MODEL_ID=qwen3.8-max
+MODEL_ID=qwen3.8-flash
 ```
 
 Choose a model with a `/chat/completions` endpoint in the
@@ -37,7 +37,7 @@ With both provider keys configured, you can switch for one invocation
 without editing your defaults.
 
 ```bash
-uv run harness -m opencode_zen/qwen3.8-max
+uv run harness -m opencode_zen/qwen3.8-flash
 uv run harness --provider openrouter -m openai/gpt-4o
 ```
 
