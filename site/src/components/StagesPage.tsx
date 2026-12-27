@@ -10,6 +10,7 @@ import {
 } from "../data/lessons";
 import { CodeBlock } from "./CodeBlock";
 import { Experiment } from "./Experiment";
+import { ToolExplorer } from "./ToolExplorer";
 import { CliShowcase } from "./CliShowcase";
 
 const SourceNotes = lazy(() => import("./SourceNotes"));
@@ -126,6 +127,17 @@ export function StagesPage({
           <a href="#/deep-dives/four-granularities">
             Trace a real response through six frames →
           </a>
+        )}
+        {index === 8 && (
+          <details>
+            <summary>Try the same decision with all 12 tools</summary>
+            <p>
+              Compare grep and web_fetch. Both retrieve information, but one
+              sends a network request. Switch to read_only and predict which
+              call can still run.
+            </p>
+            <ToolExplorer />
+          </details>
         )}
         {index === 9 && <CliShowcase />}
         <section className="check">

@@ -51,8 +51,8 @@ export const MODULES: ModuleSpec[] = [
     layer: "Layer 3: Execution Runtime",
     visibility: "Public API",
     responsibilities: [
-      "Defines @runtime_checkable Runtime protocol (workspace_root, read_file, write_file, execute) and immutable CommandResult.",
-      "LocalRuntime enforces workspace confinement via Path.resolve() + is_relative_to(), binary sniffing, same-directory atomic writes preserving POSIX mode, and start_new_session=True + os.killpg process-group cleanup.",
+      "Defines @runtime_checkable Runtime protocol for workspace paths, directory listing, file search, changes and command execution and immutable CommandResult.",
+      "LocalRuntime confines file operations to the workspace by default via Path.resolve() + is_relative_to(), binary sniffing, same-directory atomic writes preserving POSIX mode, and start_new_session=True + os.killpg process-group cleanup.",
     ],
     exports: ["Runtime", "LocalRuntime", "CommandResult"],
   },
@@ -66,12 +66,12 @@ export const MODULES: ModuleSpec[] = [
     exports: ["PermissionPolicy", "PermissionDecision", "PermissionMode", "PolicyAction", "ApprovalOutcome", "ApprovalHandler"],
   },
   {
-    path: "src/harness/tools/builtin.py",
+    path: "src/harness/tools/ (builtin, fs, web, workflow)",
     layer: "Layer 3: Built-in Coding Tools",
     visibility: "Public API",
     responsibilities: [
-      "Implements read_file (1-based line slices), write_file (atomic), edit_file (exact replacement, CRLF preservation, unified diff), and shell (cwd, timeout buffer) bound to any Runtime.",
-      "Provides truncate_head_tail (60% head / 40% tail + optional spill_dir), create_builtin_tools(), and register_builtin_tools().",
+      "Search with list_dir, glob and grep. Inspect files with read_file, change them with write_file, edit_file, move_file or delete_file, and run commands with shell.",
+      "web_fetch retrieves HTTP content and todo_write replaces the checklist. Passing a question handler adds ask_user to the default registry.",
     ],
     exports: ["create_builtin_tools()", "register_builtin_tools()", "truncate_head_tail()", "make_*_tool()"],
   },
@@ -81,7 +81,7 @@ export const MODULES: ModuleSpec[] = [
     visibility: "Public API",
     responsibilities: [
       "Event-driven Agent(provider, config, tools, permission_policy) yielding 10 typed AgentEvents.",
-      "Enforces ExecutionBudget (turns, tool calls, duration, tokens, output chars), pre-output provider retries, and incomplete_turn_start rollback on cancellation or mid-turn stop.",
+      "Applies optional limits on turns, tool calls, time and tokens, plus tool output clipping, pre-output provider retries, and incomplete_turn_start rollback on cancellation or mid-turn stop.",
     ],
     exports: ["Agent", "AgentState", "AgentConfig", "ExecutionBudget", "AgentEvent", "StopReason"],
   },
@@ -107,7 +107,7 @@ export const MODULES: ModuleSpec[] = [
     exports: ["Tool", "ToolRegistry", "StreamAccumulator", "AccumulatedResponse", "MalformedToolCall", "accumulate_stream()"],
   },
   {
-    path: "src/harness/provider/ (base, exceptions, openai, anthropic, registry)",
+    path: "src/harness/provider/ (base, exceptions, openai, anthropic, llama_cpp, zen, registry)",
     layer: "Layer 2 & 3: Providers",
     visibility: "Public API",
     responsibilities: [
@@ -140,19 +140,19 @@ export const MODULES: ModuleSpec[] = [
     layer: "Layer 4: Request construction",
     visibility: "Public API",
     responsibilities: [
-      "Resolve the window, estimate input costs and reserve room for output. Build a bounded request without changing original messages.",
+      "Pause automatic compaction for unknown windows. For known windows, estimate input costs and reserve room for output. Build a bounded request without changing original messages.",
       "Check local excerpts or a provider summary before saving the new compaction boundary.",
     ],
     exports: ["ContextBuilder", "ContextError", "project_instructions()"],
   },
   {
-    path: "tests/ (17 test suites)",
+    path: "tests/ (22 test suites)",
     layer: "Verification",
     visibility: "Test Suite",
     responsibilities: [
-      "281 offline tests covering context budgets, compaction, session replay, interrupted writes, branching, TUI/CLI/headless modes, UI-import isolation, LocalRuntime, built-in coding tools, permissions, agent loop, types, tools, providers, SSE parser, legacy client, and cross-provider contracts.",
+      "325 tests covering context budgets, compaction, session replay, interrupted writes, branching, TUI/CLI/headless modes, UI-import isolation, LocalRuntime, built-in coding tools, permissions, agent loop, types, tools, providers, SSE parser, legacy client, and cross-provider contracts.",
     ],
-    exports: ["281 passing tests"],
+    exports: ["325 collected tests"],
   },
 ];
 
@@ -233,6 +233,13 @@ export const ROADMAP_BRIDGE: RoadmapMilestone[] = [
     status: "Completed",
     summary:
       "Reserve output tokens and compact older messages while keeping the original branch intact.",
+  },
+  {
+    stage: "After Stage 9",
+    title: "More tools, local inference and terminal controls",
+    status: "Completed",
+    summary:
+      "Expanded workspace search, file operations, web access, checklists and questions. Added llama.cpp and Zen adapters, session and model pickers, configurable compaction and optional run limits.",
   },
   {
     stage: "Stage 10",

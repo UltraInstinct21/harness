@@ -497,16 +497,16 @@ assert raw_stream.closed is True`,
       },
       {
         id: "coverage-inventory",
-        heading: "Scaling from 27 Stage 2 tests to 281 tests across 17 suites",
+        heading: "Scaling from 27 Stage 2 tests to 325 tests across 22 suites",
         paragraphs: [
-          "Configured with pytest-asyncio (`asyncio_mode = 'auto'` and `asyncio_default_fixture_loop_scope = 'function'` in pyproject.toml), the full test suite now runs 281 deterministic tests without a single live API call:",
+          "Use uv run pytest --collect-only -q to inspect the suite inventory. To run a single behavior in isolation, try uv run pytest tests/test_workflow_tools.py -q.",
         ],
         table: {
-          headers: ["Suite", "Count", "Scenarios Verified"],
+          headers: ["Suite", "Count", "Coverage"],
           rows: [
             [
               "tests/test_openai_provider.py",
-              "116 tests",
+              "117 tests",
               "Message translation, body construction, retry-after parsing, HTTP error mapping, _StreamNormalizer state machine, MockTransport E2E streams, tool calls, lifecycle, and OpenRouter attribution.",
             ],
             [
@@ -531,12 +531,12 @@ assert raw_stream.closed is True`,
             ],
             [
               "tests/test_cli.py",
-              "18 tests",
+              "22 tests",
               "TUI rendering, headless output, import isolation, restart, workspace selection, branch navigation, history filtering and storage failures.",
             ],
             [
               "tests/test_context.py",
-              "7 tests",
+              "9 tests",
               "Input estimates, repeated compaction, tool pairing, local overflow, summary rejection and branch recovery.",
             ],
             [
@@ -566,24 +566,29 @@ assert raw_stream.closed is True`,
             ],
             [
               "tests/test_agent_loop.py",
-              "9 tests",
+              "10 tests",
               "Scripted ModelProvider tests covering direct text, parallel multi-step tool calls, malformed/unknown tool self-correction, tool output truncation, max_turns/max_tool_calls/max_total_tokens budgets, retries vs fatal errors, and mid-tool cancellation rollback.",
             ],
             [
               "tests/test_runtime.py",
-              "7 tests",
+              "11 tests",
               "LocalRuntime protocol check, atomic writes + POSIX mode preservation, missing/dir/binary/UTF-8/size errors, '..' and symlink traversal blocking, shell exit codes/cwd/output cap, process-group timeout killpg, and cancellation cleanup.",
             ],
             [
               "tests/test_builtin_tools.py",
-              "6 tests",
-              "truncate_head_tail with spill_dir, read_file line slicing/empty/errors, write_file and edit_file exact/ambiguous/replace_all, CRLF line-ending preservation, shell formatting/timeout, and end-to-end coding agent run with permissions.",
+              "8 tests",
+              "File discovery, content search, moves and deletion, line ranges, atomic edits, output truncation and shell execution.",
             ],
             [
               "tests/test_permissions.py",
-              "6 tests",
+              "7 tests",
               "read_only, workspace, ask (with async handler and session approval), headless non-blocking denial, unrestricted + tool_overrides, and ToolRegistry enforcement without invoking denied tools.",
             ],
+            ["tests/test_tui_improvements.py", "12 tests", "Terminal rendering, interaction and keybindings."],
+            ["tests/test_tui_perf.py", "4 tests", "Rendering work during streaming and scrolling."],
+            ["tests/test_tui_ux.py", "7 tests", "Pickers, session navigation and terminal actions."],
+            ["tests/test_web_fetch.py", "3 tests", "HTTP responses, output formats and host restrictions."],
+            ["tests/test_workflow_tools.py", "3 tests", "Task lists and interactive questions."],
             [
               "tests/test_provider_contract.py",
               "6 tests",
@@ -1393,7 +1398,7 @@ with TemporaryDirectory() as directory:
         id: "count-input",
         heading: "Count everything that travels with the question",
         paragraphs: [
-          "An explicit window wins over provider metadata, then the configured model mapping. The final fallback is 32,768 tokens. Verify the deployment limit before relying on that assumption. By default Harness reserves a quarter of the window for output, capped at 4,096 tokens.",
+          "An explicit window wins over provider metadata, then the configured model mapping. Harness then checks known model families. If the window remains unknown, automatic compaction pauses. Pass --context-window to supply the deployment limit. For a known window the default reply reservation is one quarter, capped at 4,096 tokens.",
           "The remaining space must cover system instructions, project guidance, tool definitions and conversation history. Harness estimates roughly one token per three UTF-8 bytes of serialized content plus framing. Use /context for the current estimate. The /usage total can be larger because previous turns processed some of the same history repeatedly.",
         ],
       },
@@ -1441,7 +1446,7 @@ for reserve in (128, 192, 384, 1000):
         id: "choose-cut",
         heading: "Keep a tool result attached to its request",
         paragraphs: [
-          "Above 85% of the input budget, Harness walks backward, aiming to keep recent exchanges and fixed overhead within 65%. The difference leaves space for a summary. The target is flexible. Cutting immediately before a tool result would leave the model with an answer to a missing call.",
+          "With the default settings, above 85% of the input budget, Harness walks backward, aiming to keep recent exchanges and fixed overhead within 65%. The difference leaves space for a summary. The target is flexible. Cutting immediately before a tool result would leave the model with an answer to a missing call.",
           "For a large tool result the request keeps the beginning, end, call ID and error status. Local compaction combines earlier excerpts with the newly covered prefix. The builder checks the final size before changing state.",
           "The session stores the summary and the count of original messages it covers. Fork before that entry to recover the earlier view. The full messages remain available for inspection.",
         ],

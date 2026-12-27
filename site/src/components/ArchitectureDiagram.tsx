@@ -76,10 +76,9 @@ export function ArchitectureDiagram() {
               tools/, permissions.py, runtime/local.py
             </div>
             <p className="arch-layer-desc">
-              <code>PermissionPolicy</code> gating <code>read_file</code>,{" "}
-              <code>write_file</code>, <code>edit_file</code>, and{" "}
-              <code>shell</code> over <code>LocalRuntime</code> atomic I/O and{" "}
-              <code>killpg</code> cleanup.
+              <code>PermissionPolicy</code> checks each tool call. File search,
+              edits and shell commands use the local runtime. Web requests,
+              checklists and user questions have separate handlers.
             </p>
           </div>
         </div>
@@ -94,9 +93,9 @@ export function ArchitectureDiagram() {
           <div className="arch-layer">
             <div className="arch-layer-head">
               <span className="arch-layer-num mono">L2a</span>
-              <span className="arch-layer-name">OpenAI / OpenRouter</span>
+              <span className="arch-layer-name">Chat Completions</span>
             </div>
-            <div className="arch-layer-subpath mono">provider/openai.py</div>
+            <div className="arch-layer-subpath mono">OpenAI, OpenRouter, llama.cpp, OpenCode Zen</div>
             <p className="arch-layer-desc">
               <code>POST /chat/completions</code>, <code>function.parameters</code>,{" "}
               <code>tool_calls</code> -&gt; <code>tool_use</code> normalization,

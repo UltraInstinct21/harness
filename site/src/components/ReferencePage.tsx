@@ -1,6 +1,7 @@
 import * as Tabs from "@radix-ui/react-tabs";
 import { DEEP_DIVES } from "../data/deepDives";
 import { guideLink, lessons } from "../data/lessons";
+import { ToolExplorer } from "./ToolExplorer";
 import { CodeBlock } from "./CodeBlock";
 
 const CLI_USAGE_SNIPPET = `# Launch with MODEL_ID and the provider key from .env
@@ -60,7 +61,7 @@ export function ReferencePage({ theme }: { theme: "light" | "dark" }) {
       <h1 className="page-title">Run and inspect Harness</h1>
       <p>
         From the repository root, use uv with Python 3.14. Set MODEL_ID and the
-        matching provider key in your local .env file. Live model requests may
+        provider settings in your local .env file. Live model requests may
         incur charges. Use a disposable workspace for edits.
       </p>
       <p>
@@ -97,7 +98,47 @@ export function ReferencePage({ theme }: { theme: "light" | "dark" }) {
           />
         </Tabs.Content>
       </Tabs.Root>
-      <h2 className="section-heading">Session commands</h2>
+      <h2 className="section-heading">Choose a provider</h2>
+      <p>
+        Set <code>PROVIDER</code> to <code>openai</code>, <code>anthropic</code>,{" "}
+        <code>openrouter</code> or <code>opencode_zen</code>. Use the matching
+        key in <code>OPENAI_API_KEY</code>, <code>ANTHROPIC_API_KEY</code>,{" "}
+        <code>OPENROUTER_API_KEY</code> or <code>OPENCODE_ZEN_API_KEY</code>.
+        Pick a streaming model that supports tools.
+      </p>
+      <p>
+        For a local server, use <code>llama_cpp</code> and the model ID served
+        by <code>llama-server</code>. Set <code>LLAMA_CPP_BASE_URL</code> to
+        override <code>http://127.0.0.1:8000/v1</code>. Set <code>--context-window</code> to match the server’s configured limit.
+      </p>
+      <h2 className="section-heading">Which tool should the agent use?</h2>
+      <p>
+        To fix our failing test, find the definition with <code>grep</code>,
+        inspect it with <code>read_file</code>, then compare <code>edit_file</code>{" "}
+        with <code>shell</code>. Why can one run unattended in the default
+        workspace mode while the other needs approval?
+      </p>
+      <ToolExplorer />
+      <p>
+        File tools check workspace paths by default. A shell command can reach
+        beyond those paths. In headless mode there is nobody to approve a call,
+        so requests that need confirmation are denied. Use <code>/tools</code>{" "}
+        to see the 11 default tools plus <code>ask_user</code> in the terminal.
+      </p>
+      <h2 className="section-heading">Limit a run</h2>
+      <p>
+        Run limits are optional. Try <code>--max-turns 6 --max-tool-calls 10</code>{" "}
+        to cap model turns and tool executions independently. One turn can
+        request several tools. Use <code>--max-duration</code> for elapsed
+        seconds and <code>--max-total-tokens</code> for cumulative usage.
+      </p>
+      <h2 className="section-heading">Terminal and sessions</h2>
+      <p>
+        Press <kbd>Ctrl+X</kbd>, then <kbd>m</kbd> to select a model,{" "}
+        <kbd>l</kbd> to browse sessions or <kbd>y</kbd> to copy the selection
+        or latest message. Use <kbd>d</kbd> after the same prefix to toggle
+        the latest tool output or <kbd>D</kbd> to toggle all tool outputs.
+      </p>
       <p>
         <code>/sessions</code> lists saved conversations. Use{" "}
         <code>/resume ID</code> to open one and <code>/tree</code> to find a
@@ -111,6 +152,12 @@ export function ReferencePage({ theme }: { theme: "light" | "dark" }) {
         tracks cumulative usage. For an 8,192-token deployment, start with{" "}
         <code>uv run harness --continue --context-window 8192 --max-output-tokens 1024</code>{" "}
         to leave 7,168 tokens for input, including instructions and tools.
+      </p>
+      <p>
+        If the window is unknown, automatic compaction pauses until you supply
+        a limit. The default trigger is 85% of the input budget. In Python, set{" "}
+        <code>AgentConfig.compact_threshold</code> and a lower{" "}
+        <code>compact_target</code> (default 0.65) to tune retention.
       </p>
       <p>
         <code>/compact</code> extracts older details locally. <code>/compact llm</code>{" "}

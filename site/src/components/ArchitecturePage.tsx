@@ -116,7 +116,7 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
                 <td className="cell-primary">Quality &amp; Tests</td>
                 <td className="mono">pytest, ruff</td>
                 <td>
-                  281 offline tests across 17 suites with{" "}
+                  325 tests across 22 suites with{" "}
                   <code>asyncio_mode = "auto"</code>, temporary workspaces, and{" "}
                   <code>line-length = 88</code> formatting.
                 </td>
@@ -129,8 +129,8 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
       <section className="content-section">
         <h2 className="section-heading first">Roadmap: Stage 0 to Stage 10</h2>
         <p>
-          Stage 9 bounds each model request. Stage 10 will cover configuration
-          and logging.
+          The latest updates expand the tool registry and terminal controls.
+          Stage 10 will cover configuration and logging.
         </p>
 
         <div className="table-wrap">

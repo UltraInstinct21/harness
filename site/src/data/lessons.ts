@@ -179,7 +179,7 @@ export const lessons: Lesson[] = [
     heading: "Feed each result back into the conversation",
     why: "Save the assistant’s request and the matching tool result. Send the updated history to the model again. It can now propose the fix, ask for another action or finish with a plain reply. That repeated decision is the agent loop.",
     change:
-      "Check the budget before each model turn. A limit on turns puts a ceiling on repeated requests even if the model never decides to stop. Separate limits can bound elapsed time and tool executions.",
+      "Run limits are optional in the current CLI. Set --max-turns to check a budget before each model turn. A limit on turns puts a ceiling on repeated requests even if the model never decides to stop. Separate limits can bound elapsed time and tool executions.",
     excerpts: [[2, 58, 2]],
     tradeoff:
       "A low limit can stop useful work. Preserve a stop reason so the caller can distinguish a completed task from one that ran out of turns.",
@@ -258,7 +258,7 @@ export const lessons: Lesson[] = [
     predict:
       "Keep the window at 1,024 tokens. Reserve more space for the reply. At 192 tokens, does the full conversation still fit? Does Harness send it all?",
     heading: "Make room before the window fills",
-    why: "A token is a piece of text the model processes. Subtract the reply reservation first. With 192 tokens reserved, we have 832 for input. Our 730-token estimate fits, but uses 88% of that space. Harness tries to compact above 85% so the next turn has room to grow.",
+    why: "A token is a piece of text the model processes. Subtract the reply reservation first. With 192 tokens reserved, we have 832 for input. Our 730-token estimate fits, but uses 88% of that space. By default, Harness tries to compact above 85% so the next turn has room to grow.",
     change:
       "Dropping the oldest messages would lose our instruction to keep add(a, b) compatible. Instead, ContextBuilder extracts a short summary of the older messages. It keeps the latest question intact and checks that the new request fits and is smaller before accepting the summary.",
     excerpts: [[0, 180, 4]],
