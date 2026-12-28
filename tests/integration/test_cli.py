@@ -355,9 +355,10 @@ def test_typer_cli_help_and_invalid_output_flag() -> None:
 
     help_res = runner.invoke(app, ["--help"])
     assert help_res.exit_code == 0
-    assert "--prompt" in help_res.output
-    assert "--output" in help_res.output
-    assert "--permission-mode" in help_res.output
+    plain_help = sanitize_terminal_text(help_res.output)
+    assert "--prompt" in plain_help
+    assert "--output" in plain_help
+    assert "--permission-mode" in plain_help
 
     bad_res = runner.invoke(app, ["--output", "xml"])
     assert bad_res.exit_code == EXIT_ERROR
