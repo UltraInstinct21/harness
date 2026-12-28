@@ -185,14 +185,14 @@ def _error_from_response(
     except ValueError, AttributeError:
         pass
 
-    kw = {"provider": provider, "status_code": status}
     if status in (401, 403):
-        return AuthenticationError(message, **kw)
+        return AuthenticationError(message, provider=provider, status_code=status)
     if status == 429:
         return RateLimitError(
             message,
             retry_after=_parse_retry_after(headers.get("retry-after")),
-            **kw,
+            provider=provider,
+            status_code=status,
         )
     if status in (400, 413, 422):
         text = f"{err_type} {message}".lower()
@@ -202,11 +202,11 @@ def _error_from_response(
             or "maximum context" in text
             or "too many tokens" in text
         ):
-            return ContextLengthError(message, **kw)
-        return InvalidRequestError(message, **kw)
+            return ContextLengthError(message, provider=provider, status_code=status)
+        return InvalidRequestError(message, provider=provider, status_code=status)
     if status >= 500:
-        return ProviderUnavailableError(message, **kw)
-    return ProviderError(message, **kw)
+        return ProviderUnavailableError(message, provider=provider, status_code=status)
+    return ProviderError(message, provider=provider, status_code=status)
 
 
 class _AnthropicStreamNormalizer:
@@ -216,6 +216,8 @@ class _AnthropicStreamNormalizer:
         self.started = False
         self.open_tool_calls: dict[int, str] = {}
         self.finish_reason: str | None = None
+        self.cached_tokens: int | None = None
+        self.cache_write_tokens = 0
         self.input_tokens: int | None = None
         self.output_tokens: int | None = None
         self.done = False
@@ -223,13 +225,20 @@ class _AnthropicStreamNormalizer:
     def _current_usage(self) -> Usage | None:
         if self.input_tokens is None and self.output_tokens is None:
             return None
+        # Anthropic reports cache reads and writes outside input_tokens.
+        prompt = (
+            self.input_tokens + (self.cached_tokens or 0) + self.cache_write_tokens
+            if self.input_tokens is not None
+            else None
+        )
         total = (
-            self.input_tokens + self.output_tokens
-            if self.input_tokens is not None and self.output_tokens is not None
+            prompt + self.output_tokens
+            if prompt is not None and self.output_tokens is not None
             else None
         )
         return Usage(
-            prompt_tokens=self.input_tokens,
+            prompt_tokens=prompt,
+            cached_tokens=self.cached_tokens,
             completion_tokens=self.output_tokens,
             total_tokens=total,
         )
@@ -284,6 +293,10 @@ class _AnthropicStreamNormalizer:
                 )
                 usage_obj = msg_obj.get("usage")
                 if isinstance(usage_obj, dict):
+                    self.cached_tokens = usage_obj.get("cache_read_input_tokens")
+                    self.cache_write_tokens = (
+                        usage_obj.get("cache_creation_input_tokens") or 0
+                    )
                     if isinstance(usage_obj.get("input_tokens"), int):
                         self.input_tokens = usage_obj["input_tokens"]
                     if isinstance(usage_obj.get("output_tokens"), int):

@@ -7,6 +7,7 @@ from uuid import uuid4
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter
 
 from harness.agent import AgentState, StopReason
+from harness.agent.events import RunMetrics
 from harness.types import Message, ToolCallBlock, ToolResultBlock, Usage
 
 Id = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
@@ -26,6 +27,7 @@ class Metadata(Model):
 
 
 class Outcome(Record):
+    metrics: RunMetrics | None = None
     run_id: Id
     reason: StopReason | Literal["failed", "cancelled"]
 
@@ -44,6 +46,7 @@ class Root(Entry):
 
 
 class MessageEntry(Entry):
+    prompt: bool = False
     type: Literal["message"] = "message"
     data: Message
 
@@ -128,6 +131,7 @@ class SessionTree:
         state = AgentState(session_id=self.root.id)
         pending: set[str] = set()
         exchange: list[Message] = []
+        prompt_index = 0
         for entry in self.path(leaf):
             if isinstance(entry, Compaction) and entry.covered:
                 if (
@@ -141,12 +145,26 @@ class SessionTree:
                     raise SessionError("Invalid compaction boundary.")
                 state.compacted_count = entry.covered
                 state.summary = entry.data
+            elif isinstance(entry, RunEnd):
+                if entry.data.metrics:
+                    state.summaries[len(state.messages)] = entry.data.metrics
+                if entry.data.reason == "cancelled":
+                    state.retain_completed(exchange)
+                if entry.data.reason == "cancelled" and prompt_index < len(
+                    state.messages
+                ):
+                    state.cancelled.add(prompt_index)
+                prompt_index = len(state.messages)
+                pending.clear()
+                exchange.clear()
             elif isinstance(entry, UsageEntry):
                 state.record_usage(entry.data)
             elif entry.type == "turn":
                 state.turns += 1
             elif isinstance(entry, MessageEntry):
                 msg = entry.data
+                if entry.prompt:
+                    prompt_index = len(state.messages)
                 if msg.role != "tool" and any(
                     isinstance(block, ToolResultBlock) for block in msg.content
                 ):
@@ -162,6 +180,17 @@ class SessionTree:
                     state.tool_calls_executed += 1
                     exchange.append(msg)
                     if not pending:
+                        calls_by_id = {
+                            b.id: b
+                            for b in exchange[0].content
+                            if isinstance(b, ToolCallBlock)
+                        }
+                        for completed in exchange[1:]:
+                            block = completed.content[0]
+                            if isinstance(block, ToolResultBlock):
+                                state.apply_result(
+                                    calls_by_id[block.tool_call_id], block
+                                )
                         state.messages.extend(exchange)
                         exchange = []
                     continue

@@ -83,7 +83,17 @@ def _merge_usage(current: Usage | None, incoming: Usage | None) -> Usage | None:
         total = prompt + completion
     if total is None:
         total = current.total_tokens
-    return Usage(prompt_tokens=prompt, completion_tokens=completion, total_tokens=total)
+    return Usage(
+        prompt_tokens=prompt,
+        completion_tokens=completion,
+        total_tokens=total,
+        cached_tokens=incoming.cached_tokens
+        if incoming.cached_tokens is not None
+        else current.cached_tokens,
+        reasoning_tokens=incoming.reasoning_tokens
+        if incoming.reasoning_tokens is not None
+        else current.reasoning_tokens,
+    )
 
 
 class StreamAccumulator:

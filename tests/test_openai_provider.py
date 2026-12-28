@@ -13,6 +13,7 @@ Layout mirrors the module:
 import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing
+from typing import TypedDict, Unpack
 
 import httpx
 import pytest
@@ -119,7 +120,16 @@ def ok(body: str) -> Handler:
     return handler
 
 
-def make_provider(handler: Handler, **kwargs: object) -> OpenAICompatibleProvider:
+class ProviderOptions(TypedDict, total=False):
+    base_url: str
+    extra_headers: dict[str, str]
+    include_usage: bool
+    provider_name: str
+
+
+def make_provider(
+    handler: Handler, **kwargs: Unpack[ProviderOptions]
+) -> OpenAICompatibleProvider:
     return OpenAICompatibleProvider(
         "sk-test", transport=httpx.MockTransport(handler), **kwargs
     )
@@ -205,7 +215,9 @@ def test_assistant_tool_call_only_has_null_content_and_string_arguments() -> Non
         }
     ]
     # Arguments must be a JSON *string*, not an object.
-    args = out["tool_calls"][0]["function"]["arguments"]  # type: ignore[index]
+    calls = out["tool_calls"]
+    assert isinstance(calls, list)
+    args = calls[0]["function"]["arguments"]
     assert isinstance(args, str)
     assert json.loads(args) == {"path": "a.py"}
 
@@ -222,8 +234,9 @@ def test_assistant_text_and_multiple_tool_calls_preserve_order() -> None:
 
     assert out["content"] == "Let me look."
     calls = out["tool_calls"]
-    assert [c["id"] for c in calls] == ["a", "b"]  # type: ignore[union-attr]
-    assert calls[1]["function"]["arguments"] == "{}"  # type: ignore[index]
+    assert isinstance(calls, list)
+    assert [c["id"] for c in calls] == ["a", "b"]
+    assert calls[1]["function"]["arguments"] == "{}"
 
 
 def test_tool_result_translates_to_tool_message() -> None:
@@ -264,8 +277,9 @@ def test_body_minimal_request() -> None:
 def test_body_prepends_system_prompt() -> None:
     req = ModelRequest(model="m", system="sys", messages=[Message.user("q")])
     messages = _build_body(req)["messages"]
-    assert messages[0] == {"role": "system", "content": "sys"}  # type: ignore[index]
-    assert messages[1] == {"role": "user", "content": "q"}  # type: ignore[index]
+    assert isinstance(messages, list)
+    assert messages[0] == {"role": "system", "content": "sys"}
+    assert messages[1] == {"role": "user", "content": "q"}
 
 
 def test_body_includes_optional_params_only_when_set() -> None:
@@ -305,7 +319,9 @@ def test_body_flattens_multi_result_tool_messages() -> None:
             ),
         ],
     )
-    roles = [m["role"] for m in _build_body(req)["messages"]]  # type: ignore[index, union-attr]
+    messages = _build_body(req)["messages"]
+    assert isinstance(messages, list)
+    roles = [m["role"] for m in messages]
     assert roles == ["user", "assistant", "tool", "tool"]
 
 
@@ -435,7 +451,8 @@ def test_normalizer_text_stream() -> None:
     ]
     assert events[0] == MessageStartEvent(message_id="chatcmpl-1", model="gpt-test")
     assert "".join(e.text for e in events if isinstance(e, TextDeltaEvent)) == "Hello"
-    assert events[-1].finish_reason == "stop"  # type: ignore[union-attr]
+    assert isinstance(events[-1], MessageEndEvent)
+    assert events[-1].finish_reason == "stop"
 
 
 def test_normalizer_message_start_emitted_once() -> None:
@@ -483,7 +500,8 @@ def test_normalizer_single_tool_call_fragments() -> None:
     assert all(d.id == "call_A" for d in deltas)  # index mapped back to id
     assert json.loads("".join(d.arguments_delta for d in deltas)) == {"path": "a.py"}
     assert events[4] == ToolCallEndEvent(id="call_A")
-    assert events[-1].finish_reason == "tool_use"  # type: ignore[union-attr]
+    assert isinstance(events[-1], MessageEndEvent)
+    assert events[-1].finish_reason == "tool_use"
 
 
 def test_normalizer_parallel_tool_calls() -> None:
@@ -610,7 +628,8 @@ def test_normalizer_first_finish_reason_wins() -> None:
     n.feed(chunk(finish_reason="stop"))
     n.feed(chunk(finish_reason="length"))
     [end] = n.finish()
-    assert end.finish_reason == "stop"  # type: ignore[union-attr]
+    assert isinstance(end, MessageEndEvent)
+    assert end.finish_reason == "stop"
 
 
 def test_normalizer_tool_calls_closed_only_once() -> None:
@@ -668,7 +687,8 @@ def test_normalizer_message_end_usage_none_when_never_reported() -> None:
     n = _StreamNormalizer()
     n.feed(chunk(finish_reason="stop"))
     [end] = n.finish()
-    assert end.usage is None  # type: ignore[union-attr]
+    assert isinstance(end, MessageEndEvent)
+    assert end.usage is None
 
 
 # ===========================================================================
@@ -733,14 +753,14 @@ async def test_custom_base_url_and_extra_headers() -> None:
 
 
 async def test_include_usage_false_omits_stream_options() -> None:
-    captured: dict[str, object] = {}
+    captured: dict[str, dict[str, object]] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
         captured["body"] = json.loads(request.content)
         return httpx.Response(200, text=sse(chunk(finish_reason="stop"), "[DONE]"))
 
     await collect(make_provider(handler, include_usage=False))
-    assert "stream_options" not in captured["body"]  # type: ignore[operator]
+    assert "stream_options" not in captured["body"]
 
 
 async def test_stream_is_lazy_no_request_until_iterated() -> None:
@@ -834,7 +854,8 @@ async def test_tool_call_stream_end_to_end() -> None:
             args[e.id] = args.get(e.id, "") + e.arguments_delta
     assert json.loads(args["call_A"]) == {"path": "a.py"}
     assert json.loads(args["call_B"]) == {"path": "b.py"}
-    assert events[-1].finish_reason == "tool_use"  # type: ignore[union-attr]
+    assert isinstance(events[-1], MessageEndEvent)
+    assert events[-1].finish_reason == "tool_use"
 
 
 async def test_clean_eof_after_finish_reason_without_done_is_ok() -> None:

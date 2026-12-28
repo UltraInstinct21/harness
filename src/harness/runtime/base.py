@@ -1,6 +1,12 @@
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, runtime_checkable
+
+# Approval and execution run in one context, including asyncio.to_thread workers.
+reviewed_write: ContextVar[tuple[Path, str | None] | None] = ContextVar(
+    "reviewed_write", default=None
+)
 
 
 @dataclass(frozen=True, slots=True)

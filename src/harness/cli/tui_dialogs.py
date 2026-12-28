@@ -484,7 +484,7 @@ def build_session_picker_options(
             snippet = first_user[:44] + ("…" if len(first_user) > 44 else "")
             label = snippet or f"Session {session_id[:12]}"
             stamp = latest.timestamp.strftime("%Y-%m-%d %H:%M")
-            meta = f"{session_id[:8]} · {msg_count}m · {saved_model.model} · {stamp}"
+            meta = f"{session_id[:8]} · {msg_count} msgs · {stamp}"
             options.append(
                 PickerOption(
                     value=session_id,

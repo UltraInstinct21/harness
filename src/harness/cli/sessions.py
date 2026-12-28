@@ -99,7 +99,13 @@ class Conversation:
     def record(self, event: AgentEvent, state: AgentState) -> None:
         match event.type:
             case "run_started" | "message_completed" | "tool_execution_completed":
-                self._append(MessageEntry(parent_id=self.tip, data=state.messages[-1]))
+                self._append(
+                    MessageEntry(
+                        parent_id=self.tip,
+                        data=state.messages[-1],
+                        prompt=event.type == "run_started",
+                    )
+                )
             case "turn_started":
                 self.save_summary(state)
                 self._append(Marker(parent_id=self.tip, type="turn"))
@@ -114,7 +120,11 @@ class Conversation:
                 self._append(
                     RunEnd(
                         parent_id=self.tip,
-                        data=Outcome(run_id=event.run_id, reason=reason),
+                        data=Outcome(
+                            run_id=event.run_id,
+                            reason=reason,
+                            metrics=getattr(event, "metrics", None),
+                        ),
                     )
                 )
 

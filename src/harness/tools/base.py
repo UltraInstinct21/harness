@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel
 
-from harness.types import ToolSpec
+from harness.types import ToolDetails, ToolSpec
 
 # Both OpenAI and Anthropic restrict tool names to [a-zA-Z0-9_-], max 64 chars.
 _TOOL_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
@@ -49,8 +49,16 @@ def truncate_head_tail(
     return text[:head_chars] + marker + text[-tail_chars:]
 
 
+@dataclass(frozen=True, slots=True)
+class ToolOutput:
+    content: str
+    details: ToolDetails
+
+
 def _normalize_output(value: object) -> str:
     """Convert a tool handler's return value into a string for ToolResultBlock."""
+    if isinstance(value, ToolOutput):
+        return value.content
     if value is None:
         return ""
     if isinstance(value, str):

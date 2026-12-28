@@ -5,7 +5,9 @@ from __future__ import annotations
 import base64
 from pathlib import Path
 
+import pytest
 from prompt_toolkit.data_structures import Point
+from prompt_toolkit.formatted_text import StyleAndTextTuples
 from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 
 from harness.cli.tui_clipboard import (
@@ -23,10 +25,11 @@ from harness.cli.tui_dialogs import (
 from harness.cli.tui_scrollbar import InteractiveScrollbarControl, compute_thumb
 from harness.session import JsonlSessionStore, MessageEntry, Metadata
 from harness.types import Message
+from tests.providers import ScriptedProvider
 
 
 def test_selection_extract_and_highlight_multiline() -> None:
-    lines = [
+    lines: list[StyleAndTextTuples] = [
         [("class:text", "hello world")],
         [("class:text", "second line")],
         [("class:text", "third line")],
@@ -160,7 +163,10 @@ def test_model_picker_filters_groups_and_custom_entry() -> None:
     assert dialog.selected_option.value == ("openai", "o4-mini-custom")
 
 
-def test_session_picker_lists_workspace_sessions_and_new_action(tmp_path: Path) -> None:
+def test_session_picker_lists_workspace_sessions_and_new_action(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HARNESS_SESSION_DIR", str(tmp_path / "sessions"))
     store = JsonlSessionStore.for_workspace(tmp_path)
     tree = store.create(
         Metadata(
@@ -183,11 +189,8 @@ def test_session_picker_lists_workspace_sessions_and_new_action(tmp_path: Path) 
 
 
 def test_tui_model_and_session_modals_tok_per_sec_copy_and_tool_click(
-    tmp_path: Path, monkeypatch: object
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from collections.abc import AsyncGenerator
-    from types import TracebackType
-    from typing import Self
 
     from prompt_toolkit.formatted_text.utils import fragment_list_to_text
 
@@ -200,57 +203,25 @@ def test_tui_model_and_session_modals_tok_per_sec_copy_and_tool_click(
         TurnStartedEvent,
         UsageUpdatedEvent,
     )
+    from harness.agent.events import RunMetrics
     from harness.cli.sessions import Conversation
     from harness.cli.tui import HarnessTUI
-    from harness.cli.tui_state import ThroughputTracker, format_tok_per_sec
     from harness.runtime import LocalRuntime
     from harness.tools import ToolRegistry
     from harness.types import (
-        ModelRequest,
-        StreamEvent,
         ToolCallBlock,
         ToolResultBlock,
         Usage,
     )
 
-    class _DummyProvider:
-        def __init__(self, provider_name: str = "openrouter") -> None:
-            self._name = provider_name
-
-        @property
-        def name(self) -> str:
-            return self._name
-
-        async def stream(self, request: ModelRequest) -> AsyncGenerator[StreamEvent]:
-            if False:
-                yield  # pragma: no cover
-
-        async def aclose(self) -> None:
-            return None
-
-        async def __aenter__(self) -> Self:
-            return self
-
-        async def __aexit__(
-            self,
-            exc_type: type[BaseException] | None,
-            exc_val: BaseException | None,
-            exc_tb: TracebackType | None,
-        ) -> None:
-            return None
-
-    # 1. Throughput tracker unit check (live estimate + exact usage)
-    tracker = ThroughputTracker()
-    assert format_tok_per_sec(tracker.current_rate()) == "-- tok/s"
-    tracker.on_turn_start()
-    tracker.on_text_delta("a" * 40, now=10.0)
-    tracker.on_text_delta("b" * 40, now=11.0)
-    live = tracker.current_rate(now=11.0)
-    assert live is not None and live > 0
-    tracker.on_usage(50, now=11.0)
-    tracker.on_turn_end(now=11.0)
-    assert tracker.current_rate() == 50.0
-    assert format_tok_per_sec(tracker.current_rate()) == "50.0 tok/s"
+    metrics = RunMetrics(
+        elapsed=3,
+        model=2,
+        usage=Usage(prompt_tokens=10, completion_tokens=20),
+        complete=True,
+    )
+    assert metrics.rate == 10
+    assert metrics.model_copy(update={"complete": False}).rate is None
 
     # 2. Full TUI integration: modals, tok/s (no turns), drag copy, click tool details
     store = JsonlSessionStore.for_workspace(tmp_path)
@@ -267,25 +238,25 @@ def test_tui_model_and_session_modals_tok_per_sec_copy_and_tool_click(
     )
 
     copied_payloads: list[str] = []
-    monkeypatch.setattr(  # type: ignore[attr-defined]
+    monkeypatch.setattr(
         "harness.cli.tui.copy_to_clipboard",
         lambda text, output=None: copied_payloads.append(text) or True,
     )
 
     tui = HarnessTUI(
-        provider=_DummyProvider("openrouter"),
+        provider=ScriptedProvider(name="openrouter"),
         provider_name="openrouter",
         model_id="anthropic/claude-sonnet-4",
         runtime=LocalRuntime(tmp_path),
         tools=ToolRegistry(),
         permission_mode="workspace",
         conversation=Conversation(store, tmp_path),
-        provider_factories={"openai": lambda: _DummyProvider("openai")},
+        provider_factories={"openai": lambda: ScriptedProvider(name="openai")},
     )
     try:
-        # Status bar shows tok/s and does NOT show turns
+        # No stale rate before a measured run
         status_idle = fragment_list_to_text(tui._get_status_text())
-        assert "tok/s" in status_idle
+        assert "tok/s" not in status_idle
         assert "turns" not in status_idle
 
         # Bare /model opens model/provider modal and switches both provider & model
@@ -323,7 +294,7 @@ def test_tui_model_and_session_modals_tok_per_sec_copy_and_tool_click(
         tool_row = next(i for i, ln in enumerate(lines) if "✓ read_file" in ln)
         assert "args:" not in tui._transcript.text
 
-        # Single click expands tool details (showing args & body)
+        # Single click opens the body. Raw arguments have a separate action.
         tui._transcript.mouse_handler(
             MouseEvent(
                 position=Point(x=2, y=tool_row),
@@ -340,7 +311,10 @@ def test_tui_model_and_session_modals_tok_per_sec_copy_and_tool_click(
                 modifiers=frozenset(),
             )
         )
-        assert "args:" in tui._transcript.text
+        assert "args:" not in tui._transcript.text
+        tui._review_tool(raw=True)
+        assert '"path"' in tui._review.document.body.plain
+        tui._review.show(None)
         assert "short file body" in tui._transcript.text
 
         # Drag-selection copies text without toggling the tool block
@@ -369,7 +343,7 @@ def test_tui_model_and_session_modals_tok_per_sec_copy_and_tool_click(
             )
         )
         assert copied_payloads and "read_file" in copied_payloads[-1]
-        assert "args:" in tui._transcript.text  # remained expanded
+        assert "short file body" in tui._transcript.text  # remained expanded
 
         # Streaming + usage + RunCompletedEvent displays tok/s and no turns
         tui._handle_event(TurnStartedEvent(run_id="r", turn=1))
@@ -401,6 +375,7 @@ def test_tui_model_and_session_modals_tok_per_sec_copy_and_tool_click(
                 run_id="r",
                 turns=1,
                 stop_reason="completed",
+                metrics=metrics,
                 total_usage=Usage(
                     prompt_tokens=10, completion_tokens=20, total_tokens=30
                 ),

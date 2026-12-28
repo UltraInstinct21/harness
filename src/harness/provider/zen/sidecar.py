@@ -17,6 +17,7 @@ import socket
 import subprocess
 import time
 from collections.abc import AsyncIterator
+from contextlib import AbstractAsyncContextManager
 from importlib.resources import files
 from pathlib import Path
 
@@ -166,7 +167,11 @@ class BunSidecarTransport(httpx.AsyncBaseTransport):
 
 
 class _StreamCloser(httpx.AsyncByteStream):
-    def __init__(self, stream: object, response: httpx.Response) -> None:
+    def __init__(
+        self,
+        stream: AbstractAsyncContextManager[httpx.Response],
+        response: httpx.Response,
+    ) -> None:
         self._stream = stream
         self._response = response
 
@@ -175,4 +180,4 @@ class _StreamCloser(httpx.AsyncByteStream):
             yield chunk
 
     async def aclose(self) -> None:
-        await self._stream.__aexit__(None, None, None)  # type: ignore[attr-defined]
+        await self._stream.__aexit__(None, None, None)

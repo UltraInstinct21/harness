@@ -154,5 +154,4 @@ def test_model_request_and_metadata_validation() -> None:
 
 def test_models_are_frozen() -> None:
     event = TextDeltaEvent(text="hello")
-    with pytest.raises(ValidationError):
-        event.text = "mutated"  # type: ignore[misc]
+    pytest.raises(ValidationError, setattr, event, "text", "mutated")

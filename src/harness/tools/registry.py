@@ -1,11 +1,13 @@
 import asyncio
 import inspect
+import time
 
 from pydantic import ValidationError
 
 from harness.permissions import PermissionPolicy
-from harness.tools.base import Tool, _normalize_output
-from harness.types import ToolCallBlock, ToolResultBlock, ToolSpec
+from harness.runtime.base import reviewed_write
+from harness.tools.base import Tool, ToolOutput, _normalize_output
+from harness.types import ToolCallBlock, ToolDetails, ToolResultBlock, ToolSpec
 
 
 def _format_validation_error(tool_name: str, exc: ValidationError) -> str:
@@ -21,12 +23,12 @@ async def _invoke_with_timeout(
     tool: Tool,
     raw_args: dict[str, object],
     timeout: float | None,
-) -> str:
+) -> ToolOutput:
     """Validate args and run tool (sync or async), enforcing timeout if set."""
     # Validate first (fast, deterministic, raises ValidationError)
     validated = tool.args_model.model_validate(raw_args)
 
-    async def _run() -> str:
+    async def _run() -> ToolOutput:
         if inspect.iscoroutinefunction(tool.handler):
             result = await tool.handler(validated)
         else:
@@ -36,7 +38,9 @@ async def _invoke_with_timeout(
             # Edge case: a sync wrapper function that returns an awaitable/coroutine
             if inspect.isawaitable(result):
                 result = await result
-        return _normalize_output(result)
+        if isinstance(result, ToolOutput):
+            return result
+        return ToolOutput(_normalize_output(result), ToolDetails())
 
     if timeout is None:
         return await _run()
@@ -81,6 +85,15 @@ class ToolRegistry:
         permission_policy: PermissionPolicy | None = None,
     ) -> ToolResultBlock:
         """Execute a ToolCallBlock, normalizing all recoverable errors into ToolResultBlock."""
+        with reviewed_write.set(None):
+            return await self._execute(call, default_timeout, permission_policy)
+
+    async def _execute(
+        self,
+        call: ToolCallBlock,
+        default_timeout: float | None,
+        permission_policy: PermissionPolicy | None,
+    ) -> ToolResultBlock:
         if default_timeout is not None and default_timeout <= 0:
             raise ValueError("default_timeout must be greater than 0")
 
@@ -95,12 +108,18 @@ class ToolRegistry:
             )
 
         # 2. Enforce permission policy before running any tool code
+        approval_ms = None
         if permission_policy is not None:
+            asked = permission_policy.resolve_action(call.name) == "ask"
+            before = time.monotonic()
             decision = await permission_policy.authorize(call)
+            if asked:
+                approval_ms = (time.monotonic() - before) * 1000
             if not decision.allowed:
                 return ToolResultBlock(
                     tool_call_id=call.id,
                     content=f"Permission denied: {decision.reason}",
+                    details=ToolDetails(approval_ms=approval_ms),
                     is_error=True,
                 )
 
@@ -112,28 +131,42 @@ class ToolRegistry:
         )
 
         # 3. Execute and normalize failures (CancelledError is NOT an Exception, so it propagates!)
+        started = time.monotonic()
+
+        def timed(details: ToolDetails) -> ToolDetails:
+            return details.model_copy(
+                update={
+                    "duration_ms": (time.monotonic() - started) * 1000,
+                    "approval_ms": approval_ms,
+                }
+            )
+
         try:
             output = await _invoke_with_timeout(tool, call.arguments, effective_timeout)
             return ToolResultBlock(
                 tool_call_id=call.id,
-                content=output,
+                content=output.content,
+                details=timed(output.details),
                 is_error=False,
             )
         except ValidationError as exc:
             return ToolResultBlock(
                 tool_call_id=call.id,
+                details=timed(ToolDetails()),
                 content=_format_validation_error(tool.name, exc),
                 is_error=True,
             )
         except TimeoutError:
             return ToolResultBlock(
                 tool_call_id=call.id,
+                details=timed(ToolDetails(timed_out=True)),
                 content=f"Tool '{tool.name}' timed out after {effective_timeout}s.",
                 is_error=True,
             )
         except Exception as exc:  # noqa: BLE001 — normalize any tool crash for the model
             return ToolResultBlock(
                 tool_call_id=call.id,
+                details=timed(ToolDetails()),
                 content=f"Tool '{tool.name}' failed ({type(exc).__name__}): {exc}",
                 is_error=True,
             )

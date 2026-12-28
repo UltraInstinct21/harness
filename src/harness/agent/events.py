@@ -86,7 +86,30 @@ class UsageUpdatedEvent(FrozenModel):
     total_usage: Usage
 
 
+class RunMetrics(FrozenModel):
+    """Durations in seconds for one submitted prompt."""
+
+    elapsed: float
+    model: float
+    approval: float = 0
+    question: float = 0
+    tools: float = 0
+    retry: float = 0
+    first_activity: float | None = None
+    first_text: float | None = None
+    first_tool: float | None = None
+    usage: Usage
+    complete: bool
+
+    @property
+    def rate(self) -> float | None:
+        if not self.complete or self.model <= 0 or self.usage.completion_tokens is None:
+            return None
+        return self.usage.completion_tokens / self.model
+
+
 class RunCompletedEvent(FrozenModel):
+    metrics: RunMetrics | None = None
     type: Literal["run_completed"] = "run_completed"
     run_id: str
     final_message: Message | None = None

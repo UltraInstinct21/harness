@@ -6,7 +6,12 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from harness.runtime.base import CommandResult, Runtime
-from harness.tools.base import DEFAULT_MAX_OUTPUT_CHARS, Tool, truncate_head_tail
+from harness.tools.base import (
+    DEFAULT_MAX_OUTPUT_CHARS,
+    Tool,
+    ToolOutput,
+    truncate_head_tail,
+)
 from harness.tools.fs import (
     make_delete_file_tool,
     make_glob_tool,
@@ -22,6 +27,7 @@ from harness.tools.workflow import (
     make_ask_user_tool,
     make_todo_write_tool,
 )
+from harness.types import ToolDetails
 
 _DEFAULT_MAX_OUTPUT_CHARS = DEFAULT_MAX_OUTPUT_CHARS
 
@@ -228,6 +234,39 @@ def _apply_edit(
     return updated, 1
 
 
+def plan_edit(args: EditFileArgs, original: str) -> tuple[str, int]:
+    if args.edits is not None:
+        operations = args.edits
+    else:
+        assert args.old_text is not None and args.new_text is not None
+        operations = [
+            EditOperation(
+                old_text=args.old_text,
+                new_text=args.new_text,
+                replace_all=args.replace_all,
+            )
+        ]
+
+    current = original
+    total_replacements = 0
+    for idx, op in enumerate(operations, start=1):
+        try:
+            current, replacements = _apply_edit(
+                current,
+                op.old_text,
+                op.new_text,
+                replace_all=op.replace_all,
+                path=args.path,
+            )
+        except ValueError as exc:
+            if len(operations) > 1:
+                raise ValueError(f"Edit #{idx} failed: {exc}") from exc
+            raise
+        total_replacements += replacements
+
+    return current, total_replacements
+
+
 def _build_unified_diff(path: str, before: str, after: str) -> str:
     diff_lines = list(
         difflib.unified_diff(
@@ -238,7 +277,22 @@ def _build_unified_diff(path: str, before: str, after: str) -> str:
             n=3,
         )
     )
-    return "".join(diff_lines)
+    return "".join(
+        line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
+        for line in diff_lines
+    )
+
+
+def diff_counts(patch: str) -> tuple[int, int]:
+    added = removed = 0
+    in_hunk = False
+    for line in patch.splitlines():
+        if line.startswith("@@ "):
+            in_hunk = True
+        elif in_hunk:
+            added += line.startswith("+")
+            removed += line.startswith("-")
+    return added, removed
 
 
 def make_edit_file_tool(
@@ -247,46 +301,22 @@ def make_edit_file_tool(
     max_output_chars: int = _DEFAULT_MAX_OUTPUT_CHARS,
     spill_dir: Path | None = None,
 ) -> Tool:
-    async def _handle(args: EditFileArgs) -> str:
+    async def _handle(args: EditFileArgs) -> ToolOutput:
         original = await runtime.read_file(args.path)
-        if args.edits is not None:
-            operations = args.edits
-        else:
-            assert args.old_text is not None and args.new_text is not None
-            operations = [
-                EditOperation(
-                    old_text=args.old_text,
-                    new_text=args.new_text,
-                    replace_all=args.replace_all,
-                )
-            ]
-
-        current = original
-        total_replacements = 0
-        for idx, op in enumerate(operations, start=1):
-            try:
-                current, replacements = _apply_edit(
-                    current,
-                    op.old_text,
-                    op.new_text,
-                    replace_all=op.replace_all,
-                    path=args.path,
-                )
-            except ValueError as exc:
-                if len(operations) > 1:
-                    raise ValueError(f"Edit #{idx} failed: {exc}") from exc
-                raise
-            total_replacements += replacements
-
+        current, total_replacements = plan_edit(args, original)
         await runtime.write_file(args.path, current, create_parents=False)
 
         diff = _build_unified_diff(args.path, original, current)
         summary = f"Applied {total_replacements} replacement(s) in {args.path}:\n{diff}"
-        return truncate_head_tail(
-            summary,
-            max_output_chars,
-            spill_dir=spill_dir,
-            label="edit_file",
+        added, removed = diff_counts(diff)
+        return ToolOutput(
+            truncate_head_tail(
+                summary,
+                max_output_chars,
+                spill_dir=spill_dir,
+                label="edit_file",
+            ),
+            ToolDetails(added=added, removed=removed),
         )
 
     return Tool(
@@ -344,17 +374,24 @@ def make_shell_tool(
     max_output_chars: int = _DEFAULT_MAX_OUTPUT_CHARS,
     spill_dir: Path | None = None,
 ) -> Tool:
-    async def _handle(args: ShellArgs) -> str:
+    async def _handle(args: ShellArgs) -> ToolOutput:
         effective_timeout = min(args.timeout, max_timeout)
         result = await runtime.execute(
             args.command,
             timeout=effective_timeout,
             cwd=args.cwd,
         )
-        return _format_command_result(
-            result,
-            max_output_chars,
-            spill_dir=spill_dir,
+        return ToolOutput(
+            _format_command_result(
+                result,
+                max_output_chars,
+                spill_dir=spill_dir,
+            ),
+            ToolDetails(
+                exit_code=result.exit_code,
+                timed_out=result.timed_out,
+                stderr_preview=result.stderr.strip()[:200],
+            ),
         )
 
     return Tool(

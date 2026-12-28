@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from typing import Literal
 
 from prompt_toolkit.formatted_text import StyleAndTextTuples
+from prompt_toolkit.utils import get_cwidth
+from rich.cells import set_cell_size
 
 from harness.agent import (
     AgentEvent,
@@ -22,7 +24,10 @@ from harness.agent import (
     ToolExecutionStartedEvent,
     TurnStartedEvent,
 )
+from harness.agent.events import RunMetrics
+from harness.cli.theme import sanitize_terminal_text
 from harness.context import ContextUsage
+from harness.tools.workflow import TodoItem
 
 ActivityPhase = Literal[
     "idle",
@@ -59,86 +64,67 @@ def format_tok_per_sec(rate: float | None) -> str:
     return f"{rate:.1f} tok/s"
 
 
-@dataclass
-class ThroughputTracker:
-    """Tracks live and exact completion-token throughput (tok/s)."""
+def timing_summary(metrics: RunMetrics, *, detailed: bool = False) -> str:
+    usage = metrics.usage
+    parts = [f"{metrics.elapsed:.1f}s elapsed"]
+    if metrics.complete:
+        if usage.prompt_tokens is not None:
+            parts.append(f"{usage.prompt_tokens:,} in")
+        if usage.completion_tokens is not None:
+            parts.append(f"{usage.completion_tokens:,} out")
+        if metrics.rate is not None:
+            parts.append(format_tok_per_sec(metrics.rate) + " model avg")
+    else:
+        parts.append("usage incomplete")
+    summary = " · ".join(parts)
+    if detailed:
+        for name, value in [
+            ("Model requests", metrics.model),
+            ("First provider event", metrics.first_activity),
+            ("First text", metrics.first_text),
+            ("First tool", metrics.first_tool),
+            ("Tool execution", metrics.tools),
+            ("Approval", metrics.approval),
+            ("User questions", metrics.question),
+            ("Retries and backoff", metrics.retry),
+        ]:
+            if value is not None:
+                summary += f"\n{name:<22} {value:.3f}s"
+        if usage.reasoning_tokens is not None:
+            summary += f"\nReasoning output       {usage.reasoning_tokens:,} tokens"
+        if usage.cached_tokens is not None:
+            summary += f"\nCached input           {usage.cached_tokens:,} tokens"
+    return summary
 
-    stream_started_at: float | None = None
-    stream_ended_at: float | None = None
-    streamed_chars: int = 0
-    exact_tokens: int | None = None
-    last_tok_per_sec: float | None = None
 
-    def on_turn_start(self) -> None:
-        self.stream_started_at = None
-        self.stream_ended_at = None
-        self.streamed_chars = 0
-        self.exact_tokens = None
-
-    def on_text_delta(self, text: str, *, now: float | None = None) -> None:
-        if not text:
-            return
-        ts = time.monotonic() if now is None else now
-        if self.stream_started_at is None:
-            self.stream_started_at = ts
-        self.stream_ended_at = ts
-        self.streamed_chars += len(text)
-        self.exact_tokens = None
-
-    def on_usage(
-        self,
-        completion_tokens: int | None,
-        *,
-        now: float | None = None,
-    ) -> None:
-        if completion_tokens is None or completion_tokens <= 0:
-            return
-        self.exact_tokens = completion_tokens
-        if self.stream_started_at is None:
-            return
-        end = (
-            self.stream_ended_at
-            if self.stream_ended_at is not None
-            else (time.monotonic() if now is None else now)
-        )
-        elapsed = max(0.01, end - self.stream_started_at)
-        self.last_tok_per_sec = completion_tokens / elapsed
-
-    def on_turn_end(self, *, now: float | None = None) -> None:
-        if (
-            self.exact_tokens is None
-            and self.stream_started_at is not None
-            and self.streamed_chars > 0
-        ):
-            end = (
-                self.stream_ended_at
-                if self.stream_ended_at is not None
-                else (time.monotonic() if now is None else now)
-            )
-            elapsed = max(0.05, end - self.stream_started_at)
-            self.last_tok_per_sec = (self.streamed_chars / 4.0) / elapsed
-        self.stream_started_at = None
-        self.stream_ended_at = None
-        self.streamed_chars = 0
-        self.exact_tokens = None
-
-    def current_rate(self, *, now: float | None = None) -> float | None:
-        if (
-            self.stream_started_at is not None
-            and self.exact_tokens is None
-            and self.streamed_chars > 0
-        ):
-            ts = time.monotonic() if now is None else now
-            elapsed = max(0.05, ts - self.stream_started_at)
-            return (self.streamed_chars / 4.0) / elapsed
-        return self.last_tok_per_sec
-
-    def reset(self) -> None:
-        self.stream_started_at = None
-        self.stream_ended_at = None
-        self.streamed_chars = 0
-        self.exact_tokens = None
-        self.last_tok_per_sec = None
+def checklist(todos: list[TodoItem], width: int, rows: int) -> StyleAndTextTuples:
+    if not todos or rows < 9:
+        return []
+    limit = min(5, max(1, rows // 5 - 1))
+    done = sum(t.status == "completed" for t in todos)
+    active = next(
+        (i for i, t in enumerate(todos) if t.status == "in_progress"),
+        next((i for i, t in enumerate(todos) if t.status == "pending"), len(todos) - 1),
+    )
+    start = max(0, min(active - int(limit > 1), len(todos) - limit))
+    extra = len(todos) - limit
+    hint = f" · {extra} more" if extra > 0 else ""
+    lines: StyleAndTextTuples = [
+        ("class:header.accent", f" Tasks {done}/{len(todos)}{hint} · Ctrl+T all")
+    ]
+    for item in todos[start : start + limit]:
+        marker, style = {
+            "completed": ("[x]", "status"),
+            "pending": ("[ ]", "header"),
+            "cancelled": ("[-]", "status"),
+            "in_progress": ("[~]", "header.accent"),
+        }[item.status]
+        label = " ".join(sanitize_terminal_text(item.content).split())
+        available = max(1, width - 7)
+        if get_cwidth(label) > available:
+            label = set_cell_size(label, available - 1) + "…"
+        lines.append(("class:" + style, f"\n  {marker} {label}"))
+    return lines
 
 
 @dataclass(frozen=True, slots=True)
@@ -340,56 +326,67 @@ def format_status_text(
     *,
     activity_label: str,
     total_tokens: int,
-    tok_per_sec: float | None = None,
+    width: int,
     context_usage: ContextUsage | None,
     lines_below: int,
     auto_scroll: bool,
-    collapsed_tools: int,
     total_collapsible_tools: int,
     status_note: str,
     leader_active: bool = False,
+    focused: bool = False,
 ) -> StyleAndTextTuples:
-    parts: StyleAndTextTuples = [
-        ("class:status.accent", f" {activity_label} "),
-        (
-            "class:status",
-            f" · {total_tokens} tokens · {format_tok_per_sec(tok_per_sec)}",
-        ),
-    ]
-    if context_usage is not None:
-        if context_usage.percent is not None:
-            pct = round(context_usage.percent)
-            ctx_style = "class:status.accent" if pct >= 75 else "class:status"
-            parts.append((ctx_style, f" · ctx {pct}%"))
-        else:
-            parts.append(("class:status", f" · ctx {context_usage.used} tok"))
-    if not auto_scroll:
-        if lines_below > 0:
-            parts.append(
-                ("class:status.accent", f" · [scrolled ↓{lines_below} · Ctrl+G]")
-            )
-        else:
-            parts.append(("class:status.accent", " · [scrolled]"))
+    parts: StyleAndTextTuples = []
+    remaining = width
+
+    def add(text: str, accent: bool = False) -> None:
+        nonlocal remaining
+        value = (" · " if parts else " ") + text
+        size = get_cwidth(value)
+        if size <= remaining:
+            parts.append(("class:status.accent" if accent else "class:status", value))
+            remaining -= size
+
     if leader_active:
-        parts.append(
-            (
-                "class:status.accent",
-                " · [Ctrl+X] m model · l sessions · n new · y copy · d tools · c compact · h help · q quit",
-            )
+        add("[Ctrl+X]", True)
+        for hint in (
+            "m model",
+            "l sessions",
+            "d latest",
+            "D all",
+            "n new",
+            "y copy",
+            "h help",
+            "q quit",
+        ):
+            add(hint)
+        return parts
+    add(
+        activity_label
+        if get_cwidth(activity_label) < width
+        else activity_label.split(" (Ctrl")[0],
+        True,
+    )
+    if not auto_scroll:
+        add(f"[scrolled ↓{lines_below} · Ctrl+G]", True)
+    if status_note:
+        add(status_note, True)
+    if focused:
+        for hint in ("Enter toggle", "Ctrl+F full", "Ctrl+R raw", "Esc back"):
+            add(hint)
+    elif activity_label == "idle":
+        add("Ctrl+P commands")
+    if total_collapsible_tools and not focused:
+        add("Ctrl+O latest")
+        add("Alt+↑↓ tools")
+    if context_usage is not None:
+        pct = context_usage.percent
+        add(
+            f"ctx ~{pct:.0f}%" if pct is not None else f"ctx ~{context_usage.used} tok",
+            pct is not None and pct >= 75,
         )
-    elif status_note:
-        parts.append(("class:status", f" · {status_note}"))
-    else:
-        tool_hint = ""
-        if total_collapsible_tools > 0:
-            if collapsed_tools > 0:
-                tool_hint = f" · click/Ctrl+O expand ({collapsed_tools})"
-            else:
-                tool_hint = " · click/Ctrl+O collapse"
-        parts.append(
-            (
-                "class:status",
-                f"{tool_hint} · Ctrl+X m models · Ctrl+X l sessions · Ctrl+X y copy · Ctrl+X h help",
-            )
-        )
+    if total_tokens:
+        add(f"{total_tokens:,} session tokens")
+    if activity_label == "idle" and not focused:
+        add("Ctrl+X m models")
+        add("Ctrl+X l sessions")
     return parts

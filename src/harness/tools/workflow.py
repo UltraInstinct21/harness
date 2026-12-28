@@ -73,7 +73,7 @@ def make_todo_write_tool(
 ) -> Tool:
     stored: list[TodoItem] = []
 
-    def _handle(args: TodoWriteArgs) -> str:
+    async def _handle(args: TodoWriteArgs) -> str:
         items = list(args.todos)
         stored[:] = items
         if on_update is not None:
@@ -82,7 +82,7 @@ def make_todo_write_tool(
 
     return Tool(
         name="todo_write",
-        description="Replace the session task checklist to track multi-step work.",
+        description="Replace the session task checklist to track multi-step work. Call this tool directly with the full list whenever a task starts or finishes. Keep IDs stable. Send an empty list to clear.",
         args_model=TodoWriteArgs,
         handler=_handle,
     )

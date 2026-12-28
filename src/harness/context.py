@@ -87,8 +87,28 @@ def estimate(text: str) -> int:
     return (len(text.encode("utf-8")) + 2) // 3
 
 
+def _history_message(state: AgentState, index: int) -> Message | None:
+    if index not in state.cancelled:
+        return state.messages[index]
+    # Retain a valid user/assistant exchange for tools that ran before cancellation.
+    if (
+        index + 1 < len(state.messages)
+        and state.messages[index + 1].role == "assistant"
+    ):
+        return Message.user(
+            "This request was cancelled. The following tool results record prior work. "
+            "Do not continue the cancelled request."
+        )
+    return None
+
+
+def _context_json(message: Message) -> str:
+    # Local timing and diagnostic previews are only for the transcript.
+    return message.model_dump_json(exclude={"content": {"__all__": {"details"}}})
+
+
 def cost(message: Message) -> int:
-    return 4 + estimate(message.model_dump_json())
+    return 4 + estimate(_context_json(message))
 
 
 def clip(text: str, size: int) -> str:
@@ -110,7 +130,7 @@ def summarize(messages: list[Message], limit: int) -> str:
             if isinstance(block, ToolCallBlock):
                 lines.append(f"{block.name}: {clip(str(block.arguments), 200)}")
             elif isinstance(block, ToolResultBlock):
-                status = "failed" if block.is_error else "result"
+                status = "failed" if block.failed else "result"
                 lines.append(f"{status}: {clip(block.content, 200)}")
     return clip("\n".join(lines), limit)
 
@@ -180,7 +200,11 @@ class ContextBuilder:
         return message.model_copy(update={"content": blocks})
 
     def active(self, state: AgentState) -> list[Message]:
-        messages = [self.bounded(m) for m in state.messages[state.compacted_count :]]
+        messages = [
+            self.bounded(m)
+            for i in range(state.compacted_count, len(state.messages))
+            if (m := _history_message(state, i)) is not None
+        ]
         if state.summary:
             messages.insert(
                 0,
@@ -240,7 +264,10 @@ class ContextBuilder:
         cut = len(state.messages)
         target = int(budget * self.config.compact_target) if budget is not None else 0
         for i in range(len(state.messages) - 1, start - 1, -1):
-            recent += cost(self.bounded(state.messages[i]))
+            message = _history_message(state, i)
+            if message is None:
+                continue
+            recent += cost(self.bounded(message))
             if state.messages[i].role == "tool":
                 continue
             if budget is not None and cut < len(state.messages) and recent > target:
@@ -256,7 +283,9 @@ class ContextBuilder:
             return False
 
         suffix = self.overhead + sum(
-            cost(self.bounded(m)) for m in state.messages[cut:]
+            cost(self.bounded(m))
+            for i in range(cut, len(state.messages))
+            if (m := _history_message(state, i)) is not None
         )
         if budget is not None:
             max_summary_chars = max(6000, int(budget * 0.25) * 3)
@@ -265,7 +294,13 @@ class ContextBuilder:
             limit = max(64, min(6000, max(64, used - suffix) * 2))
 
         # Reuse the prior digest so repeated compaction only inspects the new prefix.
-        prefix = state.messages[start:cut]
+        prefix = [
+            m
+            for i in range(start, cut)
+            if (m := _history_message(state, i)) is not None
+        ]
+        if not prefix:
+            return False
         summary = clip(
             (state.summary + "\n" if state.summary else "") + summarize(prefix, limit),
             limit,
@@ -305,7 +340,7 @@ class ContextBuilder:
         source = self.active(
             replace(state, messages=state.messages[: candidate.compacted_count])
         )
-        message = Message.user("\n".join(m.model_dump_json() for m in source))
+        message = Message.user("\n".join(_context_json(m) for m in source))
         output = min(1024, self.reserve) if self.reserve is not None else 1024
         if (
             self.window is not None

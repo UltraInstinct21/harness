@@ -1,5 +1,5 @@
 import inspect
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from types import TracebackType
 from typing import Self
 
@@ -25,7 +25,7 @@ class FakeProvider:
     def name(self) -> str:
         return "fake"
 
-    async def stream(self, request: ModelRequest) -> AsyncIterator[StreamEvent]:
+    async def stream(self, request: ModelRequest) -> AsyncGenerator[StreamEvent]:
         yield TextDeltaEvent(text=f"hello from {request.model}")
 
     async def aclose(self) -> None:
@@ -74,7 +74,7 @@ def test_missing_member_does_not_satisfy_protocol() -> None:
     class MissingClose:
         name = "incomplete"
 
-        async def stream(self, request: ModelRequest) -> AsyncIterator[StreamEvent]:
+        async def stream(self, request: ModelRequest) -> AsyncGenerator[StreamEvent]:
             yield TextDeltaEvent(text="hi")
 
         async def __aenter__(self) -> Self:
@@ -88,7 +88,7 @@ def test_missing_member_does_not_satisfy_protocol() -> None:
         ) -> None: ...
 
     class MissingName:
-        async def stream(self, request: ModelRequest) -> AsyncIterator[StreamEvent]:
+        async def stream(self, request: ModelRequest) -> AsyncGenerator[StreamEvent]:
             yield TextDeltaEvent(text="hi")
 
         async def aclose(self) -> None: ...
@@ -110,7 +110,7 @@ def test_missing_member_does_not_satisfy_protocol() -> None:
 
 def test_stream_is_plain_def_returning_async_iterator() -> None:
     # Async-generator implementations are plain `def` at the protocol level;
-    # `async def stream(...) -> AsyncIterator[T]` would be a coroutine.
+    # `async def stream(...) -> AsyncGenerator[T]` would be a coroutine.
     assert not inspect.iscoroutinefunction(ModelProvider.stream)
     assert not inspect.isasyncgenfunction(ModelProvider.stream)
     assert inspect.iscoroutinefunction(ModelProvider.aclose)
@@ -167,5 +167,4 @@ def test_metadata_provider_is_optional() -> None:
 
 
 def test_model_provider_cannot_be_instantiated() -> None:
-    with pytest.raises(TypeError):
-        ModelProvider()  # type: ignore[abstract]
+    pytest.raises(TypeError, ModelProvider)

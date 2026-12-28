@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import AsyncGenerator
 from pathlib import Path
-from types import TracebackType
-from typing import Self
 
+import pytest
 from prompt_toolkit.document import Document
 from prompt_toolkit.formatted_text.utils import fragment_list_to_text
 from prompt_toolkit.layout.mouse_handlers import MouseHandlers
@@ -38,57 +36,24 @@ from harness.tools import ToolRegistry
 from harness.types import (
     Message,
     MessageEndEvent,
-    ModelRequest,
-    StreamEvent,
     TextDeltaEvent,
     ToolCallBlock,
     ToolResultBlock,
 )
-
-
-class _ScriptedProvider:
-    def __init__(self, turns: list[list[StreamEvent] | Exception]) -> None:
-        self._turns = list(turns)
-        self.requests: list[ModelRequest] = []
-
-    @property
-    def name(self) -> str:
-        return "scripted"
-
-    async def stream(self, request: ModelRequest) -> AsyncGenerator[StreamEvent]:
-        self.requests.append(request)
-        step = self._turns.pop(0)
-        if isinstance(step, Exception):
-            raise step
-        for event in step:
-            yield event
-
-    async def aclose(self) -> None:
-        return None
-
-    async def __aenter__(self) -> Self:
-        return self
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: TracebackType | None,
-    ) -> None:
-        await self.aclose()
+from tests.providers import ScriptedProvider
 
 
 def _make_tui(
     tmp_path: Path,
     *,
-    provider: _ScriptedProvider | None = None,
+    provider: ScriptedProvider | None = None,
     state: AgentState | None = None,
     context_window: int | None = 4000,
     max_transcript_lines: int = 10_000,
     max_transcript_blocks: int = 2_000,
 ) -> HarnessTUI:
     return HarnessTUI(
-        provider=provider or _ScriptedProvider([]),
+        provider=provider or ScriptedProvider(),
         provider_name="openrouter",
         model_id="test-model",
         runtime=LocalRuntime(tmp_path),
@@ -167,7 +132,7 @@ def test_incremental_markdown_preserves_fenced_code_and_indented_continuations()
 
 
 async def test_streaming_preview_renders_in_background_thread(
-    tmp_path: Path, monkeypatch: object
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tui = _make_tui(tmp_path)
     main_thread_id = threading.get_ident()
@@ -181,7 +146,7 @@ async def test_streaming_preview_renders_in_background_thread(
         worker_threads.append(threading.get_ident())
         return original_worker(*args, **kwargs)
 
-    monkeypatch.setattr(tui_mod, "_render_segments_worker", spy_worker)  # type: ignore[attr-defined]
+    monkeypatch.setattr(tui_mod, "_render_segments_worker", spy_worker)
     try:
         # First delta renders on leading edge; second delta schedules off-loop worker
         tui._handle_event(AgentTextDeltaEvent(run_id="r", turn=1, text="hello"))
@@ -359,7 +324,7 @@ def test_activity_states_elapsed_time_and_context_usage(tmp_path: Path) -> None:
 
 async def test_agent_emits_retry_and_compaction_events() -> None:
     # RetryScheduledEvent emitted before retrying a retryable error
-    provider = _ScriptedProvider(
+    provider = ScriptedProvider(
         [
             RateLimitError("rate limited", retry_after=0.0),
             [TextDeltaEvent(text="ok"), MessageEndEvent(finish_reason="stop")],
@@ -376,7 +341,7 @@ async def test_agent_emits_retry_and_compaction_events() -> None:
     assert retries[0].delay_seconds == 0.0
 
     # ContextCompactedEvent emitted when ContextBuilder auto-compacts
-    provider2 = _ScriptedProvider(
+    provider2 = ScriptedProvider(
         [[TextDeltaEvent(text="done"), MessageEndEvent(finish_reason="stop")]]
     )
     long_state = AgentState(
@@ -456,7 +421,7 @@ def test_collapsible_tool_outputs_toggle_latest_all_and_by_line(
 
         # Both start collapsed by default
         assert tui._transcript.collapsible_tool_counts() == (2, 2)
-        assert "Ctrl+O expand" in tui._transcript.text
+        assert "Ctrl+O latest" in fragment_list_to_text(tui._get_status_text())
         assert "output line 20" not in tui._transcript.text
         assert "new_val = 2" not in tui._transcript.text
 

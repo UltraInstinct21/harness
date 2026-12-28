@@ -69,18 +69,24 @@ async def test_tool_spec_and_sync_async_invoke() -> None:
     assert spec.name == "add"
     assert spec.description == "Add two integers"
     assert spec.input_schema["type"] == "object"
-    assert set(spec.input_schema["required"]) == {"a", "b"}  # type: ignore[arg-type]
+    required = spec.input_schema["required"]
+    assert isinstance(required, list) and set(required) == {"a", "b"}
 
     assert await sync_tool.invoke({"a": 2, "b": 3}) == "5"
     assert json.loads(await async_tool.invoke({"a": 2, "b": 3})) == {"sum": 5}
 
 
+@pytest.mark.parametrize("invalid_model", [dict, str])
+def test_tool_rejects_non_pydantic_models(invalid_model) -> None:
+    with pytest.raises(TypeError, match="BaseModel"):
+        Tool(
+            name="ok", description="", args_model=invalid_model, handler=lambda _: None
+        )
+
+
 def test_tool_post_init_validation() -> None:
     with pytest.raises(ValueError, match="Invalid tool name"):
         Tool(name="bad name!", description="", args_model=EmptyArgs, handler=lambda _: None)
-
-    with pytest.raises(TypeError, match="BaseModel"):
-        Tool(name="ok", description="", args_model=dict, handler=lambda _: None)  # type: ignore[arg-type]
 
     with pytest.raises(ValueError, match="timeout"):
         Tool(
