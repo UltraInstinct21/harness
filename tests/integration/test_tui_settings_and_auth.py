@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import importlib
 import os
 import stat
+import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
 from rath_cli.auth import AuthStore
-from rath_cli.cli.app import resolve_provider_and_model
+from rath_cli.cli.app import app, resolve_provider_and_model
 from rath_cli.cli.sessions import Conversation
 from rath_cli.cli.tui import HarnessTUI
 from rath_cli.cli.tui_dialogs import InputDialog, PickerDialog
@@ -17,6 +21,7 @@ from rath_cli.config import load_config
 from rath_cli.runtime import LocalRuntime
 from rath_cli.session import JsonlSessionStore
 from rath_cli.tools import ToolRegistry, register_builtin_tools
+from rath_cli.types import MessageEndEvent, TextDeltaEvent
 from tests.fixtures.providers import ScriptedProvider
 
 
@@ -193,3 +198,224 @@ def test_tui_llama_cpp_base_url_in_settings_and_connect(
     assert tui._llama_cpp_base_url() is None
     reloaded2 = load_config(user_config_path=cfg_path, env={}).config
     assert "llama_cpp" not in reloaded2.providers or reloaded2.providers["llama_cpp"].base_url is None
+
+
+def test_first_run_cli_launches_tui_without_model_or_key_and_uses_cwd_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project_dir = tmp_path / "my-project"
+    project_dir.mkdir()
+    monkeypatch.chdir(project_dir)
+
+    for var in (
+        "MODEL_ID",
+        "PROVIDER",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "OPENROUTER_API_KEY",
+        "OPENCODE_ZEN_API_KEY",
+        "RATH_CONFIG",
+        "HARNESS_CONFIG",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("RATH_AUTH_FILE", str(tmp_path / "xdg" / "rath" / "auth.json"))
+    monkeypatch.setenv("RATH_SESSION_DIR", str(tmp_path / "sessions"))
+
+    captured: list[HarnessTUI] = []
+
+    async def _fake_run(self: HarnessTUI) -> int:
+        captured.append(self)
+        return 0
+
+    cli_app = importlib.import_module("rath_cli.cli.app")
+    monkeypatch.setattr(cli_app.HarnessTUI, "run", _fake_run)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+    runner = CliRunner()
+    result = runner.invoke(app, [])
+    assert result.exit_code == 0, result.output
+    assert len(captured) == 1
+
+    tui = captured[0]
+    assert tui._is_model_configured() is False
+    assert tui._initial_setup == "connect"
+    assert tui._persist_model_selection is True
+    assert tui._runtime.workspace_root == project_dir.resolve()
+    assert tui._ctx.conversation is not None
+    assert tui._ctx.conversation.workspace == str(project_dir.resolve())
+
+
+def test_first_run_cli_positional_workspace_and_existing_key_opens_model_picker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project_dir = tmp_path / "other-project"
+    project_dir.mkdir()
+    monkeypatch.chdir(tmp_path)
+
+    for var in (
+        "MODEL_ID",
+        "PROVIDER",
+        "ANTHROPIC_API_KEY",
+        "OPENROUTER_API_KEY",
+        "OPENCODE_ZEN_API_KEY",
+        "RATH_CONFIG",
+        "HARNESS_CONFIG",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-existing-env-key-1234")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("RATH_AUTH_FILE", str(tmp_path / "xdg" / "rath" / "auth.json"))
+    monkeypatch.setenv("RATH_SESSION_DIR", str(tmp_path / "sessions"))
+
+    captured: list[HarnessTUI] = []
+
+    async def _fake_run(self: HarnessTUI) -> int:
+        captured.append(self)
+        return 0
+
+    cli_app = importlib.import_module("rath_cli.cli.app")
+    monkeypatch.setattr(cli_app.HarnessTUI, "run", _fake_run)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+    runner = CliRunner()
+    result = runner.invoke(app, [str(project_dir)])
+    assert result.exit_code == 0, result.output
+    assert len(captured) == 1
+
+    tui = captured[0]
+    assert tui._initial_setup == "model"
+    assert tui._runtime.workspace_root == project_dir.resolve()
+    assert "openai" in tui._ctx.available_providers
+
+
+async def test_first_run_tui_setup_connect_to_model_persists_and_anchors_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for var in (
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "OPENROUTER_API_KEY",
+        "OPENCODE_ZEN_API_KEY",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    ws = tmp_path / "workspace-repo"
+    ws.mkdir()
+    cfg_path = tmp_path / "config.toml"
+    auth_store = AuthStore(tmp_path / "auth.json")
+    runtime = LocalRuntime(ws)
+    tools = register_builtin_tools(ToolRegistry(), runtime)
+    store = JsonlSessionStore.for_workspace(ws, base_dir=tmp_path / "sessions")
+    conv = Conversation(store, ws)
+    created_provider = ScriptedProvider(
+        [[TextDeltaEvent(text="workspace checked"), MessageEndEvent(finish_reason="stop")]]
+    )
+
+    def _factory_builder(prov_name: str, prov_key: str) -> Any:
+        def _make() -> ScriptedProvider:
+            return created_provider
+
+        return _make
+
+    tui = HarnessTUI(
+        provider=None,
+        provider_name="",
+        model_id="",
+        initial_setup="connect",
+        persist_model_selection=True,
+        runtime=runtime,
+        tools=tools,
+        permission_mode="workspace",
+        conversation=conv,
+        user_config_path=cfg_path,
+        auth_store=auth_store,
+        provider_factories={"opencode_zen_free": lambda: ScriptedProvider([])},
+        provider_factory_builder=_factory_builder,
+    )
+
+    # Header indicates setup is needed rather than showing a broken "/"
+    header_text = "".join(frag[1] for frag in tui._get_header_text())
+    assert "setup required" in header_text
+    assert ws.name in header_text
+
+    # Trying to send a prompt before setup preserves draft & opens /connect
+    tui._input_buffer.text = "list workspace files"
+    tui._submit_input()
+    assert tui._input_buffer.text == "list workspace files"
+    assert isinstance(tui._active_dialog, PickerDialog)
+    assert "Connect" in tui._active_dialog.title
+
+    # Connect OpenAI with masked key -> automatically transitions to Model Picker
+    tui._on_connect_provider_selected("openai")
+    assert isinstance(tui._active_dialog, InputDialog)
+    assert tui._active_dialog.secret is True
+    tui._active_dialog.input_buffer.text = "sk-first-run-openai-5678"
+    assert tui._active_dialog.confirm() is True
+
+    assert isinstance(tui._active_dialog, PickerDialog)
+    assert "Select Model" in tui._active_dialog.title
+    tui._active_dialog.filter_buffer.text = "gpt-4o"
+    assert tui._active_dialog.confirm() is True
+
+    assert tui._is_model_configured() is True
+    assert tui._ctx.provider_name == "openai"
+    assert tui._ctx.model_id == "gpt-4o"
+
+    # Saved automatically as defaults in user config.toml
+    reloaded = load_config(user_config_path=cfg_path, env={}).config
+    assert reloaded.defaults.provider == "openai"
+    assert reloaded.defaults.model == "gpt-4o"
+
+    # Agent system prompt anchors this session to the active workspace directory
+    effective_system = tui._config().system
+    assert effective_system is not None
+    assert str(ws.resolve()) in effective_system
+    assert "default workspace" in effective_system.lower()
+
+    # Running a turn now works immediately with the newly connected provider
+    await tui._run_agent_turn("list workspace files")
+    assert len(created_provider.requests) == 1
+    assert created_provider.requests[0].model == "gpt-4o"
+    assert created_provider.requests[0].system is not None
+    assert str(ws.resolve()) in created_provider.requests[0].system
+    await tui._stack.aclose()
+
+
+def test_first_run_keyless_provider_opens_model_picker_without_asking_for_key(
+    tmp_path: Path,
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    cfg_path = tmp_path / "config.toml"
+    runtime = LocalRuntime(ws)
+    tools = register_builtin_tools(ToolRegistry(), runtime)
+    tui = HarnessTUI(
+        provider=None,
+        provider_name="",
+        model_id="",
+        initial_setup="connect",
+        persist_model_selection=True,
+        runtime=runtime,
+        tools=tools,
+        permission_mode="workspace",
+        user_config_path=cfg_path,
+        auth_store=AuthStore(tmp_path / "auth.json"),
+        provider_factories={"opencode_zen_free": lambda: ScriptedProvider([])},
+    )
+
+    tui._on_connect_provider_selected("opencode_zen_free")
+    assert isinstance(tui._active_dialog, PickerDialog)
+    assert tui._active_dialog.confirm() is True  # "Select a model for opencode_zen_free"
+
+    assert isinstance(tui._active_dialog, PickerDialog)
+    assert "Select Model" in tui._active_dialog.title
+    assert tui._active_dialog.confirm() is True
+
+    assert tui._ctx.provider_name == "opencode_zen_free"
+    assert tui._ctx.model_id != ""
+    reloaded = load_config(user_config_path=cfg_path, env={}).config
+    assert reloaded.defaults.provider == "opencode_zen_free"
+    assert reloaded.defaults.model == tui._ctx.model_id

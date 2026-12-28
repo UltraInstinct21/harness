@@ -6,14 +6,20 @@ import sys
 from collections.abc import Mapping
 from functools import partial
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import typer
 from dotenv import load_dotenv
 from pydantic import SecretStr, ValidationError
 from rich.text import Text
 
-from rath_cli.agent import Agent, AgentConfig, AgentState, ExecutionBudget
+from rath_cli.agent import (
+    Agent,
+    AgentConfig,
+    AgentState,
+    ExecutionBudget,
+    build_session_system_prompt,
+)
 from rath_cli.auth import (
     KEYLESS_PROVIDERS,
     PROVIDER_API_KEY_ENV,
@@ -81,7 +87,8 @@ def resolve_provider_and_model(
     raw_model = (model_arg or env.get("MODEL_ID") or "").strip()
     if not raw_model:
         raise ValueError(
-            "No model specified. Pass --model <model> or set MODEL_ID in your .env file."
+            "No model specified. Run 'rath' interactively to configure via /connect and /model, "
+            "pass --model <model>, or set MODEL_ID in your .env file."
         )
 
     explicit_provider = (provider_arg or "").strip().lower()
@@ -195,6 +202,12 @@ def _provider_config(
 
 @app.command()
 def cli(
+    directory: Annotated[
+        Path | None,
+        typer.Argument(
+            help="Optional workspace directory for this session (defaults to current working directory).",
+        ),
+    ] = None,
     continue_session: Annotated[
         bool, typer.Option("--continue", help="Resume the latest workspace session.")
     ] = False,
@@ -391,7 +404,6 @@ def cli(
     user_env_file = user_config_path.parent / ".env"
     if user_env_file.is_file() and not user_env_file.is_symlink():
         load_dotenv(user_env_file, override=False)
-    load_dotenv(override=False)
     auth_store = AuthStore(
         default_auth_path(os.environ),
         fallback_path=legacy_auth_path(os.environ),
@@ -442,7 +454,20 @@ def cli(
         )
         raise typer.Exit(code=EXIT_ERROR)
 
-    workspace_path = (workspace or Path.cwd()).resolve()
+    if (
+        directory is not None
+        and workspace is not None
+        and directory.expanduser().resolve() != workspace.expanduser().resolve()
+    ):
+        renderer.render_error(
+            "Pass either a positional workspace directory or --workspace, not two different paths."
+        )
+        raise typer.Exit(code=EXIT_ERROR)
+
+    workspace_path = (workspace or directory or Path.cwd()).expanduser().resolve()
+    workspace_env_file = workspace_path / ".env"
+    if workspace_env_file.is_file() and not workspace_env_file.is_symlink():
+        load_dotenv(workspace_env_file, override=False)
 
     cli_overrides: dict[str, Any] = {}
     defaults_override: dict[str, Any] = {}
@@ -528,6 +553,14 @@ def cli(
         secrets=all_secrets,
         base_dir=sessions_dir,
     )
+    # Support piped stdin as automatic headless mode when -p is omitted.
+    headless_prompt = prompt
+    if headless_prompt is None and not sys.stdin.isatty():
+        piped = sys.stdin.read().strip()
+        if piped:
+            headless_prompt = piped
+    is_interactive = headless_prompt is None
+
     try:
         if continue_session and session is not None:
             raise SessionError("Choose either --continue or --session.")
@@ -540,44 +573,49 @@ def cli(
         )
         conversation = Conversation(store, workspace_path, tree)
         state = tree.resume() if tree else AgentState()
-        saved = conversation.model
-        effective_model = model
-        effective_provider = provider
-        if saved and not effective_model:
-            effective_model = saved.model
-            effective_provider = effective_provider or saved.provider
-        elif (
-            saved
-            and effective_model
-            and not effective_provider
-            and "/" not in effective_model
-        ):
-            effective_provider = saved.provider
-        if effective_model is None:
-            effective_model = cfg.defaults.model
-        if effective_provider is None:
-            effective_provider = cfg.defaults.provider
+    except (ValueError, OSError) as exc:
+        renderer.render_error(str(exc))
+        raise typer.Exit(code=EXIT_ERROR) from exc
+
+    saved = conversation.model
+    effective_model = model
+    effective_provider = provider
+    if saved and not effective_model:
+        effective_model = saved.model
+        effective_provider = effective_provider or saved.provider
+    elif (
+        saved
+        and effective_model
+        and not effective_provider
+        and "/" not in effective_model
+    ):
+        effective_provider = saved.provider
+    if effective_model is None:
+        effective_model = cfg.defaults.model
+    if effective_provider is None:
+        effective_provider = cfg.defaults.provider
+
+    if provider is not None and provider.strip().lower() not in _API_KEY_ENV:
+        supported = ", ".join(sorted(_API_KEY_ENV))
+        renderer.render_error(
+            f"Unknown provider {provider.strip().lower()!r}. Supported providers: {supported}"
+        )
+        raise typer.Exit(code=EXIT_ERROR)
+
+    provider_name = ""
+    model_id = ""
+    api_key = ""
+    model_provider: Any = None
+    initial_setup: Literal["connect", "model"] | None = None
+
+    registry = create_default_registry()
+    try:
         provider_name, model_id, api_key = resolve_provider_and_model(
             model_arg=effective_model,
             provider_arg=effective_provider,
             env=os.environ,
             auth_store=auth_store,
         )
-    except (ValueError, OSError) as exc:
-        renderer.render_error(str(exc))
-        raise typer.Exit(code=EXIT_ERROR) from exc
-
-    try:
-        runtime = LocalRuntime(
-            workspace_path, allow_outside_workspace=allow_outside_workspace
-        )
-        instructions = project_instructions(workspace_path)
-    except (ValueError, OSError) as exc:
-        renderer.render_error(str(exc))
-        raise typer.Exit(code=EXIT_ERROR) from exc
-
-    registry = create_default_registry()
-    try:
         model_provider = registry.create(
             _provider_config(
                 provider_name,
@@ -589,6 +627,36 @@ def cli(
             )
         )
     except ValueError as exc:
+        if not is_interactive:
+            renderer.render_error(str(exc))
+            raise typer.Exit(code=EXIT_ERROR) from exc
+        provider_name = ""
+        model_id = ""
+        api_key = ""
+        model_provider = None
+        has_keyed_provider = any(
+            bool(resolve_api_key(name, env=os.environ, auth_store=auth_store)[0])
+            for name in _API_KEY_ENV
+            if name not in _KEYLESS_PROVIDERS
+        )
+        requested_prov = (effective_provider or "").strip().lower()
+        requested_ready = bool(
+            requested_prov in _API_KEY_ENV
+            and (
+                requested_prov in _KEYLESS_PROVIDERS
+                or resolve_api_key(requested_prov, env=os.environ, auth_store=auth_store)[0]
+            )
+        )
+        initial_setup = (
+            "model" if (has_keyed_provider or requested_ready) else "connect"
+        )
+
+    try:
+        runtime = LocalRuntime(
+            workspace_path, allow_outside_workspace=allow_outside_workspace
+        )
+        instructions = project_instructions(workspace_path)
+    except (ValueError, OSError) as exc:
         renderer.render_error(str(exc))
         raise typer.Exit(code=EXIT_ERROR) from exc
 
@@ -637,13 +705,6 @@ def cli(
 
     mcp_manager = McpManager()
 
-    # Support piped stdin as automatic headless mode when -p is omitted.
-    headless_prompt = prompt
-    if headless_prompt is None and not sys.stdin.isatty():
-        piped = sys.stdin.read().strip()
-        if piped:
-            headless_prompt = piped
-
     # Configure structured logging: NEVER write to stderr in interactive TUI mode.
     configure_logging(
         level=cfg.logging.level,
@@ -653,13 +714,18 @@ def cli(
     )
 
     if headless_prompt is not None:
+        assert model_provider is not None
         for warning in loaded.warnings:
             renderer.err_console.print(Text(f"  warning: {warning}", style="status.warn"))
 
         async def _run_once() -> int:
             try:
                 if cfg.mcp_servers:
-                    infos = await mcp_manager.connect_all(cfg.mcp_servers, tools)
+                    infos = await mcp_manager.connect_all(
+                        cfg.mcp_servers,
+                        tools,
+                        default_cwd=workspace_path,
+                    )
                     for info in infos:
                         if info.error:
                             renderer.err_console.print(
@@ -677,7 +743,9 @@ def cli(
                     provider=model_provider,
                     config=AgentConfig(
                         model=model_id,
-                        system=resolved_system,
+                        system=build_session_system_prompt(
+                            workspace_path, resolved_system
+                        ),
                         project_instructions=instructions,
                         skill_instructions=tuple(
                             s.render_prompt_block()
@@ -782,6 +850,8 @@ def cli(
         provider=model_provider,
         provider_name=provider_name,
         model_id=model_id,
+        initial_setup=initial_setup,
+        persist_model_selection=True,
         runtime=runtime,
         tools=tools,
         permission_mode=mode,
@@ -798,7 +868,11 @@ def cli(
     async def _run_tui() -> int:
         try:
             if cfg.mcp_servers:
-                infos = await mcp_manager.connect_all(cfg.mcp_servers, tools)
+                infos = await mcp_manager.connect_all(
+                    cfg.mcp_servers,
+                    tools,
+                    default_cwd=workspace_path,
+                )
                 for info in infos:
                     if info.error:
                         tui._append_info(

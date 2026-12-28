@@ -9,7 +9,7 @@ from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AsyncExitStack, aclosing
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from prompt_toolkit.application import Application
 from prompt_toolkit.buffer import Buffer
@@ -56,8 +56,10 @@ from rath_cli.agent import (
     ToolExecutionStartedEvent,
     TurnStartedEvent,
     UsageUpdatedEvent,
+    build_session_system_prompt,
 )
 from rath_cli.auth import (
+    KEYLESS_PROVIDERS,
     PROVIDER_API_KEY_ENV,
     AuthStore,
     default_auth_path,
@@ -232,9 +234,11 @@ class HarnessTUI:
     def __init__(
         self,
         *,
-        provider: ModelProvider,
-        provider_name: str,
-        model_id: str,
+        provider: ModelProvider | None = None,
+        provider_name: str = "",
+        model_id: str = "",
+        initial_setup: Literal["connect", "model"] | None = None,
+        persist_model_selection: bool = False,
         runtime: LocalRuntime,
         tools: ToolRegistry,
         permission_mode: PermissionMode,
@@ -277,10 +281,16 @@ class HarnessTUI:
         max_transcript_lines: int = MAX_TRANSCRIPT_LINES,
         max_transcript_blocks: int = MAX_TRANSCRIPT_BLOCKS,
     ) -> None:
-        self._providers = {provider_name: provider}
+        self._providers: dict[str, ModelProvider] = (
+            {provider_name: provider}
+            if provider is not None and provider_name
+            else {}
+        )
         self._provider_factories: dict[str, Callable[[], ModelProvider]] = dict(
             provider_factories or {}
         )
+        self._initial_setup = initial_setup
+        self._persist_model_selection = persist_model_selection
         self._provider_factory_builder = provider_factory_builder
         self._user_config_path = (
             user_config_path
@@ -323,7 +333,9 @@ class HarnessTUI:
             state=state or AgentState(),
             conversation=conversation,
             context_builder=self._context_builder,
-            available_providers=frozenset({provider_name, *self._provider_factories}),
+            available_providers=frozenset(
+                p for p in ({provider_name, *self._provider_factories}) if p
+            ),
             policy=PermissionPolicy(
                 mode=permission_mode,
                 tool_overrides=self._tool_overrides,
@@ -464,7 +476,29 @@ class HarnessTUI:
             pass
         return self._transcript.rendered_width
 
+    def _is_model_configured(self) -> bool:
+        prov = self._ctx.provider_name
+        return bool(
+            prov
+            and self._ctx.model_id
+            and (prov in self._providers or prov in self._provider_factories)
+        )
+
+    def _has_keyed_provider(self) -> bool:
+        return any(
+            p not in KEYLESS_PROVIDERS for p in self._ctx.available_providers
+        )
+
+    def _open_setup_dialog(self) -> None:
+        if self._has_keyed_provider():
+            self._open_model_dialog()
+        else:
+            self._open_connect_dialog()
+
     def _refresh_context_usage(self) -> None:
+        if not self._is_model_configured():
+            self._context_usage = None
+            return
         try:
             self._context_usage = self._context_builder().usage(self._ctx.state)
         except ContextError, ValueError, TypeError:
@@ -515,6 +549,11 @@ class HarnessTUI:
         self._append_info(
             f"workspace: {self._runtime.workspace_root}  ·  type /help for commands"
         )
+        if not self._is_model_configured():
+            self._append_info(
+                "No model configured yet · use /connect (Ctrl+X k) to connect a provider "
+                "and /model (Ctrl+X m) to select a model."
+            )
 
     def _restore_transcript(self) -> None:
         self._cancel_pending_renders()
@@ -1071,10 +1110,20 @@ class HarnessTUI:
         if model_id in self._ctx.recent_models:
             self._ctx.recent_models.remove(model_id)
         self._ctx.recent_models.insert(0, model_id)
+        saved_note = ""
+        if self._persist_model_selection:
+            try:
+                save_user_config_updates(
+                    {"defaults": {"provider": provider_name, "model": model_id}},
+                    user_config_path=self._user_config_path,
+                )
+                saved_note = " (saved as default)"
+            except (ValueError, OSError, ValidationError):
+                pass
         self._refresh_context_usage()
-        self._append_info(f"switched model to {provider_name}/{model_id}")
+        self._append_info(f"switched model to {provider_name}/{model_id}{saved_note}")
 
-    def _open_model_dialog(self) -> None:
+    def _open_model_dialog(self, *, preferred_provider: str | None = None) -> None:
         if self._is_busy():
             self._status_note = "Draft saved · busy"
             self._invalidate()
@@ -1084,6 +1133,7 @@ class HarnessTUI:
             current_model=self._ctx.model_id,
             available_providers=self._ctx.available_providers,
             recent_models=self._ctx.recent_models,
+            preferred_provider=preferred_provider,
         )
         dialog = PickerDialog(
             title="Select Model & Provider",
@@ -1257,7 +1307,16 @@ class HarnessTUI:
         except (ValueError, OSError, ValidationError) as exc:
             return str(exc)
 
-        if key == "defaults.system":
+        if key == "defaults.provider" and value is not None:
+            prov_str = str(value)
+            if prov_str in self._ctx.available_providers:
+                self._ctx.provider_name = prov_str
+        elif key == "defaults.model" and value is not None:
+            model_str = str(value)
+            self._ctx.model_id = model_str
+            if model_str not in self._ctx.recent_models:
+                self._ctx.recent_models.insert(0, model_str)
+        elif key == "defaults.system":
             self._system = value
         elif key == "defaults.request_timeout":
             self._request_timeout = value
@@ -1587,6 +1646,12 @@ class HarnessTUI:
             current_url = self._llama_cpp_base_url() or "default (127.0.0.1:8080)"
             actions = [
                 PickerOption(
+                    value="select_model",
+                    label="Select a model for llama_cpp",
+                    group="llama_cpp",
+                    meta="open model picker",
+                ),
+                PickerOption(
                     value="base_url",
                     label="Set llama.cpp base URL",
                     group="llama_cpp",
@@ -1618,7 +1683,9 @@ class HarnessTUI:
                 )
 
             def _handle_llama_action(action: str) -> None:
-                if action == "base_url":
+                if action == "select_model":
+                    self._open_model_dialog(preferred_provider="llama_cpp")
+                elif action == "base_url":
                     self._open_llama_cpp_base_url_input(
                         on_back=lambda: self._open_connect_dialog(
                             focus_provider="llama_cpp"
@@ -1643,25 +1710,101 @@ class HarnessTUI:
             )
             return
 
-        if provider_name in saved:
-            masked = mask_secret(saved[provider_name])
+        if provider_name in KEYLESS_PROVIDERS:
             actions = [
                 PickerOption(
-                    value="update",
-                    label=f"Update API key for {provider_name}",
-                    group=f"{provider_name} (saved: {masked})",
-                    meta="masked input",
+                    value="select_model",
+                    label=f"Select a model for {provider_name}",
+                    group=f"{provider_name} (keyless)",
+                    meta="open model picker",
                 ),
                 PickerOption(
-                    value="remove",
-                    label=f"Remove saved key for {provider_name}",
-                    group=f"{provider_name} (saved: {masked})",
-                    meta="delete from auth.json",
+                    value="update",
+                    label=(
+                        f"Update optional API key for {provider_name}"
+                        if provider_name in saved
+                        else f"Add optional API key for {provider_name}"
+                    ),
+                    group=f"{provider_name} (keyless)",
+                    meta=(
+                        f"saved ({mask_secret(saved[provider_name])})"
+                        if provider_name in saved
+                        else "optional"
+                    ),
                 ),
             ]
+            if provider_name in saved:
+                actions.append(
+                    PickerOption(
+                        value="remove",
+                        label=f"Remove saved key for {provider_name}",
+                        group=f"{provider_name} (keyless)",
+                        meta="delete from auth.json",
+                    )
+                )
+
+            def _handle_keyless_action(action: str) -> None:
+                if action == "select_model":
+                    self._open_model_dialog(preferred_provider=provider_name)
+                elif action == "update":
+                    self._open_api_key_input(provider_name)
+                else:
+                    self._remove_provider_api_key(provider_name)
+
+            self._open_dialog(
+                PickerDialog(
+                    title=f"Configure {provider_name}",
+                    options=actions,
+                    on_select=_handle_keyless_action,
+                    on_cancel=lambda: self._open_connect_dialog(
+                        focus_provider=provider_name
+                    ),
+                    on_invalidate=self._invalidate,
+                    footer_hint="↑/↓ move · Enter select · Esc back",
+                )
+            )
+            return
+
+        resolved_key, key_source = resolve_api_key(
+            provider_name, env=os.environ, auth_store=self._auth_store
+        )
+        if provider_name in saved or key_source == "env":
+            masked = mask_secret(saved.get(provider_name) or resolved_key)
+            status_tag = (
+                f"saved: {masked}" if provider_name in saved else f"env: {masked}"
+            )
+            actions = [
+                PickerOption(
+                    value="select_model",
+                    label=f"Select a model for {provider_name}",
+                    group=f"{provider_name} ({status_tag})",
+                    meta="open model picker",
+                ),
+                PickerOption(
+                    value="update",
+                    label=(
+                        f"Update API key for {provider_name}"
+                        if provider_name in saved
+                        else f"Save API key for {provider_name}"
+                    ),
+                    group=f"{provider_name} ({status_tag})",
+                    meta="masked input",
+                ),
+            ]
+            if provider_name in saved:
+                actions.append(
+                    PickerOption(
+                        value="remove",
+                        label=f"Remove saved key for {provider_name}",
+                        group=f"{provider_name} ({status_tag})",
+                        meta="delete from auth.json",
+                    )
+                )
 
             def _handle_action(action: str) -> None:
-                if action == "update":
+                if action == "select_model":
+                    self._open_model_dialog(preferred_provider=provider_name)
+                elif action == "update":
                     self._open_api_key_input(provider_name)
                 else:
                     self._remove_provider_api_key(provider_name)
@@ -1716,7 +1859,10 @@ class HarnessTUI:
             self._append_info(
                 f"Saved API key for {provider_name} ({masked}) in {self._auth_store.path} (0600)."
             )
-            self._open_connect_dialog(focus_provider=provider_name)
+            if not self._is_model_configured():
+                self._open_model_dialog(preferred_provider=provider_name)
+            else:
+                self._open_connect_dialog(focus_provider=provider_name)
             return None
 
         self._open_dialog(
@@ -1939,7 +2085,9 @@ class HarnessTUI:
     def _config(self) -> AgentConfig:
         return AgentConfig(
             model=self._ctx.model_id,
-            system=self._system,
+            system=build_session_system_prompt(
+                self._runtime.workspace_root, self._system
+            ),
             project_instructions=self._project,
             skill_instructions=tuple(
                 s.render_prompt_block() for s in self._ctx.active_skills.values()
@@ -1971,7 +2119,13 @@ class HarnessTUI:
 
     def _current_provider(self) -> ModelProvider:
         name = self._ctx.provider_name
+        if not name:
+            raise RuntimeError("No provider configured yet. Use /connect and /model.")
         if name not in self._providers:
+            if name not in self._provider_factories:
+                raise RuntimeError(
+                    f"Provider {name!r} is not configured. Use /connect to add credentials."
+                )
             provider = self._provider_factories[name]()
             self._stack.push_async_callback(provider.aclose)
             self._providers[name] = provider
@@ -2092,6 +2246,12 @@ class HarnessTUI:
         self._scroll.auto_scroll = True
 
         if prompt.lower() == "/compact llm" and not self._storage_failed:
+            if not self._is_model_configured():
+                self._append_info(
+                    "Connect a provider and select a model first (/connect · /model)."
+                )
+                self._open_setup_dialog()
+                return
             self._turn_task = asyncio.create_task(self._compact_with_model())
             self._invalidate()
             return
@@ -2173,6 +2333,17 @@ class HarnessTUI:
         if self._storage_failed:
             self._status_note = "storage error · /resume or /new"
             self._invalidate()
+            return
+
+        if not self._is_model_configured():
+            self._input_buffer.set_document(
+                Document(raw, cursor_position=len(raw)),
+                bypass_readonly=True,
+            )
+            self._append_info(
+                "Connect a provider and select a model first (/connect · /model)."
+            )
+            self._open_setup_dialog()
             return
 
         # 4. Regular user prompt -> launch async agent turn
@@ -2783,11 +2954,19 @@ class HarnessTUI:
 
     async def run(self) -> int:
         try:
-            async with self._stack, self._providers[self._ctx.provider_name]:
-                provider = self._providers[self._ctx.provider_name]
-                if self._window is None and isinstance(provider, ContextWindowProbe):
-                    await provider.probe_context_window(self._ctx.model_id)
-                    self._refresh_context_usage()
+            async with self._stack:
+                initial_provider = self._providers.get(self._ctx.provider_name)
+                if initial_provider is not None:
+                    self._stack.push_async_callback(initial_provider.aclose)
+                    if self._window is None and isinstance(
+                        initial_provider, ContextWindowProbe
+                    ):
+                        await initial_provider.probe_context_window(self._ctx.model_id)
+                        self._refresh_context_usage()
+                if self._initial_setup == "connect" and not self._is_model_configured():
+                    self._open_connect_dialog()
+                elif self._initial_setup == "model" and not self._is_model_configured():
+                    self._open_model_dialog()
                 result = await self._app.run_async()
                 if self._turn_task is not None and not self._turn_task.done():
                     self._turn_task.cancel()

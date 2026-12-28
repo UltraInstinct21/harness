@@ -11,6 +11,7 @@ import re
 from collections.abc import Mapping
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, TextIO
 
 from mcp import ClientSession, StdioServerParameters
@@ -186,6 +187,7 @@ class McpManager:
         registry: ToolRegistry,
         *,
         default_timeout: float = 30.0,
+        default_cwd: Path | str | None = None,
         errlog: TextIO | None = None,
     ) -> McpServerInfo:
         """Spawn a stdio MCP server, run initialize, discover tools, and register them."""
@@ -200,11 +202,16 @@ class McpManager:
             else:
                 target_errlog = server_stack.enter_context(_open_devnull())
 
+            effective_cwd = (
+                config.cwd
+                if config.cwd is not None
+                else (str(default_cwd) if default_cwd is not None else None)
+            )
             params = StdioServerParameters(
                 command=config.command,
                 args=list(config.args),
                 env=sanitize_mcp_env(config.env),
-                cwd=config.cwd,
+                cwd=effective_cwd,
             )
             read_stream, write_stream = await server_stack.enter_async_context(
                 stdio_client(params, errlog=target_errlog)
@@ -333,6 +340,7 @@ class McpManager:
         registry: ToolRegistry,
         *,
         default_timeout: float = 30.0,
+        default_cwd: Path | str | None = None,
         errlog: TextIO | None = None,
     ) -> list[McpServerInfo]:
         """Connect all enabled MCP servers, isolating per-server startup failures."""
@@ -346,6 +354,7 @@ class McpManager:
                     cfg,
                     registry,
                     default_timeout=default_timeout,
+                    default_cwd=default_cwd,
                     errlog=errlog,
                 )
             except Exception as exc:  # noqa: BLE001 — isolate failing MCP server startup

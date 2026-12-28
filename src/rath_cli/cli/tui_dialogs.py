@@ -717,16 +717,23 @@ def build_model_picker_options(
     current_model: str,
     available_providers: Iterable[str],
     recent_models: Sequence[str],
+    preferred_provider: str | None = None,
     all_providers: Sequence[str] = tuple(PROVIDER_MODEL_PRESETS.keys()),
 ) -> list[PickerOption]:
     """Build grouped ``(provider, model_id)`` options for the model/provider modal."""
-    configured = set(available_providers)
-    configured.add(current_provider)
+    configured = {p for p in available_providers if p}
+    if current_provider:
+        configured.add(current_provider)
 
-    # Order: active provider first, then other configured providers, then unconfigured.
+    # Order: preferred/active provider first, then other configured providers, then unconfigured.
     ordered_providers: list[str] = []
-    for name in [current_provider, *sorted(configured), *all_providers]:
-        if name not in ordered_providers:
+    for name in [
+        *([preferred_provider] if preferred_provider else []),
+        *([current_provider] if current_provider else []),
+        *sorted(configured),
+        *all_providers,
+    ]:
+        if name and name not in ordered_providers:
             ordered_providers.append(name)
 
     options: list[PickerOption] = []
@@ -789,10 +796,13 @@ def build_custom_model_option(
     cleaned = query.strip()
     if not cleaned:
         return None
-    configured = set(available_providers)
-    configured.add(current_provider)
+    configured = {p for p in available_providers if p}
+    if current_provider:
+        configured.add(current_provider)
+    if not configured:
+        return None
 
-    provider = current_provider
+    provider = current_provider or min(configured)
     model_id = cleaned
     if "/" in cleaned:
         prefix, rest = cleaned.split("/", 1)

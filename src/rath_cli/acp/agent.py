@@ -162,7 +162,7 @@ class HarnessAcpAgent:
             agent_info=acp_schema.Implementation(
                 name="rath",
                 title="Rath Coding Agent",
-                version="0.1.0",
+                version="0.1.1",
             ),
         )
 

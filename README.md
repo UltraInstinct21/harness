@@ -20,24 +20,23 @@ Install [uv](https://docs.astral.sh/uv/) (Python 3.14 or later), then install Ra
 # Install globally via uv (exposes `rath`, `rath-acp`, and `rath-zen-proxy`)
 uv tool install rath-cli
 
+# Launch in any project directory — that directory becomes the default workspace for the session
+cd /path/to/your/project
+rath
+
 # Or clone for local development
 git clone https://github.com/UltraInstinct21/rath-cli.git
 cd rath-cli
 uv sync
 ```
 
-Provide API credentials via shell environment variables (`export OPENAI_API_KEY=...`), an explicit `--env-file`, or interactively inside the TUI via **`/connect`** (`Ctrl+X k`), which saves masked keys privately (`0600`) to `~/.config/rath/auth.json`. Generic defaults (provider, model, permissions, `llama_cpp` base URL, budgets, compaction, retries, and log level) can be edited and persisted directly inside the TUI via **`/settings`** (`Ctrl+X s`).
+On first run, `rath` opens directly in the interactive TUI with no CLI flags or `.env` setup required: connect a provider via **`/connect`** (`Ctrl+X k`, saving masked keys privately with `0600` permissions to `~/.config/rath/auth.json`), pick a model via **`/model`** (`Ctrl+X m`, automatically saved as your default), and adjust any other settings via **`/settings`** (`Ctrl+X s`). Shell environment variables (`export OPENAI_API_KEY=...`) and `--env-file` are also supported.
 
-Start with a read-only question, then open the interactive terminal to review proposed changes.
+You can also pass a target workspace directory directly (`rath /path/to/project` or `rath --workspace PATH`), start with a read-only question, or pipe a prompt in headless JSONL mode:
 
 ```bash
 rath --permission-mode read_only -p "Where are tool calls validated?"
 rath --permission-mode ask
-```
-
-Use `--workspace PATH` to work in another project. For automation, pipe a prompt to stdin and read one event per line from stdout.
-
-```bash
 echo "Find the tests for session replay" | rath --output jsonl --permission-mode read_only --max-turns 6
 ```
 

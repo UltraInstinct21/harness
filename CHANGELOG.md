@@ -2,6 +2,13 @@
 
 All notable changes to **Rath** (`rath-cli`) are documented in this file.
 
+## [0.1.1] - 2026-12-29
+
+### Changed
+- **TUI-first initial setup:** Running `rath` interactively now launches directly into the TUI even when no model, provider, or API key is configured yet—automatically opening `/connect` (or `/model` if credentials already exist), advancing straight from saving an API key to model selection, letting keyless providers (`opencode_zen_free`, `llama_cpp`) pick models without an API key prompt, and saving the selected default provider & model to `~/.config/rath/config.toml`.
+- **Workspace-anchored sessions:** Running `rath` in any directory (or passing `rath /path/to/project` / `--workspace`) sets that directory as the default workspace across tools, session storage, MCP servers, `.env` loading, and the agent's session system prompt.
+- **Live `/settings` sync:** Editing `defaults.provider` or `defaults.model` in `/settings` now updates the active TUI session immediately in addition to persisting to `config.toml`.
+
 ## [0.1.0] - 2026-12-29
 
 Initial open-source release of **Rath** (`rath-cli` / `rath_cli`) covering Stages 0–15:

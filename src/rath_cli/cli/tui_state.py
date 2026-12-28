@@ -312,10 +312,15 @@ def format_header_text(
     permission_mode: str,
     workspace_name: str,
 ) -> StyleAndTextTuples:
+    model_label = (
+        f"{provider_name}/{model_id}"
+        if provider_name and model_id
+        else "setup required (/connect · /model)"
+    )
     return [
         ("class:header.accent", " Rath "),
         ("class:header.muted", " · "),
-        ("class:header", f"{provider_name}/{model_id}"),
+        ("class:header", model_label),
         ("class:header.muted", " · "),
         ("class:header", permission_mode),
         ("class:header.muted", f" · {workspace_name}"),
@@ -350,6 +355,8 @@ def format_status_text(
         add("[Ctrl+X]", True)
         for hint in (
             "m model",
+            "k connect",
+            "s settings",
             "l sessions",
             "d latest",
             "D all",

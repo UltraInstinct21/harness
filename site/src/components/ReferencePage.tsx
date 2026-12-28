@@ -7,8 +7,12 @@ import { CodeBlock } from "./CodeBlock";
 const CLI_USAGE_SNIPPET = `# Install Rath globally (exposes \`rath\`, \`rath-acp\`, and \`rath-zen-proxy\`)
 uv tool install rath-cli
 
-# Launch interactive TUI (use /connect for masked API keys, /settings for config)
-rath --workspace .
+# Launch in any project directory — sets it as the default workspace and opens TUI setup on first run
+cd /path/to/your/project
+rath
+
+# Or target another workspace directly
+rath /path/to/another/project
 
 # Run one prompt headlessly with text stdout / diagnostic stderr
 rath -p "Summarize pyproject.toml" --permission-mode read_only
@@ -64,11 +68,14 @@ export function ReferencePage({ theme }: { theme: "light" | "dark" }) {
       <h1 className="page-title">Run and inspect Rath</h1>
       <p>
         Install <code>rath-cli</code> with <code>uv tool install rath-cli</code>{" "}
-        (Python 3.14+). Add provider keys via shell env vars or interactively
-        inside the TUI with <code>/connect</code> (saved privately as{" "}
-        <code>0600</code> in <code>~/.config/rath/auth.json</code>), and edit
-        defaults or the <code>llama_cpp</code> base URL via{" "}
-        <code>/settings</code>. Live model requests may incur charges.
+        (Python 3.14+), then run <code>rath</code> inside any project directory.
+        The current directory becomes the default workspace for the session, and
+        first-run setup happens directly inside the TUI via{" "}
+        <code>/connect</code> (masked keys saved privately as{" "}
+        <code>0600</code> in <code>~/.config/rath/auth.json</code>),{" "}
+        <code>/model</code> (persisted as your default), and{" "}
+        <code>/settings</code> (including the <code>llama_cpp</code> base URL).
+        Live model requests may incur charges.
       </p>
       <p>
         To try the test suite offline, run <code>uv run pytest -q</code>. The

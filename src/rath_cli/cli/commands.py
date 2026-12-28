@@ -360,6 +360,11 @@ def handle_slash_command(
         return True
 
     if cmd in ("/context", "/compact"):
+        if not ctx.provider_name or not ctx.model_id:
+            renderer.render_error(
+                "No model configured yet. Use /connect and /model first."
+            )
+            return True
         if not ctx.context_builder:
             renderer.render_error("Context settings unavailable.")
             return True
@@ -404,7 +409,12 @@ def handle_slash_command(
 
     if cmd == "/model":
         if not arg:
-            renderer.render_info(f"active model: {ctx.provider_name}/{ctx.model_id}")
+            if not ctx.provider_name or not ctx.model_id:
+                renderer.render_info(
+                    "No model configured yet. Use /connect and /model to select one."
+                )
+            else:
+                renderer.render_info(f"active model: {ctx.provider_name}/{ctx.model_id}")
             return True
         next_provider = ctx.provider_name
         next_model = arg
@@ -418,6 +428,11 @@ def handle_slash_command(
             ):
                 next_provider = prefix_lower
                 next_model = rest.strip()
+        if not next_provider:
+            renderer.render_error(
+                "No provider active yet. Use /connect and /model, or pass /model <provider>/<model>."
+            )
+            return True
         if ctx.conversation and ctx.conversation.session_id:
             try:
                 ctx.conversation.prepare(ctx.state, next_provider, next_model)

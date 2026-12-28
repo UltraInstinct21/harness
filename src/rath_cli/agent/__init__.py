@@ -15,7 +15,10 @@ from rath_cli.agent.events import (
     UsageUpdatedEvent,
 )
 from rath_cli.agent.loop import SAFE_PARALLEL_TOOLS, Agent, compute_retry_delay
-from rath_cli.agent.prompts import DEFAULT_CODING_SYSTEM_PROMPT
+from rath_cli.agent.prompts import (
+    DEFAULT_CODING_SYSTEM_PROMPT,
+    build_session_system_prompt,
+)
 from rath_cli.agent.state import AgentConfig, AgentState, ExecutionBudget, RunStatus
 
 __all__ = [
@@ -40,5 +43,6 @@ __all__ = [
     "ToolExecutionStartedEvent",
     "TurnStartedEvent",
     "UsageUpdatedEvent",
+    "build_session_system_prompt",
     "compute_retry_delay",
 ]
