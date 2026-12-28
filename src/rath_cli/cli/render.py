@@ -138,7 +138,7 @@ class TerminalRenderer:
         permission_mode: str,
     ) -> None:
         header = Text()
-        header.append("rath", style="accent")
+        header.append("Rath", style="accent")
         header.append("  ·  ", style="muted")
         header.append(f"{provider}/{model}", style="primary")
         header.append("  ·  ", style="muted")

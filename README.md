@@ -1,8 +1,14 @@
-# Rath (रथ)
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="site/public/brand/rath-white.svg">
+    <source media="(prefers-color-scheme: light)" srcset="site/public/brand/rath.svg">
+    <img src="https://ultrainstinct21.github.io/rath-cli/brand/rath.png" width="170" alt="Rath">
+  </picture>
+</h1>
 
 **You steer. Intelligence drives.**
 
-Rath is an open-source, provider-agnostic coding agent harness built in Python. Run it interactively in your terminal (`rath`), drive it from scripts in headless JSONL mode, embed `rath_cli` as a Python library, or connect editors over ACP (`rath-acp`).
+Rath (रथ) is an open-source, provider-agnostic coding agent harness built in Python. Run it interactively in your terminal (`rath`), drive it from scripts in headless JSONL mode, embed `rath_cli` as a Python library, or connect editors over ACP (`rath-acp`).
 
 [Interactive course](https://ultrainstinct21.github.io/rath-cli/) · [CLI and tool reference](https://ultrainstinct21.github.io/rath-cli/#/reference) · [Architecture](https://ultrainstinct21.github.io/rath-cli/#/architecture) · [Development notes](docs/)
 
@@ -236,58 +242,6 @@ flowchart TD
 The CLI reads project guidance from the workspace root’s `AGENTS.md`. Before each model turn, Harness budgets for instructions, tools and the reply. With a known window, it starts compacting above 85% of the input budget and targets 65% for recent exchanges and fixed overhead. Library callers can tune these ratios with `AgentConfig.compact_threshold` and `AgentConfig.compact_target`. If the window is unknown, automatic compaction pauses. The full branch stays on disk.
 
 [Stage 9](docs/dev-notes-9.md) introduced context management. [Stage 10](docs/dev-notes-10.md) adds configuration, retry diagnostics and usage accounting. The [16-lesson course](https://ultrainstinct21.github.io/rath-cli/#/guide/chapter-0-first-stream) walks through the implementation from the first streamed reply.
-
-### Intended architecture and cloud roadmap
-
-```mermaid
-flowchart TD
-    subgraph APPS["Application Consumers"]
-        CLI_I["Interactive TUI (Implemented)"]
-        CLI_H["Headless JSONL CLI (Implemented)"]
-        ACP["ACP Adapter (stdio)"]
-        WEB["Cloud API + Web Frontend (Planned - Phase 2/3)"]
-    end
-
-    subgraph HARNESS["Core Agent Harness"]
-        LOOP["Agent Loop + Budgets + Retries (Implemented)"]
-        SESS["Session Store & Branching Tree (Implemented)"]
-        CTX["Context Builder & Compaction (Implemented)"]
-        CFG["Layered TOML Config & Logging (Implemented)"]
-        HOOKS["Hooks & Skills Loader (Implemented)"]
-        CLI_I --> SESS
-        CLI_H --> SESS
-        LOOP --> CTX
-        LOOP --> CFG
-        LOOP --> HOOKS
-    end
-
-    subgraph PROVIDERS["Model Layer"]
-        P_CUR["OpenAI / OpenRouter / Anthropic<br/>llama.cpp / OpenCode Zen (Implemented)"]
-        P_FUT["Ollama (Planned)"]
-    end
-
-    subgraph EXECUTION["Tool & Runtime Layer"]
-        T_CUR["Built-in Coding Tools + Permissions (Implemented)"]
-        MCP["MCP Client Tools (stdio)"]
-        R_LOC["LocalRuntime (Implemented)"]
-        R_CLD["Sandboxed Container / Remote Runtime (Planned - Phase 2)"]
-        T_CUR --> R_LOC
-        T_CUR --> R_CLD
-    end
-
-    CLI_I --> LOOP
-    CLI_H --> LOOP
-    ACP --> LOOP
-    WEB --> LOOP
-    SESS ~~~ P_CUR
-    CTX ~~~ P_FUT
-    CFG ~~~ T_CUR
-    HOOKS ~~~ MCP
-    LOOP --> P_CUR
-    LOOP --> P_FUT
-    LOOP --> T_CUR
-    LOOP --> MCP
-```
 
 ## Development & Contributing
 

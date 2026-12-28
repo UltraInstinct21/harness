@@ -70,6 +70,7 @@ export function App() {
     const saved = window.localStorage.getItem("harness-site-theme");
     return saved === "dark" ? "dark" : "light";
   });
+  const logoSuffix = theme === "dark" ? "-white" : "";
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -121,10 +122,12 @@ export function App() {
               navigate("#/overview");
             }}
           >
-            <span className="brand-mark" aria-hidden="true">
-              r
-            </span>
-            <span>rath</span>
+            <img
+              src={`./brand/rath${logoSuffix}.svg`}
+              alt="Rath"
+              width="68"
+              height="24"
+            />
           </a>
 
           <nav className="site-nav" aria-label="Primary">
@@ -214,7 +217,15 @@ export function App() {
 
       <footer className="site-footer">
         <div className="site-footer-inner">
-          <span>Rath · You steer. Intelligence drives.</span>
+          <span className="footer-brand">
+            <img
+              src={`./brand/rath-mark${logoSuffix}.svg`}
+              alt="Rath"
+              width="24"
+              height="24"
+            />
+            You steer. Intelligence drives.
+          </span>
           <span className="mono">
             <a href={REPO_URL} target="_blank" rel="noreferrer">
               UltraInstinct21/rath-cli

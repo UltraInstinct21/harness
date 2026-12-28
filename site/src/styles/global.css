@@ -169,28 +169,9 @@ td code,
 }
 
 .brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 9px;
-  text-decoration: none;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  font-size: 0.96rem;
-  color: var(--ink);
+  display: flex;
+  padding: 6px 0;
   flex-shrink: 0;
-}
-
-.brand-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border: 1px solid var(--ink);
-  border-radius: var(--radius-sm);
-  font-family: var(--font-mono);
-  font-size: 0.76rem;
-  font-weight: 600;
 }
 
 .site-nav {
@@ -1412,6 +1393,12 @@ td code,
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+}
+
+.footer-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 /* Responsive */

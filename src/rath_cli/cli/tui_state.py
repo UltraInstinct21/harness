@@ -313,7 +313,7 @@ def format_header_text(
     workspace_name: str,
 ) -> StyleAndTextTuples:
     return [
-        ("class:header.accent", " rath "),
+        ("class:header.accent", " Rath "),
         ("class:header.muted", " · "),
         ("class:header", f"{provider_name}/{model_id}"),
         ("class:header.muted", " · "),
