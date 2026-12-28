@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import io
-import json
 from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -14,12 +13,12 @@ from prompt_toolkit.formatted_text import ANSI, StyleAndTextTuples, to_formatted
 from prompt_toolkit.formatted_text.utils import fragment_list_to_text, split_lines
 from prompt_toolkit.layout.controls import UIContent, UIControl
 from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
-from rich import box
-from rich.console import Console, Group, RenderableType
-from rich.panel import Panel
+from rich.console import Console
+from rich.padding import Padding
 from rich.text import Text
 
-from harness.cli.render import TerminalRenderer, _format_tool_args, render_to_ansi
+from harness.cli.render import TerminalRenderer, render_to_ansi
+from harness.cli.review import numbered_patch, raw_args
 from harness.cli.theme import MONOCHROME_THEME, sanitize_terminal_text
 from harness.cli.tui_clipboard import (
     SelectionPoint,
@@ -27,16 +26,12 @@ from harness.cli.tui_clipboard import (
     highlight_line_selection,
 )
 from harness.cli.tui_markdown import MarkdownSegment, render_markdown_segment
+from harness.tools.builtin import diff_counts
 from harness.types import ToolResultBlock
 
 DEFAULT_MAX_TRANSCRIPT_LINES = 10_000
 DEFAULT_MAX_TRANSCRIPT_BLOCKS = 2_000
 SYNC_REFLOW_BLOCK_LIMIT = 80
-
-TOOL_COLLAPSE_LINE_THRESHOLD = 4
-TOOL_COLLAPSE_CHAR_THRESHOLD = 240
-TOOL_EXPANDED_MAX_LINES = 200
-_TOOL_ERROR_PREVIEW_CHARS = 120
 
 
 def ansi_to_lines(ansi: str) -> list[StyleAndTextTuples]:
@@ -77,206 +72,14 @@ def capture_renderer(width: int) -> tuple[TerminalRenderer, io.StringIO]:
     )
 
 
-def _render_diff_lines(diff_output: str, *, max_lines: int) -> Text:
-    text = Text()
-    lines = sanitize_terminal_text(diff_output).splitlines()
-    shown = lines[:max_lines]
-    for idx, line in enumerate(shown):
-        if idx > 0:
-            text.append("\n")
-        if line.startswith(("+++", "---")):
-            text.append(line, style="diff.meta")
-        elif line.startswith("@@"):
-            text.append(line, style="diff.hunk")
-        elif line.startswith("+"):
-            text.append(line, style="diff.add")
-        elif line.startswith("-"):
-            text.append(line, style="diff.remove")
-        else:
-            text.append(line, style="secondary")
-    if len(lines) > max_lines:
-        text.append(
-            f"\n... ({len(lines) - max_lines} more diff lines)",
-            style="muted",
-        )
-    return text
-
-
-def _diff_stats(diff_body: str) -> str:
-    added = 0
-    removed = 0
-    for line in diff_body.splitlines():
-        if line.startswith(("+++", "---")):
-            continue
-        if line.startswith("+"):
-            added += 1
-        elif line.startswith("-"):
-            removed += 1
-    return f"+{added} -{removed}"
-
-
-def _render_plain_output(content: str, *, max_lines: int) -> Text:
-    lines = content.splitlines()
-    shown = lines[:max_lines]
-    text = Text("\n".join(shown), style="secondary")
-    if len(lines) > max_lines:
-        text.append(
-            f"\n... ({len(lines) - max_lines} more lines)",
-            style="muted",
-        )
-    return text
-
-
-def is_tool_output_collapsible(
-    tool_name: str,
-    result: ToolResultBlock,
-    *,
-    arguments: Mapping[str, object] | None = None,
-) -> bool:
-    """Return True when a tool execution has details that can expand/collapse."""
-    cleaned = sanitize_terminal_text(result.content).strip()
-    if cleaned:
-        return True
-    return bool(arguments)
-
-
 def _format_duration_ms(duration_ms: float | None) -> str:
     if duration_ms is None:
         return ""
+    if duration_ms < 1:
+        return " · <1ms"
     if duration_ms < 1000:
         return f" · {round(duration_ms)}ms"
     return f" · {duration_ms / 1000:.1f}s"
-
-
-def _render_tool_args_detail(arguments: Mapping[str, object]) -> Text:
-    try:
-        formatted = json.dumps(dict(arguments), indent=2, default=str)
-    except TypeError:
-        formatted = repr(dict(arguments))
-    cleaned = sanitize_terminal_text(formatted)
-    text = Text("args:\n", style="muted")
-    text.append(cleaned, style="tool.args")
-    return text
-
-
-def render_tool_result_ansi(
-    tool_name: str,
-    result: ToolResultBlock,
-    *,
-    width: int,
-    collapsed: bool,
-    collapsible: bool,
-    arguments: Mapping[str, object] | None = None,
-    duration_ms: float | None = None,
-) -> str:
-    """Render a tool execution block with click/Ctrl+O expand/collapse affordances."""
-    renderer, buf = capture_renderer(width)
-    console = renderer.console
-    cleaned = sanitize_terminal_text(result.content).strip()
-    lines = cleaned.splitlines() if cleaned else []
-    line_count = len(lines)
-    has_diff = tool_name == "edit_file" and "--- a/" in result.content
-    args_inline = _format_tool_args(dict(arguments)) if arguments else ""
-    dur_str = _format_duration_ms(duration_ms)
-
-    def _build_panel_body() -> RenderableType:
-        parts: list[RenderableType] = []
-        if arguments:
-            parts.append(_render_tool_args_detail(arguments))
-        if has_diff:
-            diff_body = result.content[result.content.find("--- a/") :]
-            parts.append(
-                _render_diff_lines(diff_body, max_lines=TOOL_EXPANDED_MAX_LINES)
-            )
-        elif cleaned:
-            parts.append(
-                _render_plain_output(cleaned, max_lines=TOOL_EXPANDED_MAX_LINES)
-            )
-        return Group(*parts) if len(parts) > 1 else parts[0]
-
-    if result.is_error:
-        header = Text("  × ", style="status.error")
-        header.append(f" {tool_name} ", style="status.error")
-        if args_inline:
-            header.append(f"({args_inline})", style="tool.args")
-        if dur_str:
-            header.append(dur_str, style="muted")
-        if collapsible and collapsed:
-            first_line = lines[0] if lines else ""
-            if len(first_line) > _TOOL_ERROR_PREVIEW_CHARS:
-                first_line = first_line[: _TOOL_ERROR_PREVIEW_CHARS - 3] + "..."
-            if first_line:
-                header.append(f"  {first_line}", style="secondary")
-            header.append(
-                f"  ▸ {line_count} lines · click/Ctrl+O expand",
-                style="muted",
-            )
-            console.print(header)
-            return buf.getvalue()
-
-        if not collapsible:
-            preview = cleaned
-            if len(preview) > 300:
-                preview = preview[:297] + "..."
-            header.append(f"  {preview}", style="secondary")
-            console.print(header)
-            return buf.getvalue()
-
-        header.append(f"  ▾ {line_count} lines · click/Ctrl+O collapse", style="muted")
-        console.print(header)
-        console.print(
-            Panel(
-                _build_panel_body(),
-                box=box.SIMPLE,
-                border_style="border",
-                padding=(0, 2),
-            )
-        )
-        return buf.getvalue()
-
-    # Non-error tool completion
-    header = Text("  ✓ ", style="status.ok")
-    header.append(tool_name, style="tool.name")
-    if args_inline:
-        header.append(f"({args_inline})", style="tool.args")
-    if dur_str:
-        header.append(dur_str, style="muted")
-    if collapsible and collapsed:
-        if has_diff:
-            diff_body = result.content[result.content.find("--- a/") :]
-            stats = _diff_stats(diff_body)
-            header.append(
-                f"  ▸ diff {stats} · {line_count} lines · click/Ctrl+O expand",
-                style="muted",
-            )
-        else:
-            first_line = next((ln.strip() for ln in lines if ln.strip()), "")
-            if len(first_line) > 52:
-                first_line = first_line[:49] + "..."
-            detail = f"{line_count} lines" if line_count else "details"
-            if first_line:
-                header.append(f"  ▸ {first_line}", style="muted")
-                header.append(f" ({detail} · click/Ctrl+O expand)", style="muted")
-            else:
-                header.append(f"  ▸ {detail} · click/Ctrl+O expand", style="muted")
-        console.print(header)
-        return buf.getvalue()
-
-    if collapsible:
-        detail = f"{line_count} lines" if line_count else "details"
-        header.append(f"  ▾ {detail} · click/Ctrl+O collapse", style="muted")
-    console.print(header)
-
-    if collapsible and (has_diff or cleaned or arguments):
-        console.print(
-            Panel(
-                _build_panel_body(),
-                box=box.SIMPLE,
-                border_style="border",
-                padding=(0, 2),
-            )
-        )
-    return buf.getvalue()
 
 
 @dataclass
@@ -319,25 +122,151 @@ class ToolOutputBlock(TranscriptBlock):
         self.arguments: dict[str, object] | None = (
             dict(arguments) if arguments is not None else None
         )
-        self.duration_ms = duration_ms
-        self.collapsible = is_tool_output_collapsible(
-            tool_name, result, arguments=self.arguments
-        )
-        self.collapsed = (
-            self.collapsible if collapsed is None else (collapsed and self.collapsible)
-        )
+        details = result.details
+        self.duration_ms = details.duration_ms if details else duration_ms
+        self.collapsible = bool(result.content or arguments)
+        self.group: list[ToolOutputBlock] = []
+        self.focused = False
+        self.collapsed = self.collapsible if collapsed is None else collapsed
         super().__init__(render_fn=self._render, reflowable=True)
 
-    def _render(self, width: int) -> str:
-        return render_tool_result_ansi(
-            self.tool_name,
-            self.result,
-            width=width,
-            collapsed=self.collapsed,
-            collapsible=self.collapsible,
-            arguments=self.arguments,
-            duration_ms=self.duration_ms,
+    @property
+    def exploration(self) -> bool:
+        return (
+            self.tool_name in ("read_file", "list_dir", "glob", "grep")
+            and not self.result.failed
         )
+
+    def header(self) -> Text:
+        result = self.result
+        details = result.details
+        args = self.arguments or {}
+        content = sanitize_terminal_text(result.content).strip()
+        failed = result.failed
+        target = args.get("path") or args.get("pattern") or args.get("source") or ""
+        preview = content.split("\n", 1)[0]
+        if self.tool_name == "shell" and not result.is_error:
+            target = "$ " + str(args.get("command", ""))
+            # Old session records only have the formatted command result.
+            status, _, output = content.partition("\n")
+            code = (
+                str(details.exit_code)
+                if details and details.exit_code is not None
+                else status.removeprefix("exit_code: ")
+            )
+            timed_out = bool(details and details.timed_out) or output.startswith(
+                "timed_out: true"
+            )
+            failed = timed_out or code != "0"
+            sample = (
+                details.stderr_preview
+                if details and failed and details.stderr_preview
+                else output
+            )
+            sample = next(
+                (
+                    ln
+                    for ln in sample.splitlines()
+                    if ln not in ("stdout:", "stderr:", "timed_out: true")
+                    and ln.strip()
+                ),
+                "",
+            )
+            preview = ("timeout" if timed_out else f"exit {code}") + "  " + sample
+        elif self.tool_name == "edit_file" and not failed and "--- a/" in content:
+            added, removed = (
+                (details.added, details.removed)
+                if details and details.added is not None
+                else diff_counts(content)
+            )
+            preview = f"+{added} −{removed}"
+        elif self.tool_name == "read_file" and not failed:
+            preview = (
+                preview.split("(lines ")[-1].removesuffix("):")
+                if "(lines " in preview
+                else ""
+            )
+        elif self.tool_name in ("grep", "glob") and not failed:
+            target = args.get("pattern", "")
+            preview = "  ".join(content.splitlines()[:2])
+        elif self.tool_name == "move_file":
+            target = f"{target} → {args.get('destination', '')}"
+        if self.group:
+            target = f"{len(self.group) + 1} calls"
+            preview = ", ".join(
+                str((b.arguments or {}).get("path") or b.tool_name)
+                for b in [self, *self.group][:4]
+            )
+        title = "Explored" if self.group else self.tool_name
+        header = Text("› " if self.focused else "  ", style="accent")
+        header.append(
+            ("× " if failed else "✓ ") + sanitize_terminal_text(title),
+            style="status.error" if failed else "tool.name",
+        )
+        if target:
+            label = " ".join(sanitize_terminal_text(str(target)).split())
+            header.append(
+                "  " + (label[:45] + "…" if len(label) > 46 else label), style="primary"
+            )
+        if preview:
+            label = " ".join(sanitize_terminal_text(preview).split())
+            header.append(
+                "  " + (label[:63] + "…" if len(label) > 64 else label),
+                style="secondary",
+            )
+        duration = self.duration_ms
+        for block in self.group:
+            if duration is None or block.duration_ms is None:
+                duration = None
+                break
+            duration += block.duration_ms
+        header.append(_format_duration_ms(duration), style="muted")
+        if self.collapsible:
+            header.append("  ▸" if self.collapsed else "  ▾", style="muted")
+        return header
+
+    def detail(self, *, raw: bool = False, inline: bool = False) -> Text:
+        body = Text()
+        for block in [self, *self.group]:
+            args = block.arguments or {}
+            if self.group:
+                body.append(
+                    sanitize_terminal_text(
+                        f"{block.tool_name}  {args.get('path', args.get('pattern', ''))}\n"
+                    ),
+                    style="accent",
+                )
+            if raw:
+                body.append_text(raw_args(args))
+                body.append("\n")
+            content = sanitize_terminal_text(block.result.content).rstrip("\n")
+            if block.tool_name == "shell":
+                body.append(
+                    "$ " + sanitize_terminal_text(str(args.get("command", ""))) + "\n",
+                    style="accent",
+                )
+            if block.tool_name == "edit_file" and "--- a/" in content and not raw:
+                content = content[content.index("--- a/") :]
+                body.append_text(numbered_patch(content))
+            else:
+                body.append(content, style="secondary")
+            body.append("\n")
+            if inline and (body.plain.count("\n") > 250 or len(body) > 16000):
+                lines = body.plain[:16000].splitlines()[:250]
+                return Text(
+                    "\n".join(lines) + "\n… Ctrl+F for all retained output",
+                    style="secondary",
+                )
+        body.rstrip()
+        return body
+
+    def _render(self, width: int) -> str:
+        renderer, buf = capture_renderer(width)
+        renderer.console.print(self.header())
+        if not self.collapsed and self.collapsible:
+            body = self.detail(inline=True)
+            renderer.console.print(Padding(body, (0, 0, 0, 4)))
+        return buf.getvalue()
 
     def toggle(self, width: int) -> bool:
         if not self.collapsible:
@@ -413,6 +342,8 @@ class TranscriptControl(UIControl):
         on_invalidate: Callable[[], None] | None = None,
         on_copy: Callable[[str], object] | None = None,
     ) -> None:
+        self.focused: ToolOutputBlock | None = None
+        self.on_focus: Callable[[int], None] | None = None
         self._blocks: deque[TranscriptBlock] = deque()
         self._trimmed_blocks: int = 0
         self._trim_notice_lines: list[StyleAndTextTuples] = []
@@ -470,6 +401,7 @@ class TranscriptControl(UIControl):
         self._selecting = False
 
     def clear(self) -> None:
+        self.focused = None
         self._blocks.clear()
         self._trimmed_blocks = 0
         self._trim_notice_lines.clear()
@@ -518,6 +450,8 @@ class TranscriptControl(UIControl):
             or len(self._blocks) > self._max_blocks
         ):
             oldest = self._blocks.popleft()
+            if self.focused is oldest:
+                self.focused = None
             removed_lines += len(oldest.lines)
             self._trimmed_blocks += 1
             removed_any = True
@@ -538,6 +472,20 @@ class TranscriptControl(UIControl):
 
     def append_block(self, block: TranscriptBlock) -> None:
         """Append a committed block right before any active streaming preview."""
+        previous = self._blocks[-1] if self._blocks else None
+        if (
+            isinstance(block, ToolOutputBlock)
+            and block.exploration
+            and isinstance(previous, ToolOutputBlock)
+            and previous.exploration
+            and previous.collapsed
+            and len(previous.group) < 15
+        ):
+            previous.group.append(block)
+            previous.rerender(self._rendered_width)
+            self._rebuild_flat_lines()
+            self._enforce_limits()
+            return
         lines = block.ensure_rendered(self._rendered_width)
         self._blocks.append(block)
         if lines:
@@ -582,20 +530,51 @@ class TranscriptControl(UIControl):
         if changed:
             self._rebuild_flat_lines()
             self._enforce_limits()
+        self.reveal_focus()
         return changed
 
+    def tools(self) -> list[ToolOutputBlock]:
+        return [
+            b for b in self._blocks if isinstance(b, ToolOutputBlock) and b.collapsible
+        ]
+
+    def reveal_focus(self) -> None:
+        if self.focused and self.on_focus:
+            row = len(self._trim_notice_lines)
+            for block in self._blocks:
+                if block is self.focused:
+                    self.on_focus(row)
+                    break
+                row += len(block.lines)
+
+    def focus_tool(self, tool: ToolOutputBlock | None, *, toggle: bool = False) -> None:
+        if self.focused and self.focused is not tool:
+            self.focused.focused = False
+            self.focused.rerender(self._rendered_width)
+        self.focused = tool
+        if tool:
+            tool.focused = True
+            if toggle:
+                tool.collapsed = not tool.collapsed
+            tool.rerender(self._rendered_width)
+        self._rebuild_flat_lines()
+        self._enforce_limits()
+        self.reveal_focus()
+
+    def move_focus(self, delta: int) -> None:
+        tools = self.tools()
+        if tools:
+            index = next(
+                (i for i, t in enumerate(tools) if t is self.focused),
+                len(tools) if delta < 0 else -1,
+            )
+            self.focus_tool(tools[max(0, min(index + delta, len(tools) - 1))])
+
     def toggle_latest_tool(self) -> bool:
-        """Toggle expand/collapse on the most recent collapsible tool result."""
-        for block in reversed(self._blocks):
-            if (
-                isinstance(block, ToolOutputBlock)
-                and block.collapsible
-                and block.toggle(self._rendered_width)
-            ):
-                self._rebuild_flat_lines()
-                self._enforce_limits()
-                return True
-        return False
+        tools = self.tools()
+        if tools:
+            self.focus_tool(tools[-1], toggle=True)
+        return bool(tools)
 
     def toggle_all_tools(self) -> bool:
         """Expand all collapsible tool results if any are collapsed; else collapse all."""
@@ -615,6 +594,7 @@ class TranscriptControl(UIControl):
         if changed:
             self._rebuild_flat_lines()
             self._enforce_limits()
+        self.reveal_focus()
         return changed
 
     def toggle_tool_at_line(self, line_index: int) -> bool:
@@ -625,13 +605,8 @@ class TranscriptControl(UIControl):
         for block in self._blocks:
             next_cursor = cursor + len(block.lines)
             if cursor <= line_index < next_cursor:
-                if (
-                    isinstance(block, ToolOutputBlock)
-                    and block.collapsible
-                    and block.toggle(self._rendered_width)
-                ):
-                    self._rebuild_flat_lines()
-                    self._enforce_limits()
+                if isinstance(block, ToolOutputBlock) and block.collapsible:
+                    self.focus_tool(block, toggle=True)
                     return True
                 return False
             cursor = next_cursor

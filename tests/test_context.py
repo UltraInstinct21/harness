@@ -1,3 +1,5 @@
+from collections.abc import AsyncGenerator
+
 import pytest
 from pydantic import ValidationError
 
@@ -18,23 +20,26 @@ from harness.types import (
     Message,
     MessageEndEvent,
     ModelMetadata,
+    ModelRequest,
+    StreamEvent,
     TextDeltaEvent,
     ToolCallBlock,
     ToolSpec,
     Usage,
     UsageEvent,
 )
+from tests.providers import StubProvider
 
 
-class Provider:
-    def __init__(self, answer="Remember constraint A"):
+class Provider(StubProvider):
+    def __init__(self, answer: str = "Remember constraint A") -> None:
         self.answer = answer
-        self.requests = []
+        self.requests: list[ModelRequest] = []
 
     def metadata(self, model):
         return ModelMetadata(model=model, provider="test", context_window=2000)
 
-    async def stream(self, request):
+    async def stream(self, request: ModelRequest) -> AsyncGenerator[StreamEvent]:
         self.requests.append(request)
         yield TextDeltaEvent(text=self.answer)
         yield UsageEvent(usage=Usage(total_tokens=11))
@@ -60,6 +65,7 @@ def test_instructions_and_accounting(tmp_path):
     file = tmp_path / "AGENTS.md"
     file.write_text("rules" * 2000)
     instructions = project_instructions(tmp_path)
+    assert instructions is not None
     assert instructions.endswith("[truncated]")
     nested = tmp_path / "nested"
     nested.mkdir()
@@ -167,6 +173,7 @@ async def test_tui_context_and_llm(tmp_path, monkeypatch):
     assert "Estimated input" in tui._transcript.text
     tui._input_buffer.text = "/compact llm"
     tui._submit_input()
+    assert tui._turn_task is not None
     await tui._turn_task
     assert state.summary == provider.answer and not provider.requests[0].tools
     assert state.total_usage.total_tokens == 11

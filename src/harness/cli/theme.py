@@ -1,7 +1,6 @@
 """Monochrome dark-mode styling and terminal sanitization helpers."""
 
 import re
-from typing import Any, ClassVar
 
 from prompt_toolkit.styles import Style as PromptStyle
 from pygments.style import Style as PygmentsStyle
@@ -16,8 +15,27 @@ from pygments.token import (
     String,
     Token,
 )
-from rich.syntax import PygmentsSyntaxTheme
 from rich.theme import Theme
+
+_CODE_STYLES = {
+    Token: "#e5e5e5",
+    Comment: "italic #6e6e6e",
+    Keyword: "bold #ffffff",
+    Keyword.Type: "#d4d4d4",
+    Name: "#e5e5e5",
+    Name.Function: "bold #f5f5f5",
+    Name.Class: "bold #ffffff",
+    Name.Decorator: "#a3a3a3",
+    Name.Builtin: "#d4d4d4",
+    String: "#bdbdbd",
+    Number: "#d4d4d4",
+    Operator: "#a3a3a3",
+    Punctuation: "#8a8a8a",
+    Generic.Heading: "bold #ffffff",
+    Generic.Subheading: "bold #d4d4d4",
+    Generic.Inserted: "#ffffff",
+    Generic.Deleted: "#737373",
+}
 
 
 class _MonochromeDarkPygmentsStyle(PygmentsStyle):
@@ -26,28 +44,10 @@ class _MonochromeDarkPygmentsStyle(PygmentsStyle):
     background_color = "#161616"
     default_style = "#e5e5e5"
 
-    styles: ClassVar[dict[Any, str]] = {
-        Token: "#e5e5e5",
-        Comment: "italic #6e6e6e",
-        Keyword: "bold #ffffff",
-        Keyword.Type: "#d4d4d4",
-        Name: "#e5e5e5",
-        Name.Function: "bold #f5f5f5",
-        Name.Class: "bold #ffffff",
-        Name.Decorator: "#a3a3a3",
-        Name.Builtin: "#d4d4d4",
-        String: "#bdbdbd",
-        Number: "#d4d4d4",
-        Operator: "#a3a3a3",
-        Punctuation: "#8a8a8a",
-        Generic.Heading: "bold #ffffff",
-        Generic.Subheading: "bold #d4d4d4",
-        Generic.Inserted: "#ffffff",
-        Generic.Deleted: "#737373",
-    }
+    styles = _CODE_STYLES
 
 
-MONOCHROME_CODE_THEME = PygmentsSyntaxTheme(_MonochromeDarkPygmentsStyle)
+MONOCHROME_CODE_THEME = "harness-monochrome"
 
 # Strictly shades of black, grey, and white for a clean dark-mode terminal UI.
 MONOCHROME_THEME = Theme(

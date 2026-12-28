@@ -1,8 +1,5 @@
 import asyncio
-from collections.abc import AsyncIterator
 from pathlib import Path
-from types import TracebackType
-from typing import Self
 
 from harness.agent import AgentState
 from harness.cli.tui import HarnessTUI
@@ -15,31 +12,8 @@ from harness.tools import (
     make_todo_write_tool,
     register_builtin_tools,
 )
-from harness.types import ModelRequest, StreamEvent, ToolCallBlock
-
-
-class _DummyProvider:
-    @property
-    def name(self) -> str:
-        return "dummy"
-
-    async def stream(self, request: ModelRequest) -> AsyncIterator[StreamEvent]:
-        if False:
-            yield  # pragma: no cover
-
-    async def aclose(self) -> None:
-        return None
-
-    async def __aenter__(self) -> Self:
-        return self
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: TracebackType | None,
-    ) -> None:
-        return None
+from harness.types import ToolCallBlock
+from tests.providers import ScriptedProvider
 
 
 async def test_todo_write_updates_state_and_validates_ids() -> None:
@@ -137,7 +111,7 @@ async def test_tui_interactive_ask_user_and_todo_binding(
     assert "ask_user" not in tools
 
     tui = HarnessTUI(
-        provider=_DummyProvider(),
+        provider=ScriptedProvider(name="dummy"),
         provider_name="dummy",
         model_id="test",
         runtime=rt,

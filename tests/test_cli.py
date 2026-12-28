@@ -1,10 +1,7 @@
 import asyncio
 import io
-from collections.abc import AsyncIterator
 from importlib import import_module
 from pathlib import Path
-from types import TracebackType
-from typing import Self
 
 import pytest
 from prompt_toolkit.buffer import Buffer
@@ -25,6 +22,7 @@ from harness.agent import (
     RunCancelledEvent,
     RunCompletedEvent,
     RunFailedEvent,
+    RunStartedEvent,
     ToolExecutionCompletedEvent,
     ToolExecutionStartedEvent,
 )
@@ -53,8 +51,6 @@ from harness.tools import ToolRegistry, register_builtin_tools
 from harness.types import (
     Message,
     MessageEndEvent,
-    ModelRequest,
-    StreamEvent,
     TextDeltaEvent,
     ToolCallBlock,
     ToolCallDeltaEvent,
@@ -64,38 +60,7 @@ from harness.types import (
     Usage,
     UsageEvent,
 )
-
-
-class _ScriptedProvider:
-    def __init__(self, turns: list[list[StreamEvent] | Exception]) -> None:
-        self._turns = list(turns)
-        self.requests: list[ModelRequest] = []
-
-    @property
-    def name(self) -> str:
-        return "scripted"
-
-    async def stream(self, request: ModelRequest) -> AsyncIterator[StreamEvent]:
-        self.requests.append(request)
-        step = self._turns.pop(0)
-        if isinstance(step, Exception):
-            raise step
-        for ev in step:
-            yield ev
-
-    async def aclose(self) -> None:
-        return None
-
-    async def __aenter__(self) -> Self:
-        return self
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: TracebackType | None,
-    ) -> None:
-        await self.aclose()
+from tests.providers import ScriptedProvider
 
 
 def _make_test_renderer() -> tuple[TerminalRenderer, io.StringIO, io.StringIO]:
@@ -283,7 +248,7 @@ def test_renderer_sanitizes_tool_output_and_renders_diffs() -> None:
 
 async def test_headless_text_and_jsonl_modes_and_exit_codes(tmp_path: Path) -> None:
     # 1. Text mode: stdout has only assistant text; stderr gets diagnostics
-    provider = _ScriptedProvider(
+    provider = ScriptedProvider(
         [
             [
                 ToolCallStartEvent(id="c1", name="shell"),
@@ -318,7 +283,7 @@ async def test_headless_text_and_jsonl_modes_and_exit_codes(tmp_path: Path) -> N
     assert "Permission denied" in err_text.getvalue()
 
     # 2. JSONL mode: every stdout line validates as AgentEvent
-    provider2 = _ScriptedProvider(
+    provider2 = ScriptedProvider(
         [[TextDeltaEvent(text="Hi"), MessageEndEvent(finish_reason="stop")]]
     )
     out_jsonl = io.StringIO()
@@ -338,7 +303,7 @@ async def test_headless_text_and_jsonl_modes_and_exit_codes(tmp_path: Path) -> N
     assert parsed[-1].type == "run_completed"
 
     # 3. Budget exhaustion -> exit code 2
-    provider_budget = _ScriptedProvider(
+    provider_budget = ScriptedProvider(
         [
             [
                 ToolCallStartEvent(id="c1", name="read_file"),
@@ -362,7 +327,7 @@ async def test_headless_text_and_jsonl_modes_and_exit_codes(tmp_path: Path) -> N
     assert code_budget == EXIT_BUDGET
 
     # 4. Fatal error -> exit code 1
-    provider_fail = _ScriptedProvider([AuthenticationError("bad key", status_code=401)])
+    provider_fail = ScriptedProvider([AuthenticationError("bad key", status_code=401)])
     code_err = await run_headless(
         Agent(provider_fail, AgentConfig(model="m")),
         "hi",
@@ -447,7 +412,7 @@ def test_markdown_rendering_is_monochrome_and_sanitized(
 
 
 async def test_tui_markdown_streaming_and_slash_commands(tmp_path: Path) -> None:
-    provider = _ScriptedProvider([])
+    provider = ScriptedProvider()
     runtime = LocalRuntime(tmp_path)
     tools = register_builtin_tools(ToolRegistry(), runtime)
     tui = HarnessTUI(
@@ -490,7 +455,7 @@ async def test_stream_flushes_pending_text_once(
 ) -> None:
     monkeypatch.setattr("harness.cli.tui.STREAM_RENDER_INTERVAL", 60)
     tui = HarnessTUI(
-        provider=_ScriptedProvider([]),
+        provider=ScriptedProvider(),
         provider_name="openrouter",
         model_id="test",
         runtime=LocalRuntime(tmp_path),
@@ -533,7 +498,7 @@ async def test_stream_flushes_pending_text_once(
 
 async def test_stream_preview_updates_before_completion(tmp_path: Path) -> None:
     tui = HarnessTUI(
-        provider=_ScriptedProvider([]),
+        provider=ScriptedProvider(),
         provider_name="openrouter",
         model_id="test",
         runtime=LocalRuntime(tmp_path),
@@ -555,7 +520,7 @@ def test_tui_transcript_auto_scrolls_and_manual_scroll_works(tmp_path: Path) -> 
     from prompt_toolkit.layout.mouse_handlers import MouseHandlers
     from prompt_toolkit.layout.screen import Screen, WritePosition
 
-    provider = _ScriptedProvider([])
+    provider = ScriptedProvider()
     runtime = LocalRuntime(tmp_path)
     tools = register_builtin_tools(ToolRegistry(), runtime)
     tui = HarnessTUI(
@@ -638,7 +603,7 @@ def test_headless_restart_with_saved_model_and_workspace(tmp_path, monkeypatch, 
     monkeypatch.setenv("HARNESS_SESSION_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("PROVIDER", "openrouter")
     monkeypatch.setenv(f"{name.upper()}_API_KEY", "secret-provider-token")
-    provider = _ScriptedProvider(
+    provider = ScriptedProvider(
         [
             [
                 TextDeltaEvent(text=answer),
@@ -684,6 +649,7 @@ def test_headless_restart_with_saved_model_and_workspace(tmp_path, monkeypatch, 
         TypeAdapter(AgentEvent).validate_json(line)
         for line in result.stdout.splitlines()
     ]
+    assert isinstance(events[0], RunStartedEvent)
     assert events[0].session_id == sid
     assert provider.requests[-1].model == "model-one"
     assert [m.text for m in provider.requests[-1].messages] == [
@@ -714,7 +680,7 @@ def test_headless_restart_with_saved_model_and_workspace(tmp_path, monkeypatch, 
 async def test_tui_navigation_restores_transcript_and_branch(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     store = JsonlSessionStore(tmp_path / "sessions")
-    provider = _ScriptedProvider(
+    provider = ScriptedProvider(
         [
             [TextDeltaEvent(text=answer), MessageEndEvent(finish_reason="stop")]
             for answer in ("original-answer", "alternate-answer")
@@ -775,7 +741,7 @@ async def test_tui_navigation_restores_transcript_and_branch(tmp_path, monkeypat
 
 
 async def test_saved_mixed_tool_calls_and_failure(tmp_path):
-    provider = _ScriptedProvider(
+    provider = ScriptedProvider(
         [
             [
                 ToolCallStartEvent(id="bad", name="shell"),
@@ -804,8 +770,9 @@ async def test_saved_mixed_tool_calls_and_failure(tmp_path):
     tree = store.load(state.session_id)
     assert tree.resume().messages == state.messages
     assert [m.role for m in state.messages] == ["user", "assistant", "tool", "user"]
-    assert isinstance(tree.path()[-1], RunEnd)
-    assert tree.path()[-1].data.reason == "failed"
+    outcome = tree.path()[-1]
+    assert isinstance(outcome, RunEnd)
+    assert outcome.data.reason == "failed"
     assert (
         "private-error"
         not in (store.directory / f"{state.session_id}.jsonl").read_text()
@@ -817,11 +784,11 @@ async def test_tui_cross_provider_and_storage_failure(tmp_path, monkeypatch):
     store = JsonlSessionStore(tmp_path / "sessions")
     saved = Conversation(store, tmp_path)
     saved.prepare(AgentState(), "anthropic", "two")
-    other = _ScriptedProvider(
+    other = ScriptedProvider(
         [[TextDeltaEvent(text="response"), MessageEndEvent(finish_reason="stop")]]
     )
     tui = HarnessTUI(
-        provider=_ScriptedProvider([]),
+        provider=ScriptedProvider(),
         provider_name="openai",
         model_id="one",
         runtime=LocalRuntime(tmp_path),
@@ -845,6 +812,7 @@ async def test_tui_cross_provider_and_storage_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "append", fail)
     tui._input_buffer.text = "my-credential"
     tui._submit_input()
+    assert tui._turn_task is not None
     await tui._turn_task
     assert "disk full" in tui._transcript.text
     assert "my-credential" not in (tmp_path / ".harness_history").read_text()

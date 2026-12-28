@@ -254,17 +254,14 @@ def make_web_fetch_tool(
             args.url, allow_private_hosts=allow_private_hosts
         )
 
-        client_kwargs: dict[str, object] = {
-            "follow_redirects": False,
-            "headers": {
+        async with httpx.AsyncClient(
+            transport=transport,
+            follow_redirects=False,
+            headers={
                 "User-Agent": _DEFAULT_USER_AGENT,
                 "Accept": "text/markdown, text/html;q=0.9, text/plain;q=0.8, application/json;q=0.8, */*;q=0.1",
             },
-        }
-        if transport is not None:
-            client_kwargs["transport"] = transport
-
-        async with httpx.AsyncClient(**client_kwargs) as client:  # type: ignore[arg-type]
+        ) as client:
             for _ in range(_MAX_REDIRECTS + 1):
                 async with client.stream(
                     "GET", current_url, timeout=args.timeout

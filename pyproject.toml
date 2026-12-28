@@ -20,6 +20,9 @@ dependencies = [
 harness = "harness.cli:main"
 harness-zen-proxy = "harness.provider.zen.proxy:main"
 
+[project.entry-points."pygments.styles"]
+harness-monochrome = "harness.cli.theme:_MonochromeDarkPygmentsStyle"
+
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14.0"]
 build-backend = "uv_build"
@@ -29,6 +32,7 @@ dev = [
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
     "ruff>=0.17.6",
+    "ty>=1.5.0",
 ]
 
 [tool.ruff]

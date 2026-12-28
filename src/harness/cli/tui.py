@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import shutil
-import time
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AsyncExitStack, aclosing
@@ -34,6 +33,7 @@ from prompt_toolkit.layout import (
 )
 from prompt_toolkit.layout.menus import CompletionsMenu
 from prompt_toolkit.layout.processors import AppendAutoSuggestion
+from rich.text import Text
 
 from harness.agent import (
     Agent,
@@ -55,10 +55,18 @@ from harness.agent import (
     UsageUpdatedEvent,
 )
 from harness.cli.commands import (
+    COMMAND_DESCRIPTIONS,
     SessionContext,
     SlashAutoSuggest,
     SlashCommandCompleter,
     handle_slash_command,
+)
+from harness.cli.review import (
+    Review,
+    ReviewControl,
+    approval_review,
+    recorded_changes,
+    workspace_changes,
 )
 from harness.cli.sessions import Conversation
 from harness.cli.theme import PROMPT_STYLE, sanitize_terminal_text
@@ -66,6 +74,7 @@ from harness.cli.tui_clipboard import copy_to_clipboard
 from harness.cli.tui_dialogs import (
     NEW_SESSION_SENTINEL,
     PickerDialog,
+    PickerOption,
     build_custom_model_option,
     build_model_picker_options,
     build_session_picker_options,
@@ -81,9 +90,10 @@ from harness.cli.tui_state import (
     ActivityState,
     DraftSnapshot,
     ScrollState,
-    ThroughputTracker,
+    checklist,
     format_header_text,
     format_status_text,
+    timing_summary,
 )
 from harness.cli.tui_transcript import (
     DEFAULT_MAX_TRANSCRIPT_BLOCKS,
@@ -101,6 +111,7 @@ from harness.context import ContextBuilder, ContextError, ContextUsage
 from harness.permissions import ApprovalOutcome, PermissionMode, PermissionPolicy
 from harness.provider import ModelProvider, ProviderError
 from harness.runtime import LocalRuntime
+from harness.runtime.base import reviewed_write
 from harness.session import SessionError
 from harness.session.redaction import redact_text
 from harness.tools import (
@@ -109,6 +120,7 @@ from harness.tools import (
     make_ask_user_tool,
     make_todo_write_tool,
 )
+from harness.tools.workflow import TodoItem, format_todos
 from harness.types import ToolCallBlock, ToolResultBlock
 
 MIN_REDRAW_INTERVAL = 1 / 60
@@ -237,8 +249,10 @@ class HarnessTUI:
 
         self._scroll = ScrollState()
         self._activity = ActivityState()
-        self._throughput = ThroughputTracker()
-        self._pending_tool_calls: dict[str, tuple[str, dict[str, object], float]] = {}
+        self._review = ReviewControl()
+        self._todo_review = Review("Checklist", Text())
+        self._diff_task: asyncio.Task[None] | None = None
+        self._pending_tool_calls: dict[str, ToolCallBlock] = {}
         self._md_stream = IncrementalMarkdownStream()
         self._uncommitted_frozen: list[MarkdownSegment] = []
         self._message_has_committed_block = False
@@ -294,6 +308,7 @@ class HarnessTUI:
             on_copy=self._copy_text,
         )
 
+        self._transcript.on_focus = self._reveal_tool
         self._app: Application[int] = self._build_application()
         self._refresh_context_usage()
         self._seed_welcome()
@@ -413,9 +428,13 @@ class HarnessTUI:
         self._scroll.reset()
         self._append_info(f"Session {self._ctx.state.session_id}")
         tool_calls_by_id: dict[str, ToolCallBlock] = {}
-        for message in self._ctx.state.messages:
+        for index, message in enumerate(self._ctx.state.messages):
             if message.role == "user":
                 self._append_user_prompt(message.text)
+                if index in self._ctx.state.cancelled:
+                    self._append_info(
+                        "[cancelled] · completed actions remain in effect"
+                    )
             elif message.role == "assistant":
                 if message.text.strip():
                     stream = IncrementalMarkdownStream()
@@ -440,6 +459,9 @@ class HarnessTUI:
                         self._transcript.append_block(
                             ToolOutputBlock(tool_name, result, arguments=tool_args)
                         )
+            metrics = self._ctx.state.summaries.get(index + 1)
+            if metrics:
+                self._append_info(timing_summary(metrics))
         self._refresh_context_usage()
         self._invalidate()
 
@@ -667,6 +689,7 @@ class HarnessTUI:
                 self._transcript._update_trim_notice()
             self._transcript._rebuild_flat_lines()
             self._transcript._enforce_limits()
+            self._transcript.reveal_focus()
             if self._md_stream:
                 self._schedule_preview()
             self._invalidate()
@@ -762,6 +785,9 @@ class HarnessTUI:
         )
         self._invalidate()
 
+    def _reveal_tool(self, row: int) -> None:
+        self._scroll_to(max(0, row - 1))
+
     def _toggle_latest_tool(self) -> None:
         if self._transcript.toggle_latest_tool():
             self._invalidate()
@@ -822,15 +848,27 @@ class HarnessTUI:
             total_lines=len(self._transcript.lines),
             viewport_height=self._viewport_height(),
         )
-        collapsed_tools, total_collapsible = self._transcript.collapsible_tool_counts()
+        if self._review.document:
+            hint = (
+                " awaiting approval · Esc deny · PgUp/Dn scroll"
+                if self._approval_future
+                else " Esc close · ↑↓ scroll · PgUp/Dn · Home/End"
+            )
+            if self._approval_future or self._terminal_width() >= 148:
+                hint += " · Ctrl+F size"
+            view = self._review
+            if len(view.lines) > view.height:
+                hint += f" · {view.offset + 1}–{view.offset + view.height}/{len(view.lines)}"
+            return [("class:status.accent", hint)]
+        _, total_collapsible = self._transcript.collapsible_tool_counts()
         return format_status_text(
             activity_label=self._activity.label(is_busy=self._is_busy()),
             total_tokens=total_tokens,
-            tok_per_sec=self._throughput.current_rate(),
+            width=self._terminal_width(),
+            focused=self._transcript.focused is not None,
             context_usage=self._context_usage,
             lines_below=lines_below,
             auto_scroll=self._scroll.auto_scroll,
-            collapsed_tools=collapsed_tools,
             total_collapsible_tools=total_collapsible,
             status_note=self._status_note,
             leader_active=self._leader_active,
@@ -937,13 +975,12 @@ class HarnessTUI:
         if model_id in self._ctx.recent_models:
             self._ctx.recent_models.remove(model_id)
         self._ctx.recent_models.insert(0, model_id)
-        self._throughput.reset()
         self._refresh_context_usage()
         self._append_info(f"switched model to {provider_name}/{model_id}")
 
     def _open_model_dialog(self) -> None:
         if self._is_busy():
-            self._status_note = "wait for stream or press Ctrl+C to cancel"
+            self._status_note = "Draft saved · busy"
             self._invalidate()
             return
         options = build_model_picker_options(
@@ -993,7 +1030,6 @@ class HarnessTUI:
         self._pending_tool_calls.clear()
         self._transcript.clear()
         self._scroll.reset()
-        self._throughput.reset()
         self._refresh_context_usage()
         self._append_info("Started a new conversation.")
 
@@ -1029,7 +1065,6 @@ class HarnessTUI:
             approval_handler=self._ctx.approval_handler,
         )
         self._storage_failed = False
-        self._throughput.reset()
         self._restore_transcript()
         self._append_info(
             f"Session {tree.root.id} · entry {tree.active[:12]} · {len(state.messages)} messages"
@@ -1037,7 +1072,7 @@ class HarnessTUI:
 
     def _open_session_dialog(self, *, prefer_latest: bool = False) -> None:
         if self._is_busy():
-            self._status_note = "wait for stream or press Ctrl+C to cancel"
+            self._status_note = "Draft saved · busy"
             self._invalidate()
             return
         current = self._ctx.conversation
@@ -1078,9 +1113,7 @@ class HarnessTUI:
     def bind_interactive_tools(self) -> None:
         """Bind interactive ``todo_write`` (state-synced) and ``ask_user`` tools."""
         self._ctx.tools.register(
-            make_todo_write_tool(
-                on_update=lambda items: setattr(self._ctx.state, "todos", items)
-            ),
+            make_todo_write_tool(on_update=self._update_todos),
             overwrite=True,
         )
         self._ctx.tools.register(
@@ -1090,6 +1123,8 @@ class HarnessTUI:
         self._refresh_context_usage()
 
     async def _request_user_answer(self, args: AskUserArgs) -> str:
+        self._review.show(None)
+
         def _render_question(width: int) -> str:
             renderer, buf = capture_renderer(width)
             renderer.render_question_box(args)
@@ -1125,13 +1160,13 @@ class HarnessTUI:
             self._invalidate()
 
     async def _request_approval(self, call: ToolCallBlock) -> ApprovalOutcome:
-        def _render_approval(width: int) -> str:
-            renderer, buf = capture_renderer(width)
-            renderer.render_approval_box(call)
-            return buf.getvalue()
-
-        self._append_render_block(_render_approval)
-
+        can_read = self._ctx.policy.resolve_action("read_file") == "allow"
+        doc = await approval_review(call, self._runtime, can_read=can_read)
+        self._review.show(
+            doc,
+            full=self._app.output.get_size().rows < 34 and self._terminal_width() < 148,
+        )
+        self._transcript.clear_preview()
         saved_draft = DraftSnapshot(
             text=self._input_buffer.text,
             cursor_position=self._input_buffer.cursor_position,
@@ -1144,8 +1179,26 @@ class HarnessTUI:
         self._scroll.auto_scroll = True
         self._invalidate()
         try:
-            return await self._approval_future
+            while True:
+                choice = await self._approval_future
+                if choice == "deny" or doc.snapshot is None:
+                    return choice
+                fresh = await approval_review(call, self._runtime, can_read=can_read)
+                if fresh.snapshot == doc.snapshot:
+                    reviewed_write.set(doc.snapshot)
+                    return choice
+                if fresh.snapshot is None:
+                    self._append_error(
+                        "File changed and the preview is no longer available. Edit denied."
+                    )
+                    return "deny"
+                doc = fresh
+                doc.title = "Changed on disk · review again · " + doc.title
+                self._review.show(doc, full=True)
+                self._approval_future = loop.create_future()
+                self._invalidate()
         finally:
+            self._review.show(None)
             self._approval_future = None
             self._activity.exit_approval()
             cursor = min(saved_draft.cursor_position, len(saved_draft.text))
@@ -1161,63 +1214,43 @@ class HarnessTUI:
         self._activity.on_event(event)
         match event:
             case TurnStartedEvent():
-                self._throughput.on_turn_start()
                 self._invalidate()
                 return
 
             case AgentTextDeltaEvent(text=delta):
                 safe = sanitize_terminal_text(delta)
                 if safe:
-                    self._throughput.on_text_delta(safe)
                     self._md_stream.append(safe)
                     self._schedule_preview()
                 return
 
             case MessageCompletedEvent(message=msg):
-                self._throughput.on_turn_end()
                 self._finish_preview(msg.text)
                 self._refresh_context_usage()
                 return
 
             case ToolExecutionStartedEvent(tool_call=call):
-                self._pending_tool_calls[call.id] = (
-                    call.name,
-                    dict(call.arguments),
-                    time.monotonic(),
-                )
-                captured_event = event
-
-                def _render_started(width: int) -> str:
-                    renderer, buf = capture_renderer(width)
-                    renderer.render_event(captured_event)
-                    return buf.getvalue()
-
-                self._append_render_block(_render_started)
+                self._finish_preview()
+                self._pending_tool_calls[call.id] = call
+                renderer, buf = capture_renderer(self._transcript.rendered_width)
+                renderer.render_event(event)
+                self._transcript.set_preview_lines(ansi_to_lines(buf.getvalue()))
+                self._invalidate()
                 return
 
             case ToolExecutionCompletedEvent(tool_name=name, result=result):
                 self._finish_preview()
-                pending = self._pending_tool_calls.pop(result.tool_call_id, None)
-                args = pending[1] if pending is not None else None
-                duration_ms = (
-                    (time.monotonic() - pending[2]) * 1000.0
-                    if pending is not None
-                    else None
-                )
+                call = self._pending_tool_calls.pop(result.tool_call_id, None)
                 self._transcript.append_block(
                     ToolOutputBlock(
-                        name,
-                        result,
-                        arguments=args,
-                        duration_ms=duration_ms,
+                        name, result, arguments=call.arguments if call else None
                     )
                 )
                 self._refresh_context_usage()
                 self._invalidate()
                 return
 
-            case UsageUpdatedEvent(turn_usage=turn_usage):
-                self._throughput.on_usage(turn_usage.completion_tokens)
+            case UsageUpdatedEvent():
                 self._refresh_context_usage()
                 self._invalidate()
                 return
@@ -1233,18 +1266,11 @@ class HarnessTUI:
                 )
                 return
 
-            case RunCompletedEvent(stop_reason=reason, total_usage=usage):
-                self._throughput.on_turn_end()
-                rate = self._throughput.current_rate()
-
-                def _render_completed(width: int) -> str:
-                    renderer, buf = capture_renderer(width)
-                    if reason != "completed":
-                        renderer.render_info(f"[stopped: {reason}]")
-                    renderer.render_usage_inline(usage, tok_per_sec=rate)
-                    return buf.getvalue()
-
-                self._append_render_block(_render_completed)
+            case RunCompletedEvent(stop_reason=reason, metrics=metrics):
+                if reason != "completed":
+                    self._append_info(f"[stopped: {reason}]")
+                if metrics:
+                    self._append_info(timing_summary(metrics))
                 self._refresh_context_usage()
                 return
 
@@ -1258,7 +1284,7 @@ class HarnessTUI:
 
                 self._append_render_block(_render_event)
                 if isinstance(event, (RunCancelledEvent, RunFailedEvent)):
-                    self._throughput.on_turn_end()
+                    self._pending_tool_calls.clear()
                     self._refresh_context_usage()
 
     # ------------------------------------------------------------------
@@ -1322,6 +1348,8 @@ class HarnessTUI:
         finally:
             self._stop_spinner()
             self._activity.reset()
+            self._status_note = ""
+            self._pending_tool_calls.clear()
             self._turn_task = None
             self._refresh_context_usage()
             self._invalidate()
@@ -1358,6 +1386,8 @@ class HarnessTUI:
             self._stop_spinner()
             self._finish_preview()
             self._activity.reset()
+            self._status_note = ""
+            self._pending_tool_calls.clear()
             self._turn_task = None
             self._refresh_context_usage()
             self._invalidate()
@@ -1392,7 +1422,7 @@ class HarnessTUI:
 
         # 2. Ignore submits while a turn is actively running
         if self._is_busy():
-            self._status_note = "wait for stream or press Ctrl+C to cancel"
+            self._status_note = "Draft saved · busy"
             self._invalidate()
             return
 
@@ -1415,6 +1445,35 @@ class HarnessTUI:
             cmd_name = cmd_parts[0].lower()
             cmd_arg = cmd_parts[1].strip() if len(cmd_parts) > 1 else ""
 
+            if cmd_name == "/todos":
+                self._show_todos()
+                return
+            if cmd_name == "/timing":
+                summary = next(reversed(self._ctx.state.summaries.values()), None)
+                self._review.show(
+                    Review(
+                        "Last response",
+                        Text(
+                            timing_summary(summary, detailed=True)
+                            if summary
+                            else "No recorded timings."
+                        ),
+                    ),
+                    full=True,
+                )
+                self._invalidate()
+                return
+            if cmd_name == "/diff":
+                self._open_diff()
+                return
+            if cmd_name == "/retry":
+                cancelled = self._ctx.state.cancelled
+                if not cancelled:
+                    self._append_info("No cancelled prompt to retry.")
+                    return
+                self._input_buffer.text = self._ctx.state.messages[max(cancelled)].text
+                self._submit_input()
+                return
             if cmd_name == "/model" and not cmd_arg:
                 self._open_model_dialog()
                 return
@@ -1437,7 +1496,6 @@ class HarnessTUI:
             keep_going = handle_slash_command(prompt, self._ctx, renderer)
             if previous is not self._ctx.state:
                 self._storage_failed = False
-                self._throughput.reset()
                 if self._ctx.conversation and self._ctx.conversation.session_id:
                     self._restore_transcript()
                 else:
@@ -1455,6 +1513,8 @@ class HarnessTUI:
             return
 
         # 4. Regular user prompt -> launch async agent turn
+        if self._transcript.focused:
+            self._transcript.focus_tool(None)
         self._append_user_prompt(prompt)
         self._turn_task = asyncio.create_task(self._run_agent_turn(prompt))
         self._invalidate()
@@ -1467,13 +1527,177 @@ class HarnessTUI:
         self._input_buffer.text = command_text
         self._submit_input()
 
+    def _update_todos(self, items: list[TodoItem]) -> None:
+        self._ctx.state.todos = items
+        if self._review.document is self._todo_review:
+            self._todo_review.body = Text(sanitize_terminal_text(format_todos(items)))
+            self._review.width = 0  # Reflow at the current scroll offset.
+        self._invalidate()
+
+    def _show_todos(self) -> None:
+        self._todo_review.body = Text(
+            sanitize_terminal_text(format_todos(self._ctx.state.todos))
+        )
+        self._review.show(self._todo_review, full=True)
+        self._invalidate()
+
+    def _checklist(self) -> StyleAndTextTuples:
+        return checklist(
+            self._ctx.state.todos,
+            self._terminal_width(),
+            self._app.output.get_size().rows,
+        )
+
+    def _open_diff(self) -> None:
+        loading = Review("Workspace changes", Text("Reading Git changes…"))
+        self._review.show(loading)
+
+        async def load() -> None:
+            body = await asyncio.to_thread(
+                workspace_changes, self._runtime.workspace_root
+            )
+            if self._review.document is loading:
+                body.append("\n\n")
+                body.append_text(recorded_changes(self._ctx.state.messages))
+                self._review.show(
+                    Review("Workspace changes · includes existing edits", body)
+                )
+                self._invalidate()
+
+        self._diff_task = asyncio.create_task(load())
+        self._invalidate()
+
+    def _open_palette(self) -> None:
+        if self._is_busy():
+            self._status_note = "Finish or cancel the current request"
+            return
+
+        def choose(command: str) -> None:
+            self._close_dialog()
+            if command in (
+                "/branch",
+                "/switch",
+                "/exit",
+                "/retry",
+                "/new",
+                "/compact",
+                "/export",
+            ):
+                if self._input_buffer.text:
+                    self._status_note = "Clear the draft first"
+                    return
+                self._input_buffer.insert_text(command + " ")
+                return
+            draft = self._input_buffer.document
+            self._run_slash_action(command)
+            self._input_buffer.set_document(draft)
+
+        self._open_dialog(
+            PickerDialog(
+                title="Commands",
+                options=[
+                    PickerOption(value=cmd, label=cmd, meta=desc)
+                    for cmd, desc in COMMAND_DESCRIPTIONS.items()
+                ],
+                on_select=choose,
+                on_cancel=self._close_dialog,
+                on_invalidate=self._invalidate,
+            )
+        )
+
+    def _review_tool(self, *, raw: bool = False) -> None:
+        tools = self._transcript.tools()
+        if tools:
+            tool = self._transcript.focused or tools[-1]
+            self._review.show(
+                Review(
+                    tool.tool_name + (" · raw" if raw else " · output"),
+                    tool.detail(raw=raw),
+                ),
+                full=True,
+            )
+            self._invalidate()
+
     def _build_key_bindings(self) -> KeyBindings:
         kb = KeyBindings()
         dialog_open = Condition(lambda: self._active_dialog is not None)
         leader_open = Condition(
             lambda: self._leader_active and self._active_dialog is None
         )
-        normal_mode = ~dialog_open & ~leader_open
+        review = Condition(lambda: self._review.document is not None)
+        approval = Condition(lambda: self._approval_future is not None)
+        normal_mode = ~dialog_open & ~leader_open & ~review
+        focused = Condition(
+            lambda: self._transcript.focused is not None and not self._input_buffer.text
+        )
+
+        @kb.add("c-p", filter=normal_mode)
+        def palette(event: KeyPressEvent) -> None:
+            self._open_palette()
+
+        @kb.add("c-t", filter=normal_mode)
+        def todos(event: KeyPressEvent) -> None:
+            self._show_todos()
+
+        @kb.add("c-f", filter=normal_mode)
+        def tool_details(event: KeyPressEvent) -> None:
+            self._review_tool()
+
+        @kb.add("c-r", filter=normal_mode)
+        def tool_raw(event: KeyPressEvent) -> None:
+            self._review_tool(raw=True)
+
+        @kb.add("escape", "up", filter=normal_mode)
+        def previous_tool(event: KeyPressEvent) -> None:
+            self._transcript.move_focus(-1)
+
+        @kb.add("escape", "down", filter=normal_mode)
+        def next_tool(event: KeyPressEvent) -> None:
+            self._transcript.move_focus(1)
+
+        @kb.add("escape", filter=normal_mode & focused)
+        def unfocus(event: KeyPressEvent) -> None:
+            self._transcript.focus_tool(None)
+            self._jump_to_bottom()
+
+        @kb.add("enter", filter=review & approval)
+        def decide(event: KeyPressEvent) -> None:
+            self._submit_input()
+
+        @kb.add("c-f", filter=review)
+        def resize_review(event: KeyPressEvent) -> None:
+            self._review.full = not self._review.full
+
+        @kb.add("escape", filter=review)
+        @kb.add("c-c", filter=review)
+        def close_review(event: KeyPressEvent) -> None:
+            if self._approval_future is not None:
+                if not self._approval_future.done():
+                    self._approval_future.set_result("deny")
+            else:
+                self._review.show(None)
+
+        @kb.add("pageup", filter=review)
+        @kb.add("pagedown", filter=review)
+        @kb.add("up", filter=review)
+        @kb.add("down", filter=review)
+        @kb.add("home", filter=review)
+        @kb.add("end", filter=review)
+        def scroll_review(event: KeyPressEvent) -> None:
+            page = max(1, self._review.height - 1)
+            delta = {
+                "pageup": -page,
+                "pagedown": page,
+                "up": -1,
+                "down": 1,
+                "home": -len(self._review.lines),
+                "end": len(self._review.lines),
+            }
+            self._review.scroll(delta[event.key_sequence[-1].key])
+
+        @kb.add("<any>", filter=review & ~approval)
+        def ignore_review_input(event: KeyPressEvent) -> None:
+            pass
 
         # --- Modal picker bindings ---
         @kb.add("up", filter=dialog_open)
@@ -1583,6 +1807,13 @@ class HarnessTUI:
         @kb.add("enter", filter=normal_mode)
         def _on_enter(event: KeyPressEvent) -> None:
             buf = self._input_buffer
+            if (
+                not buf.text
+                and self._transcript.focused
+                and self._question_future is None
+            ):
+                self._transcript.focus_tool(self._transcript.focused, toggle=True)
+                return
             if buf.complete_state and buf.complete_state.current_completion:
                 buf.apply_completion(buf.complete_state.current_completion)
                 return
@@ -1726,6 +1957,77 @@ class HarnessTUI:
         )
         transcript_area = VSplit([self._transcript_window, self._scrollbar_window])
 
+        def review_title() -> StyleAndTextTuples:
+            doc = self._review.document
+            return [
+                (
+                    "class:header.accent",
+                    " " + sanitize_terminal_text(doc.title) if doc else "",
+                )
+            ]
+
+        review_area = HSplit(
+            [
+                Window(
+                    FormattedTextControl(review_title),
+                    wrap_lines=True,
+                    dont_extend_height=True,
+                    style="class:header",
+                ),
+                Window(self._review, style="class:dialog.body"),
+            ]
+        )
+        split = VSplit(
+            [
+                transcript_area,
+                Window(width=1, char="│", style="class:divider"),
+                review_area,
+            ]
+        )
+        stacked = HSplit([transcript_area, review_area])
+
+        def main_area():
+            if not self._review.document:
+                return transcript_area
+            if self._review.full:
+                return review_area
+            if self._terminal_width() >= 148:
+                return split
+            return stacked if self._approval_future else review_area
+
+        task_panel = ConditionalContainer(
+            Window(
+                FormattedTextControl(self._checklist),
+                height=lambda: len(self._checklist()),
+                style="class:header",
+                wrap_lines=False,
+            ),
+            filter=Condition(
+                lambda: bool(self._ctx.state.todos) and self._review.document is None
+            ),
+        )
+        approval_choices = ConditionalContainer(
+            Window(
+                FormattedTextControl(
+                    lambda: [
+                        (
+                            "class:prompt.approval",
+                            " y once · s all "
+                            + sanitize_terminal_text(
+                                next(
+                                    (c.name for c in self._pending_tool_calls.values()),
+                                    "calls",
+                                )
+                            )
+                            + " this session · n deny",
+                        )
+                    ]
+                ),
+                height=1,
+                style="class:input",
+            ),
+            filter=Condition(lambda: self._approval_future is not None),
+        )
         input_divider = Window(height=1, char="─", style="class:divider")
         prompt_prefix = Window(
             content=FormattedTextControl(self._get_prompt_prefix),
@@ -1767,8 +2069,10 @@ class HarnessTUI:
                 [
                     header,
                     top_divider,
-                    transcript_area,
+                    DynamicContainer(main_area),
+                    task_panel,
                     input_divider,
+                    approval_choices,
                     chat_bar,
                     status_bar,
                 ]
@@ -1794,6 +2098,8 @@ class HarnessTUI:
 
     def close(self) -> None:
         """Release timers and the background render thread pool."""
+        if self._diff_task:
+            self._diff_task.cancel()
         self._cancel_leader(invalidate=False)
         self._stop_spinner()
         self._cancel_pending_renders()

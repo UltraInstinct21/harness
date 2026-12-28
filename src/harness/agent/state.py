@@ -4,8 +4,9 @@ from uuid import uuid4
 
 from pydantic import Field, model_validator
 
-from harness.tools.workflow import TodoItem
-from harness.types import FrozenModel, Message, Usage
+from harness.agent.events import RunMetrics
+from harness.tools.workflow import TodoItem, TodoWriteArgs
+from harness.types import FrozenModel, Message, ToolCallBlock, ToolResultBlock, Usage
 
 RunStatus = Literal[
     "idle",
@@ -75,23 +76,46 @@ class AgentState:
     total_usage: Usage = field(default_factory=_zero_usage)
     todos: list[TodoItem] = field(default_factory=list)
 
+    # Message indices are stable across compaction and branch replay.
+    cancelled: set[int] = field(default_factory=set)
+    summaries: dict[int, RunMetrics] = field(default_factory=dict)
+    last_usage: Usage | None = None
+
     def record_usage(self, usage: Usage | None) -> Usage:
         """Add one turn's token usage into ``total_usage`` and return the new total."""
         if usage is None:
             return self.total_usage
 
-        prompt = (self.total_usage.prompt_tokens or 0) + (usage.prompt_tokens or 0)
-        completion = (self.total_usage.completion_tokens or 0) + (
-            usage.completion_tokens or 0
-        )
-        added_total = usage.total_tokens
-        if added_total is None:
-            added_total = (usage.prompt_tokens or 0) + (usage.completion_tokens or 0)
-        total = (self.total_usage.total_tokens or 0) + added_total
-
-        self.total_usage = Usage(
-            prompt_tokens=prompt,
-            completion_tokens=completion,
-            total_tokens=total,
-        )
+        self.last_usage = usage
+        self.total_usage = self.total_usage.plus(usage)
         return self.total_usage
+
+    def retain_completed(self, exchange: list[Message]) -> None:
+        """Keep only calls with recorded results from an interrupted tool batch."""
+        if len(exchange) < 2:
+            return
+        results = {
+            b.tool_call_id: b
+            for message in exchange[1:]
+            for b in message.content
+            if isinstance(b, ToolResultBlock)
+        }
+        calls = [
+            b
+            for b in exchange[0].content
+            if isinstance(b, ToolCallBlock) and b.id in results
+        ]
+        if not calls:
+            return
+        self.messages.append(Message.assistant(calls))
+        for call in calls:
+            self.apply_result(call, results[call.id])
+            self.messages.append(Message.tool_result(results[call.id]))
+
+    def apply_result(self, call: ToolCallBlock, result: ToolResultBlock) -> None:
+        if call.name == "todo_write" and not result.failed:
+            try:
+                self.todos = TodoWriteArgs.model_validate(call.arguments).todos
+            except ValueError:
+                # Legacy or redacted records may no longer validate.
+                pass

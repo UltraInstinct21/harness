@@ -78,7 +78,7 @@ class JsonlSessionStore:
         obj = entry.model_dump(mode="json")
         if entry.type == "message":
             for block in obj["data"]["content"]:
-                for key in ("text", "content", "arguments"):
+                for key in ("text", "content", "arguments", "details"):
                     if key in block:
                         block[key] = redact(block[key], self.secrets)
         elif entry.type in ("session", "model"):

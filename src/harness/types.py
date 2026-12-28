@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 from typing import Annotated, Literal
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field
 
 Role = Literal["system", "user", "assistant", "tool"]
 
@@ -22,11 +22,32 @@ class ToolCallBlock(FrozenModel):
     arguments: dict[str, object]
 
 
+class ToolDetails(FrozenModel):
+    """Local execution data, separate from provider-facing result text."""
+
+    exit_code: int | None = None
+    timed_out: bool = False
+    stderr_preview: str = ""
+    added: int | None = None
+    removed: int | None = None
+    duration_ms: float | None = None
+    approval_ms: float | None = None
+
+    @property
+    def failed(self) -> bool:
+        return self.timed_out or self.exit_code not in (0, None)
+
+
 class ToolResultBlock(FrozenModel):
     type: Literal["tool_result"] = "tool_result"
     tool_call_id: str
     content: str
     is_error: bool = False
+    details: ToolDetails | None = None
+
+    @property
+    def failed(self) -> bool:
+        return self.is_error or bool(self.details and self.details.failed)
 
 
 ContentBlock = Annotated[
@@ -120,6 +141,38 @@ class Usage(FrozenModel):
         validation_alias=AliasChoices("completion_tokens", "output_tokens"),
     )
     total_tokens: int | None = Field(default=None, ge=0)
+    cached_tokens: int | None = Field(
+        default=None,
+        ge=0,
+        validation_alias=AliasChoices(
+            "cached_tokens", AliasPath("prompt_tokens_details", "cached_tokens")
+        ),
+    )
+    reasoning_tokens: int | None = Field(
+        default=None,
+        ge=0,
+        validation_alias=AliasChoices(
+            "reasoning_tokens",
+            AliasPath("completion_tokens_details", "reasoning_tokens"),
+        ),
+    )
+
+    def plus(self, other: Usage) -> Usage:
+        def add(a: int | None, b: int | None) -> int | None:
+            return None if a is None and b is None else (a or 0) + (b or 0)
+
+        def total(u: Usage) -> int:
+            if u.total_tokens is not None:
+                return u.total_tokens
+            return (u.prompt_tokens or 0) + (u.completion_tokens or 0)
+
+        return Usage(
+            prompt_tokens=add(self.prompt_tokens, other.prompt_tokens),
+            completion_tokens=add(self.completion_tokens, other.completion_tokens),
+            total_tokens=total(self) + total(other),
+            cached_tokens=add(self.cached_tokens, other.cached_tokens),
+            reasoning_tokens=add(self.reasoning_tokens, other.reasoning_tokens),
+        )
 
     @property
     def input_tokens(self) -> int | None:
@@ -195,7 +248,7 @@ class ModelMetadata(FrozenModel):
     supports_tools: bool = False
     supports_streaming: bool = True
     context_window: int | None = Field(default=None, gt=0)
-    
+
 
 class ToolSpec(FrozenModel):
     """Provider-independent, JSON-serializable declaration of a tool."""
@@ -203,9 +256,10 @@ class ToolSpec(FrozenModel):
     name: str = Field(min_length=1)
     description: str = ""
     input_schema: dict[str, object] = Field(
-        default_factory=lambda: {"type": "object", "properties": {}}
+        default_factory=lambda: dict[str, object](type="object", properties={})
     )
-    
+
+
 class ModelRequest(FrozenModel):
     model: str
     messages: list[Message]

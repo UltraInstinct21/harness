@@ -16,6 +16,7 @@ from harness.runtime.base import (
     GrepMatch,
     GrepResult,
     ListDirResult,
+    reviewed_write,
 )
 
 _BINARY_SNIFF_BYTES = 8192
@@ -208,6 +209,17 @@ class LocalRuntime:
             if existing_mode is not None:
                 os.chmod(tmp_path, existing_mode)
 
+            review = reviewed_write.get()
+            if review is not None:
+                expected_path, original = review
+                if target != expected_path or (
+                    target.exists()
+                    if original is None
+                    else not target.exists() or self._read_file_sync(path) != original
+                ):
+                    raise ValueError(
+                        "File changed after review. Request a fresh approval."
+                    )
             os.replace(tmp_path, target)
             tmp_path = None  # moved successfully; nothing left to clean up
         finally:
@@ -452,6 +464,8 @@ class LocalRuntime:
             "--glob",
             "!.git",
         ]
+        for directory in sorted(_DEFAULT_IGNORED_DIRS):
+            argv.extend(["--glob", f"!{directory}/"])
         if include_hidden:
             argv.append("--hidden")
 
@@ -616,7 +630,7 @@ class LocalRuntime:
             "--with-filename",
             "--null",
             "--max-filesize",
-            f"{self._max_file_bytes}B",
+            str(self._max_file_bytes),
             "--glob",
             "!.git",
         ]
@@ -638,7 +652,9 @@ class LocalRuntime:
             argv.append("--ignore-case")
         if glob_pattern is not None:
             argv.extend(["--glob", glob_pattern])
-        argv.extend(["--", pattern, str(target)])
+        for directory in sorted(_DEFAULT_IGNORED_DIRS):
+            argv.extend(["--glob", f"!{directory}/"])
+        argv.extend(["--sort", "path", "--", pattern, str(target)])
 
         proc = await asyncio.create_subprocess_exec(
             *argv,

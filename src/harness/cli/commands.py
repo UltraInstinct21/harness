@@ -31,6 +31,10 @@ COMMAND_DESCRIPTIONS: dict[str, str] = {
     "/branch": "Fork at an entry ID",
     "/branches": "List branch tips",
     "/switch": "Switch to a branch tip",
+    "/todos": "Inspect the task checklist",
+    "/diff": "Review workspace and session changes",
+    "/timing": "Inspect response timings",
+    "/retry": "Resubmit the latest cancelled prompt",
     "/tools": "List available tools",
     "/context": "Estimate the active model input",
     "/compact": "Summarize older messages locally",
@@ -283,6 +287,10 @@ def handle_slash_command(
                 else:
                     renderer.render_info("No older messages to compact further.")
             renderer.render_info(builder.report(ctx.state))
+            if ctx.state.last_usage and ctx.state.last_usage.prompt_tokens is not None:
+                renderer.render_info(
+                    f"Last provider input · {ctx.state.last_usage.prompt_tokens} tokens"
+                )
         except (ContextError, SessionError, OSError) as exc:
             renderer.render_error(str(exc))
         return True

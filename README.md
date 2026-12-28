@@ -78,7 +78,9 @@ Run budgets are optional. Set `--max-turns`, `--max-tool-calls`, `--max-duration
 
 ## Interactive workflow
 
-Press **Ctrl+X**, then `m` for models, `l` for sessions, `y` to copy the selection or latest message, or `d` to expand the latest tool call. Use `/help` for available commands.
+Press **Ctrl+P** to search commands or type `/help` for the keyboard reference. Press **Ctrl+X**, then **m** for models, **l** for sessions or **y** to copy the selection or latest message.
+
+When the model calls `todo_write`, a checklist appears above the input bar. The panel shows up to five tasks near the active one. **Ctrl+T** opens the complete list, which also updates while work continues. The markers show pending `[ ]`, in progress `[~]`, completed `[x]` and cancelled `[-]`. An empty list clears the panel. Switching sessions restores their own lists.
 
 | Goal | Command |
 | --- | --- |
@@ -86,8 +88,19 @@ Press **Ctrl+X**, then `m` for models, `l` for sessions, `y` to copy the selecti
 | Browse saved sessions | `/sessions`, `/resume ID`, `/new` |
 | Try another approach | `/tree`, `/branch ID`, `/branches`, `/switch ID` |
 | Export the selected branch | `/export review.jsonl` |
+| Open the full checklist | **Ctrl+T** or `/todos` |
+| Expand a tool | **Ctrl+O** for the latest, **Alt+↑/↓** then **Enter** for a specific row, or **Ctrl+X** then **Shift+D** for all |
+| Inspect the focused or latest tool | **Ctrl+F** for all retained output, **Ctrl+R** for raw arguments and output |
+| Review staged and unstaged changes, untracked paths and recorded session edits | `/diff` |
+| Scroll a review | **↑/↓**, **PgUp/PgDn**, **Home/End** or mouse wheel. **Esc** closes or denies |
+| Cancel and optionally resubmit | **Ctrl+C**, then `/retry`. Completed actions remain in effect |
+| Inspect the latest completed response | `/timing` |
 | Check the next request or cumulative usage | `/context`, `/usage` |
 | Summarize older messages | `/compact` locally or `/compact llm` through the provider, which may incur charges |
+
+Approvals show the proposed change or full command before execution. Use **Ctrl+F** to resize the preview, then enter **y** for one call, **s** for all calls to this tool for the session, or **n** to deny. If the file changes while you review it, inspect the refreshed diff before approving again.
+
+**Elapsed** covers the entire response, including waits. **Model avg** divides provider-reported completion tokens by the combined duration of successful model requests, including initial latency. Tokens can include reasoning and tool arguments. Approval, questions, tool execution and retries are timed separately. The rate is hidden when completion usage is incomplete. Use `/context` to compare the local next-request estimate with the last reported input count.
 
 Saved branches share the same files. Switching branches restores conversation history without undoing edits or running tools again. Sessions live under `~/.harness/sessions/<workspace-hash>/`. Set `HARNESS_SESSION_DIR` to change the base directory. Logs and exports are plaintext and may contain sensitive tool output.
 
@@ -231,6 +244,7 @@ flowchart TD
 ```bash
 uv run pytest -q
 uv run ruff check
+uv run ty check src tests
 cd site
 npm ci
 npm run dev

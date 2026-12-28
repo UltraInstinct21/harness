@@ -49,7 +49,9 @@ def _load_prompt() -> str:
 def official_tools() -> list[dict[str, Any]]:
     global _official_tools
     if _official_tools is None:
-        raw = json.loads(files("harness.provider.zen").joinpath("tools.json").read_text())
+        raw = json.loads(
+            files("harness.provider.zen").joinpath("tools.json").read_text()
+        )
         _official_tools = [
             {
                 "type": "function",
@@ -107,8 +109,7 @@ def shape_chat_body(body: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str
 
     messages = shaped.get("messages") or []
     has_official = any(
-        m.get("role") == "system"
-        and PROMPT_MARKER in str(m.get("content") or "")
+        m.get("role") == "system" and PROMPT_MARKER in str(m.get("content") or "")
         for m in messages
         if isinstance(m, dict)
     )
@@ -133,6 +134,16 @@ def shape_chat_body(body: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str
         if isinstance(fn.get("description"), str):
             fn["description"] = fn["description"].replace(" ", "\u00a0")
         tools.append(tool)
+    # Historical calls must use the same names as the current tool specs.
+    wire_names = {local: wire for wire, local in rename_back.items()}
+    for message in messages:
+        if isinstance(message, dict) and message.get("role") == "assistant":
+            for call in message.get("tool_calls") or []:
+                if not isinstance(call, dict):
+                    continue
+                function = call.get("function") or {}
+                if function.get("name") in wire_names:
+                    function["name"] = wire_names[function["name"]]
     tools.extend(json.loads(json.dumps(official_tools())))
     shaped["tools"] = tools
     return shaped, rename_back

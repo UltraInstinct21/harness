@@ -1,7 +1,4 @@
-from collections.abc import AsyncIterator
 from pathlib import Path
-from types import TracebackType
-from typing import Self
 
 from harness.agent import Agent, AgentConfig, AgentState, RunCompletedEvent
 from harness.permissions import PermissionPolicy
@@ -13,14 +10,14 @@ from harness.tools import (
 )
 from harness.types import (
     MessageEndEvent,
-    ModelRequest,
-    StreamEvent,
     TextDeltaEvent,
     ToolCallBlock,
     ToolCallDeltaEvent,
     ToolCallEndEvent,
     ToolCallStartEvent,
+    ToolResultBlock,
 )
+from tests.providers import ScriptedProvider
 
 
 def test_truncate_head_tail_with_optional_spill_dir(tmp_path: Path) -> None:
@@ -185,37 +182,10 @@ async def test_shell_tool_formatting_and_timeout(tmp_path: Path) -> None:
     assert "timed_out: true" in timed.content
 
 
-class _TwoTurnCodingProvider:
-    def __init__(self, turns: list[list[StreamEvent]]) -> None:
-        self._turns = list(turns)
-
-    @property
-    def name(self) -> str:
-        return "fake"
-
-    async def stream(self, request: ModelRequest) -> AsyncIterator[StreamEvent]:
-        for ev in self._turns.pop(0):
-            yield ev
-
-    async def aclose(self) -> None:
-        return None
-
-    async def __aenter__(self) -> Self:
-        return self
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: TracebackType | None,
-    ) -> None:
-        return None
-
-
 async def test_agent_end_to_end_coding_workflow_with_permissions(tmp_path: Path) -> None:
     (tmp_path / "calc.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
 
-    provider = _TwoTurnCodingProvider(
+    provider = ScriptedProvider(
         [
             # Turn 1: fix the bug with edit_file
             [
@@ -263,7 +233,7 @@ async def test_agent_end_to_end_coding_workflow_with_permissions(tmp_path: Path)
     assert any(
         "Permission denied" in m.content[0].content
         for m in state.messages
-        if m.role == "tool" and hasattr(m.content[0], "content")
+        if m.role == "tool" and isinstance(m.content[0], ToolResultBlock)
     )
 
 

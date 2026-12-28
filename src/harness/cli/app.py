@@ -17,7 +17,6 @@ from harness.cli.commands import VALID_PERMISSION_MODES
 from harness.cli.headless import (
     EXIT_CANCELLED,
     EXIT_ERROR,
-    OutputFormat,
     run_headless,
 )
 from harness.cli.render import TerminalRenderer
@@ -354,7 +353,7 @@ def cli(
                     headless_prompt,
                     state=state,
                     conversation=conversation,
-                    output_format=cast(OutputFormat, output_fmt),
+                    output_format=output_fmt,
                 )
 
         try:

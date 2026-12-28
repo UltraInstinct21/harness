@@ -1,8 +1,5 @@
 import asyncio
-from collections.abc import AsyncIterator
 from contextlib import aclosing
-from types import TracebackType
-from typing import Self
 
 import pytest
 from pydantic import BaseModel
@@ -33,7 +30,6 @@ from harness.tools import Tool, ToolRegistry
 from harness.types import (
     MessageEndEvent,
     MessageStartEvent,
-    ModelRequest,
     ProviderErrorEvent,
     StreamEvent,
     TextDeltaEvent,
@@ -43,42 +39,7 @@ from harness.types import (
     Usage,
     UsageEvent,
 )
-
-
-class _ScriptedProvider:
-    """Deterministic scripted ModelProvider for testing Agent loop behavior."""
-
-    def __init__(self, turns: list[list[StreamEvent] | Exception]) -> None:
-        self._turns = list(turns)
-        self.requests: list[ModelRequest] = []
-
-    @property
-    def name(self) -> str:
-        return "scripted"
-
-    async def stream(self, request: ModelRequest) -> AsyncIterator[StreamEvent]:
-        self.requests.append(request)
-        if not self._turns:
-            raise AssertionError("ScriptedProvider ran out of turns")
-        step = self._turns.pop(0)
-        if isinstance(step, Exception):
-            raise step
-        for event in step:
-            yield event
-
-    async def aclose(self) -> None:
-        return None
-
-    async def __aenter__(self) -> Self:
-        return self
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: TracebackType | None,
-    ) -> None:
-        await self.aclose()
+from tests.providers import ScriptedProvider
 
 
 class AddArgs(BaseModel):
@@ -112,7 +73,7 @@ async def _collect(agent: Agent, prompt: str, *, state: AgentState | None = None
 
 
 async def test_direct_text_response() -> None:
-    provider = _ScriptedProvider(
+    provider = ScriptedProvider(
         [
             [
                 MessageStartEvent(message_id="m1", model="test-model"),
@@ -149,7 +110,7 @@ async def test_direct_text_response() -> None:
 
 
 async def test_multi_step_single_and_parallel_tool_calls() -> None:
-    provider = _ScriptedProvider(
+    provider = ScriptedProvider(
         [
             # Turn 1: two parallel tool calls
             [
@@ -188,7 +149,7 @@ async def test_multi_step_single_and_parallel_tool_calls() -> None:
 
 
 async def test_malformed_and_invalid_tool_calls_allow_model_self_correction() -> None:
-    provider = _ScriptedProvider(
+    provider = ScriptedProvider(
         [
             # Turn 1: malformed JSON tool call
             [
@@ -243,7 +204,7 @@ async def test_tool_output_truncation() -> None:
             handler=lambda _: "x" * 100,
         )
     )
-    provider = _ScriptedProvider(
+    provider = ScriptedProvider(
         [
             [
                 ToolCallStartEvent(id="c1", name="big"),
@@ -275,7 +236,7 @@ async def test_budget_max_turns_and_max_tool_calls() -> None:
         ]
         for i in range(5)
     ]
-    provider = _ScriptedProvider(infinite_tool_turns)
+    provider = ScriptedProvider(infinite_tool_turns)
     state = AgentState()
     agent = Agent(
         provider,
@@ -289,7 +250,7 @@ async def test_budget_max_turns_and_max_tool_calls() -> None:
     assert state.status == "budget_exceeded"
 
     # 2. max_tool_calls exhaustion rolls back dangling assistant ToolCallBlock
-    provider2 = _ScriptedProvider(
+    provider2 = ScriptedProvider(
         [
             [
                 ToolCallStartEvent(id="c1", name="add"),
@@ -319,7 +280,7 @@ async def test_budget_max_turns_and_max_tool_calls() -> None:
 
 
 async def test_budget_max_total_tokens() -> None:
-    provider = _ScriptedProvider(
+    provider = ScriptedProvider(
         [
             [
                 ToolCallStartEvent(id="c1", name="add"),
@@ -346,7 +307,7 @@ async def test_budget_max_total_tokens() -> None:
 
 async def test_provider_retryable_and_fatal_errors() -> None:
     # Retryable 429 succeeds on retry 2
-    provider = _ScriptedProvider(
+    provider = ScriptedProvider(
         [
             RateLimitError("slow down", retry_after=0.0),
             ProviderUnavailableError("503"),
@@ -365,7 +326,7 @@ async def test_provider_retryable_and_fatal_errors() -> None:
     assert len(provider.requests) == 3
 
     # Non-retryable 401 fails immediately without retrying
-    provider_fatal = _ScriptedProvider([AuthenticationError("bad key", status_code=401)])
+    provider_fatal = ScriptedProvider([AuthenticationError("bad key", status_code=401)])
     state_fatal = AgentState()
     agent_fatal = Agent(
         provider_fatal,
@@ -378,7 +339,7 @@ async def test_provider_retryable_and_fatal_errors() -> None:
     assert len(provider_fatal.requests) == 1
 
     # Mid-stream ProviderErrorEvent emits RunFailedEvent
-    provider_mid = _ScriptedProvider(
+    provider_mid = ScriptedProvider(
         [[ProviderErrorEvent(message="upstream died", code="502")]]
     )
     events_mid = await _collect(Agent(provider_mid, AgentConfig(model="m")), "hi")
@@ -397,7 +358,7 @@ async def test_cancellation_during_tool_execution_preserves_valid_state() -> Non
     reg = ToolRegistry()
     reg.register(Tool(name="hang", description="", args_model=EmptyArgs, handler=hang_forever))
 
-    provider = _ScriptedProvider(
+    provider = ScriptedProvider(
         [
             [
                 ToolCallStartEvent(id="c1", name="hang"),
@@ -429,7 +390,7 @@ async def test_cancellation_during_tool_execution_preserves_valid_state() -> Non
 
 
 async def test_long_retry_after_surfaces_without_sleeping() -> None:
-    provider = _ScriptedProvider([RateLimitError("slow down", retry_after=4482)])
+    provider = ScriptedProvider([RateLimitError("slow down", retry_after=4482)])
     async with asyncio.timeout(1):
         events = await _collect(Agent(provider, AgentConfig(model="m")), "hello")
     final = events[-1]
@@ -455,7 +416,7 @@ async def test_default_budget_is_unlimited_turns_and_tool_calls() -> None:
     ]
     turns.append([TextDeltaEvent(text="All done"), MessageEndEvent(finish_reason="stop")])
 
-    provider = _ScriptedProvider(turns)
+    provider = ScriptedProvider(turns)
     state = AgentState()
     agent = Agent(provider, AgentConfig(model="m"), tools=_make_add_registry())
     events = await _collect(agent, "run 12 turns", state=state)

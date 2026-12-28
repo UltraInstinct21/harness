@@ -21,6 +21,7 @@ from harness.agent import (
     ToolExecutionCompletedEvent,
     ToolExecutionStartedEvent,
 )
+from harness.cli.review import numbered_patch
 from harness.cli.theme import (
     MONOCHROME_CODE_THEME,
     MONOCHROME_THEME,
@@ -41,7 +42,6 @@ def build_markdown(text: str) -> Markdown:
         sanitize_terminal_text(text),
         code_theme=MONOCHROME_CODE_THEME,
         inline_code_lexer="text",
-        inline_code_theme=MONOCHROME_CODE_THEME,
     )
 
 
@@ -77,27 +77,10 @@ def _format_tool_args(arguments: dict[str, object]) -> str:
 
 
 def _render_diff_text(diff_output: str) -> Text:
-    text = Text()
-    lines = sanitize_terminal_text(diff_output).splitlines()
-    shown = lines[:_MAX_DIFF_LINES]
-    for idx, line in enumerate(shown):
-        if idx > 0:
-            text.append("\n")
-        if line.startswith(("+++", "---")):
-            text.append(line, style="diff.meta")
-        elif line.startswith("@@"):
-            text.append(line, style="diff.hunk")
-        elif line.startswith("+"):
-            text.append(line, style="diff.add")
-        elif line.startswith("-"):
-            text.append(line, style="diff.remove")
-        else:
-            text.append(line, style="secondary")
+    lines = diff_output.splitlines()
+    text = numbered_patch("\n".join(lines[:_MAX_DIFF_LINES]))
     if len(lines) > _MAX_DIFF_LINES:
-        text.append(
-            f"\n... ({len(lines) - _MAX_DIFF_LINES} more diff lines)",
-            style="muted",
-        )
+        text.append(f"\n… {len(lines) - _MAX_DIFF_LINES} more lines", style="muted")
     return text
 
 
@@ -200,7 +183,7 @@ class TerminalRenderer:
 
             case ToolExecutionCompletedEvent(tool_name=name, result=result):
                 self._end_text_stream()
-                if result.is_error:
+                if result.failed:
                     line = Text("  × ", style="status.error")
                     line.append(f" {name} ", style="status.error")
                     preview = sanitize_terminal_text(result.content).strip()
@@ -257,7 +240,12 @@ class TerminalRenderer:
             case RunCancelledEvent():
                 self._end_text_stream()
                 self._buffered_text.clear()
-                self.console.print(Text("  [cancelled]", style="muted"))
+                self.console.print(
+                    Text(
+                        "  [cancelled] · /retry to resubmit · completed actions remain in effect",
+                        style="muted",
+                    )
+                )
 
             case RunFailedEvent(error=err):
                 self._end_text_stream()
@@ -355,6 +343,10 @@ class TerminalRenderer:
             ("/branch <id>", "Fork at an entry without changing files"),
             ("/branches", "List branch tips"),
             ("/switch <id>", "Switch to a branch tip"),
+            ("/diff", "Review Git changes and recorded edits"),
+            ("/todos", "Inspect the full task checklist (Ctrl+T)"),
+            ("/retry", "Resubmit the latest cancelled prompt"),
+            ("/timing", "Inspect model, tool and approval timings"),
             ("/tools", "List available tools"),
             ("/context", "Estimate input and reserved output tokens"),
             (
@@ -375,9 +367,9 @@ class TerminalRenderer:
         self.console.print(
             Text(
                 "  OpenCode keys (leader Ctrl+X): m models · l sessions · n new · y copy · "
-                "d toggle tools · c compact · x export · h help · q quit\n"
+                "d latest tool · D all tools · c compact · x export · h help · q quit\n"
                 "  Direct keys: F2/Shift+F2 cycle models · drag text to copy · click tool / "
-                "Ctrl+O expand · PgUp/Dn scroll · Ctrl+G bottom · Ctrl+C cancel",
+                "Ctrl+O latest · Alt+↑/↓ focus · Enter expand · Ctrl+F details · Ctrl+R raw · Ctrl+P commands · PgUp/Dn scroll · Ctrl+G bottom · Ctrl+C cancel",
                 style="muted",
             )
         )
@@ -420,6 +412,10 @@ class TerminalRenderer:
         table.add_row("Tool calls", str(tool_calls))
         table.add_row("Input tokens", str(in_tok))
         table.add_row("Output tokens", str(out_tok))
+        if usage.cached_tokens is not None:
+            table.add_row("Cached input", str(usage.cached_tokens))
+        if usage.reasoning_tokens is not None:
+            table.add_row("Reasoning output", str(usage.reasoning_tokens))
         table.add_row("Total tokens", str(total))
         self.console.print(table)
 

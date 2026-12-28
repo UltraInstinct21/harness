@@ -139,16 +139,23 @@ def _error_from_response(
         pass  # body was not JSON (e.g. an HTML 502 page)
 
     # 2. Pick the exception class
-    kw = {"provider": provider, "status_code": status}
     if status in (401, 403):
-        return AuthenticationError(message, **kw)
+        return AuthenticationError(message, provider=provider, status_code=status)
     if status == 429:
         delay = _parse_retry_after(headers.get("retry-after"))
         if code in ("FreeUsageLimitError", "insufficient_quota"):
             if delay:
                 message = f"{message} Provider retry delay: {delay:g} seconds."
-            return RateLimitError(message, retryable=False, retry_after=delay, **kw)
-        return RateLimitError(message, retry_after=delay, **kw)
+            return RateLimitError(
+                message,
+                retryable=False,
+                retry_after=delay,
+                provider=provider,
+                status_code=status,
+            )
+        return RateLimitError(
+            message, retry_after=delay, provider=provider, status_code=status
+        )
     if status in (400, 413, 422):
         text = f"{code} {message}".lower()
         if (
@@ -156,11 +163,11 @@ def _error_from_response(
             or "maximum context" in text
             or "too many tokens" in text
         ):
-            return ContextLengthError(message, **kw)
-        return InvalidRequestError(message, **kw)
+            return ContextLengthError(message, provider=provider, status_code=status)
+        return InvalidRequestError(message, provider=provider, status_code=status)
     if status >= 500:
-        return ProviderUnavailableError(message, **kw)
-    return ProviderError(message, **kw)
+        return ProviderUnavailableError(message, provider=provider, status_code=status)
+    return ProviderError(message, provider=provider, status_code=status)
 
 
 _FINISH_REASONS = {
@@ -175,8 +182,7 @@ _FINISH_REASONS = {
 class _StreamNormalizer:
     """Turn decoded OpenAI chunk dicts into StreamEvents. No I/O."""
 
-    def __init__(self, tool_names: dict[str, str] | None = None) -> None:
-        self._tool_names = tool_names or {}
+    def __init__(self) -> None:
         self.started = False
         self.open_tool_calls: dict[int, str] = {}
         self.finish_reason: str | None = None
@@ -224,7 +230,7 @@ class _StreamNormalizer:
 
             if idx not in self.open_tool_calls:
                 call_id = tc.get("id") or f"call_{idx}"
-                name = self._tool_names.get(fn.get("name") or "", fn.get("name") or "")
+                name = fn.get("name") or ""
                 self.open_tool_calls[idx] = call_id
                 events.append(ToolCallStartEvent(id=call_id, name=name))
 
@@ -288,14 +294,16 @@ class OpenAICompatibleProvider:
 
     async def stream(self, request: ModelRequest) -> AsyncGenerator[StreamEvent]:
         body = _build_body(request, include_usage=self._include_usage)
-        tool_names: dict[str, str] = {}
+        zen_calls = None
         if self._free_model_shaping or (
             self._auto_free_lane and _is_free_model_id(request.model)
         ):
+            from harness.provider.zen.calls import ZenCalls
             from harness.provider.zen.shape import shape_chat_body
 
             body, tool_names = shape_chat_body(body)
-        normalizer = _StreamNormalizer(tool_names)
+            zen_calls = ZenCalls(tool_names)
+        normalizer = _StreamNormalizer()
 
         try:
             async with self._client.stream(
@@ -328,7 +336,11 @@ class OpenAICompatibleProvider:
                             )
 
                         for ev in normalizer.feed(payload):
-                            yield ev
+                            if zen_calls is None:
+                                yield ev
+                            else:
+                                for item in zen_calls.adapt(ev):
+                                    yield item
                         if normalizer.done:
                             return
 

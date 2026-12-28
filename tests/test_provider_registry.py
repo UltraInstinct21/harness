@@ -1,7 +1,3 @@
-from collections.abc import AsyncIterator
-from types import TracebackType
-from typing import Self
-
 import pytest
 from pydantic import SecretStr, ValidationError
 
@@ -14,34 +10,7 @@ from harness.provider import (
     ProviderRegistry,
     create_default_registry,
 )
-from harness.types import ModelRequest, StreamEvent
-
-
-class _DummyProvider:
-    def __init__(self, name: str = "dummy") -> None:
-        self._name = name
-
-    @property
-    def name(self) -> str:
-        return self._name
-
-    async def stream(self, request: ModelRequest) -> AsyncIterator[StreamEvent]:
-        if False:  # pragma: no cover
-            yield  # type: ignore[misc]
-
-    async def aclose(self) -> None:
-        return None
-
-    async def __aenter__(self) -> Self:
-        return self
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: TracebackType | None,
-    ) -> None:
-        await self.aclose()
+from tests.providers import ScriptedProvider
 
 
 def test_provider_config_normalizes_name_and_masks_secret() -> None:
@@ -60,13 +29,12 @@ def test_provider_config_validation_errors() -> None:
         ProviderConfig(provider="openai", timeout=0)
 
     cfg = ProviderConfig(provider="openai")
-    with pytest.raises(ValidationError):
-        cfg.provider = "anthropic"  # type: ignore[misc]
+    pytest.raises(ValidationError, setattr, cfg, "provider", "anthropic")
 
 
 def test_registry_register_contains_list_and_create() -> None:
     registry = ProviderRegistry()
-    registry.register("  Custom ", lambda cfg: _DummyProvider(cfg.provider))
+    registry.register("  Custom ", lambda cfg: ScriptedProvider(name=cfg.provider))
 
     assert "custom" in registry
     assert "CUSTOM" in registry
@@ -81,12 +49,12 @@ def test_registry_register_contains_list_and_create() -> None:
 
 def test_registry_duplicate_and_overwrite() -> None:
     registry = ProviderRegistry()
-    registry.register("fake", lambda _: _DummyProvider("v1"))
+    registry.register("fake", lambda _: ScriptedProvider(name="v1"))
 
     with pytest.raises(ValueError, match="already registered"):
-        registry.register("FAKE", lambda _: _DummyProvider("v2"))
+        registry.register("FAKE", lambda _: ScriptedProvider(name="v2"))
 
-    registry.register("FAKE", lambda _: _DummyProvider("v2"), overwrite=True)
+    registry.register("FAKE", lambda _: ScriptedProvider(name="v2"), overwrite=True)
     provider = registry.create(ProviderConfig(provider="fake"))
     assert provider.name == "v2"
 

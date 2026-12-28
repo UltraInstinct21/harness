@@ -13,6 +13,7 @@ from harness.agent.events import (
     RunCancelledEvent,
     RunCompletedEvent,
     RunFailedEvent,
+    RunMetrics,
     RunStartedEvent,
     StopReason,
     ToolExecutionCompletedEvent,
@@ -30,6 +31,7 @@ from harness.types import (
     Message,
     TextDeltaEvent,
     ToolResultBlock,
+    Usage,
 )
 
 _TRUNCATION_SUFFIX = "\n...[truncated]"
@@ -43,11 +45,7 @@ def _truncate_tool_result(
     if len(result.content) <= max_chars:
         return result
     truncated = result.content[:max_chars] + _TRUNCATION_SUFFIX
-    return ToolResultBlock(
-        tool_call_id=result.tool_call_id,
-        content=truncated,
-        is_error=result.is_error,
-    )
+    return result.model_copy(update={"content": truncated})
 
 
 def _check_pre_turn_budget(
@@ -124,6 +122,29 @@ class Agent:
         state.status = "running"
 
         started_at = time.monotonic()
+        model_time = approval_time = question_time = tool_time = retry_time = 0.0
+        first_activity = first_text = first_tool = None
+        run_usage = Usage()
+        complete = True
+        prompt_index = len(state.messages)
+
+        def metrics() -> RunMetrics:
+            result = RunMetrics(
+                elapsed=time.monotonic() - started_at,
+                model=model_time,
+                approval=approval_time,
+                question=question_time,
+                tools=tool_time,
+                retry=retry_time,
+                first_activity=first_activity,
+                first_text=first_text,
+                first_tool=first_tool,
+                usage=run_usage,
+                complete=complete and run_turns > 0,
+            )
+            state.summaries[len(state.messages)] = result
+            return result
+
         budget = self._config.budget
         run_turns = 0
         run_tool_calls = 0
@@ -153,6 +174,7 @@ class Agent:
                 if stop_reason is not None:
                     state.status = "budget_exceeded"
                     yield RunCompletedEvent(
+                        metrics=metrics(),
                         run_id=run_id,
                         final_message=last_message,
                         stop_reason=stop_reason,
@@ -186,17 +208,23 @@ class Agent:
                 for attempt in range(self._config.max_provider_retries + 1):
                     acc = StreamAccumulator()
                     yielded_text = False
+                    attempt_start = time.monotonic()
                     try:
                         async with aclosing(self._provider.stream(request)) as events:
                             async for event in events:
+                                if first_activity is None:
+                                    first_activity = time.monotonic() - started_at
                                 acc.feed(event)
                                 if isinstance(event, TextDeltaEvent) and event.text:
+                                    if first_text is None:
+                                        first_text = time.monotonic() - started_at
                                     yielded_text = True
                                     yield AgentTextDeltaEvent(
                                         run_id=run_id,
                                         turn=run_turns,
                                         text=event.text,
                                     )
+                        model_time += time.monotonic() - attempt_start
                         response = acc.build()
                         break  # stream succeeded!
                     except ProviderError as exc:
@@ -226,6 +254,7 @@ class Agent:
                                 )
                                 if delay > 0:
                                     await asyncio.sleep(delay)
+                                retry_time += time.monotonic() - attempt_start
                                 continue
 
                         # Fatal error or retries exhausted
@@ -250,7 +279,10 @@ class Agent:
                     return
 
                 # 6. Record usage
+                if response.usage is None or response.usage.completion_tokens is None:
+                    complete = False
                 if response.usage is not None:
+                    run_usage = run_usage.plus(response.usage)
                     total = state.record_usage(response.usage)
                     yield UsageUpdatedEvent(
                         run_id=run_id,
@@ -278,6 +310,7 @@ class Agent:
                 if not has_tools:
                     state.status = "completed"
                     yield RunCompletedEvent(
+                        metrics=metrics(),
                         run_id=run_id,
                         final_message=response.message,
                         stop_reason="completed",
@@ -300,6 +333,7 @@ class Agent:
                             incomplete_turn_start = None
                         state.status = "budget_exceeded"
                         yield RunCompletedEvent(
+                            metrics=metrics(),
                             run_id=run_id,
                             final_message=last_message,
                             stop_reason=tool_stop,
@@ -308,6 +342,8 @@ class Agent:
                         )
                         return
 
+                    if first_tool is None:
+                        first_tool = time.monotonic() - started_at
                     yield ToolExecutionStartedEvent(
                         run_id=run_id,
                         turn=run_turns,
@@ -321,6 +357,14 @@ class Agent:
                     )
                     result = _truncate_tool_result(result, budget.max_tool_output_chars)
 
+                    state.apply_result(call, result)
+                    if result.details:
+                        approval_time += (result.details.approval_ms or 0) / 1000
+                        seconds = (result.details.duration_ms or 0) / 1000
+                        if call.name == "ask_user":
+                            question_time += seconds
+                        else:
+                            tool_time += seconds
                     run_tool_calls += 1
                     state.tool_calls_executed += 1
                     state.messages.append(Message.tool_result(result))
@@ -358,7 +402,10 @@ class Agent:
         except asyncio.CancelledError:
             # Clean up dangling assistant tool calls before leaving state behind
             if incomplete_turn_start is not None:
+                interrupted = state.messages[incomplete_turn_start:]
                 del state.messages[incomplete_turn_start:]
+                state.retain_completed(interrupted)
+            state.cancelled.add(prompt_index)
             state.status = "cancelled"
             yield RunCancelledEvent(
                 run_id=run_id,
