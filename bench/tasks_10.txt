@@ -1,0 +1,13 @@
+# Curated 10-task Terminal-Bench 2.0 slice (2 easy, 8 medium; all <= 900s default timeout)
+# Balanced across git, debugging, data processing, file recovery, security, polyglot coding, and sysadmin.
+# First task (fix-git) is also used for the 1-task smoke test.
+fix-git
+overfull-hbox
+log-summary-date-ranges
+regex-log
+db-wal-recovery
+openssl-selfsigned-cert
+sanitize-git-repo
+git-leak-recovery
+polyglot-c-py
+nginx-request-logging

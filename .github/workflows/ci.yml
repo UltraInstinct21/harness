@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.14
+        run: uv python install 3.14
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Lint with Ruff
+        run: uv run ruff check .
+
+      - name: Static type check with ty
+        run: uv run ty check src tests
+
+      - name: Run unit tests
+        run: uv run pytest tests/unit
+
+      - name: Run integration tests
+        run: uv run pytest tests/integration
+
+      - name: Run end-to-end tests
+        run: uv run pytest tests/e2e
+
+      - name: Build distribution and verify clean install
+        run: |
+          rm -rf dist
+          uv build
+          uv venv /tmp/rath-smoke
+          uv pip install --python /tmp/rath-smoke/bin/python dist/*.whl
+          /tmp/rath-smoke/bin/rath --help
+          /tmp/rath-smoke/bin/rath-acp --help
+          /tmp/rath-smoke/bin/python -c "import rath_cli, rath_cli.acp"

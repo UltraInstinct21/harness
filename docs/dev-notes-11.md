@@ -3,15 +3,15 @@
 [Stage 10](dev-notes-10.md) made configuration, retries, logging and usage
 accounting predictable. Stage 11 makes the harness extensible so developers can
 observe or customize agent execution, add custom tools and load Markdown skills
-without modifying [the agent loop](../src/harness/agent/loop.py).
+without modifying [the agent loop](../src/rath_cli/agent/loop.py).
 
 ## Using the CLI
 
 - `/skill` (or `/skills`) lists discovered Markdown skills from the user skills
-  directory (`$HARNESS_SKILLS_DIR`, `$XDG_CONFIG_HOME/harness/skills`,
-  `~/Library/Application Support/harness/skills` on macOS, or
-  `%APPDATA%\harness\skills` on Windows) and workspace `skills/` or
-  `.harness/skills/` folders.
+  directory (`$RATH_SKILLS_DIR`, `$XDG_CONFIG_HOME/harness/skills`,
+  `~/Library/Application Support/rath/skills` on macOS, or
+  `%APPDATA%\rath\skills` on Windows) and workspace `skills/` or
+  `.rath/skills/` folders.
 - `/skill <name>` activates a skill for the current conversation; `/skill off <name>`
   or `/skill clear` deactivates it. Tab completion and inline suggestions include
   discovered skill names.
@@ -25,7 +25,7 @@ without modifying [the agent loop](../src/harness/agent/loop.py).
 
 ## 11.1 Lifecycle hooks
 
-[src/harness/hooks.py](../src/harness/hooks.py) provides `HookRegistry`,
+[src/rath_cli/hooks.py](../src/rath_cli/hooks.py) provides `HookRegistry`,
 `HookContext`, `HookDecision`, and `HookHandle` supporting both synchronous and
 asynchronous callbacks registered with `hooks.register(...)` or `@hooks.on(...)`.
 Hooks execute in deterministic `(priority, registration_order)` sequence and
@@ -44,7 +44,7 @@ follow three distinct failure policies:
 
 ## 11.2 Custom tools
 
-- `@tool(...)` in [src/harness/tools/base.py](../src/harness/tools/base.py)
+- `@tool(...)` in [src/rath_cli/tools/base.py](../src/rath_cli/tools/base.py)
   wraps either a single-Pydantic-model handler or a plain typed Python function
   (sync or async) into a `Tool`, automatically deriving its JSON schema.
 - `Agent.register_tool(custom_tool, overwrite=...)` and
@@ -55,7 +55,7 @@ follow three distinct failure policies:
 
 ## 11.3 Markdown-based skills
 
-[src/harness/skills.py](../src/harness/skills.py) implements two-phase
+[src/rath_cli/skills.py](../src/rath_cli/skills.py) implements two-phase
 progressive disclosure:
 
 1. **Discovery (metadata only):** `SkillRegistry.discover(...)` scans direct
@@ -71,7 +71,7 @@ progressive disclosure:
 
 ## 11.4 Extension trust model
 
-[src/harness/extensions.py](../src/harness/extensions.py) separates extensions
+[src/rath_cli/extensions.py](../src/rath_cli/extensions.py) separates extensions
 into four privilege tiers (`ExtensionKind`: `data`, `markdown`, `python`,
 `process`):
 
@@ -82,7 +82,7 @@ into four privilege tiers (`ExtensionKind`: `data`, `markdown`, `python`,
   and access to environment secrets. `ExtensionManager.load_python_extension`
   raises `ExtensionTrustError` unless `trusted=True` is passed explicitly.
 - In the CLI, `[extensions].enabled` is stripped from untrusted
-  `<workspace>/.harness.toml` by [config.py](../src/harness/config.py) and is
+  `<workspace>/.rath.toml` by [config.py](../src/rath_cli/config.py) and is
   only loaded from trusted user configuration. Registered sync/async teardown
   callbacks run in reverse order via `await extension_manager.aclose()`.
 
@@ -92,8 +92,8 @@ Run this snippet from the repository root with `uv run python`:
 
 ```python
 import asyncio
-from harness import Agent, AgentConfig, HookContext, HookDecision, HookRegistry, PermissionPolicy, tool
-from harness.types import (
+from rath_cli import Agent, AgentConfig, HookContext, HookDecision, HookRegistry, PermissionPolicy, tool
+from rath_cli.types import (
     MessageEndEvent,
     ModelRequest,
     TextDeltaEvent,

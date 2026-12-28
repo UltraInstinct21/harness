@@ -357,4 +357,4 @@ export const lessonNumber = (index: number) =>
   String(index + 1).padStart(2, "0");
 export const resumeKey = "harness-last-lesson";
 
-export const REPO_URL = "https://github.com/UltraInstinct21/harness";
+export const REPO_URL = "https://github.com/UltraInstinct21/rath-cli";

@@ -8,7 +8,7 @@ export interface ModuleSpec {
 
 export const MODULES: ModuleSpec[] = [
   {
-    path: "src/harness/__init__.py",
+    path: "src/rath_cli/__init__.py",
     layer: "Package Root",
     visibility: "Public API",
     responsibilities: [
@@ -17,7 +17,7 @@ export const MODULES: ModuleSpec[] = [
     exports: ["Agent", "LocalRuntime", "PermissionPolicy", "ModelProvider", "ToolRegistry", "... (113 symbols)"],
   },
   {
-    path: "src/harness/cli/ (app, tui, render, commands, theme, headless, review)",
+    path: "src/rath_cli/cli/ (app, tui, render, commands, theme, headless, review)",
     layer: "Layer 5: Terminal UI & Headless CLI",
     visibility: "CLI Consumer",
     responsibilities: [
@@ -28,7 +28,7 @@ export const MODULES: ModuleSpec[] = [
     exports: ["app", "main()", "HarnessTUI", "run_headless()", "TerminalRenderer", "handle_slash_command()"],
   },
   {
-    path: "src/harness/cli/sessions.py",
+    path: "src/rath_cli/cli/sessions.py",
     layer: "Layer 5: Session recording",
     visibility: "CLI Consumer",
     responsibilities: [
@@ -37,7 +37,7 @@ export const MODULES: ModuleSpec[] = [
     exports: ["Conversation", "select()", "resolve_id()", "tree_lines()"],
   },
   {
-    path: "src/harness/session/ (base, models, jsonl, redaction)",
+    path: "src/rath_cli/session/ (base, models, jsonl, redaction)",
     layer: "Session storage and replay",
     visibility: "Public API",
     responsibilities: [
@@ -47,7 +47,7 @@ export const MODULES: ModuleSpec[] = [
     exports: ["SessionStore", "JsonlSessionStore", "SessionEntry", "SessionTree", "SessionError"],
   },
   {
-    path: "src/harness/runtime/base.py & local.py",
+    path: "src/rath_cli/runtime/base.py & local.py",
     layer: "Layer 3: Execution Runtime",
     visibility: "Public API",
     responsibilities: [
@@ -57,7 +57,7 @@ export const MODULES: ModuleSpec[] = [
     exports: ["Runtime", "LocalRuntime", "CommandResult"],
   },
   {
-    path: "src/harness/permissions.py",
+    path: "src/rath_cli/permissions.py",
     layer: "Layer 3: Execution Policy",
     visibility: "Public API",
     responsibilities: [
@@ -66,7 +66,7 @@ export const MODULES: ModuleSpec[] = [
     exports: ["PermissionPolicy", "PermissionDecision", "PermissionMode", "PolicyAction", "ApprovalOutcome", "ApprovalHandler"],
   },
   {
-    path: "src/harness/tools/ (builtin, fs, web, workflow)",
+    path: "src/rath_cli/tools/ (builtin, fs, web, workflow)",
     layer: "Layer 3: Built-in Coding Tools",
     visibility: "Public API",
     responsibilities: [
@@ -76,7 +76,7 @@ export const MODULES: ModuleSpec[] = [
     exports: ["create_builtin_tools()", "register_builtin_tools()", "truncate_head_tail()", "make_*_tool()"],
   },
   {
-    path: "src/harness/agent/loop.py, state.py & events.py",
+    path: "src/rath_cli/agent/loop.py, state.py & events.py",
     layer: "Layer 4: Agent Runtime",
     visibility: "Public API",
     responsibilities: [
@@ -86,7 +86,7 @@ export const MODULES: ModuleSpec[] = [
     exports: ["Agent", "AgentState", "AgentConfig", "ExecutionBudget", "AgentEvent", "StopReason"],
   },
   {
-    path: "src/harness/types.py",
+    path: "src/rath_cli/types.py",
     layer: "Domain Types",
     visibility: "Public API",
     responsibilities: [
@@ -96,7 +96,7 @@ export const MODULES: ModuleSpec[] = [
     exports: ["Message", "ContentBlock", "StreamEvent", "Usage", "ToolSpec", "ModelRequest", "ModelMetadata"],
   },
   {
-    path: "src/harness/tools/base.py, registry.py & accumulator.py",
+    path: "src/rath_cli/tools/base.py, registry.py & accumulator.py",
     layer: "Layer 3: Tool Core & Assembly",
     visibility: "Public API",
     responsibilities: [
@@ -107,7 +107,7 @@ export const MODULES: ModuleSpec[] = [
     exports: ["tool", "Tool", "ToolRegistry", "StreamAccumulator", "AccumulatedResponse", "MalformedToolCall", "accumulate_stream()"],
   },
   {
-    path: "src/harness/provider/ (base, exceptions, openai, anthropic, llama_cpp, zen, registry)",
+    path: "src/rath_cli/provider/ (base, exceptions, openai, anthropic, llama_cpp, zen, registry)",
     layer: "Layer 2 & 3: Providers",
     visibility: "Public API",
     responsibilities: [
@@ -117,7 +117,7 @@ export const MODULES: ModuleSpec[] = [
     exports: ["ModelProvider", "ProviderError", "ProviderRegistry", "OpenAICompatibleProvider", "AnthropicProvider"],
   },
   {
-    path: "src/harness/sse.py",
+    path: "src/rath_cli/sse.py",
     layer: "Layer 1: Shared Wire Framing",
     visibility: "Internal",
     responsibilities: [
@@ -127,7 +127,7 @@ export const MODULES: ModuleSpec[] = [
     exports: ["SSEEvent", "SSEParser", "iter_sse_events()"],
   },
   {
-    path: "src/harness/client.py",
+    path: "src/rath_cli/client.py",
     layer: "Stage 2 Compatibility",
     visibility: "Legacy Track",
     responsibilities: [
@@ -136,7 +136,7 @@ export const MODULES: ModuleSpec[] = [
     exports: ["LLMClient", "StreamError", "parse_stream_payload()"],
   },
   {
-    path: "src/harness/context.py",
+    path: "src/rath_cli/context.py",
     layer: "Layer 4: Request construction",
     visibility: "Public API",
     responsibilities: [
@@ -146,55 +146,55 @@ export const MODULES: ModuleSpec[] = [
     exports: ["ContextBuilder", "ContextError", "project_instructions()"],
   },
   {
-    path: "src/harness/config.py",
+    path: "src/rath_cli/config.py",
     layer: "Configuration",
     visibility: "Public API",
     responsibilities: ["Merge user settings, filtered project TOML, environment and flags. Validate budgets, retry limits and permissions."],
     exports: ["load_config", "HarnessConfig", "LoadedConfig"],
   },
   {
-    path: "src/harness/observability.py and accounting.py",
+    path: "src/rath_cli/observability.py and accounting.py",
     layer: "Run diagnostics",
     visibility: "Public API",
     responsibilities: ["Correlate JSONL events by session and run, classify failures and estimate cost using cached and uncached token counts."],
     exports: ["configure_logging", "bind_correlation", "classify_error", "lookup_pricing", "estimate_cost_usd"],
   },
   {
-    path: "src/harness/hooks.py and extensions.py",
+    path: "src/rath_cli/hooks.py and extensions.py",
     layer: "Extension lifecycle",
     visibility: "Public API",
     responsibilities: ["Run ordered callbacks around agent actions. Load explicitly trusted Python modules and release resources in reverse registration order."],
     exports: ["HookRegistry", "HookContext", "HookDecision", "ExtensionManager", "ExtensionContext"],
   },
   {
-    path: "src/harness/skills.py",
+    path: "src/rath_cli/skills.py",
     layer: "Skill discovery and loading",
     visibility: "Public API",
     responsibilities: ["Discover SKILL.md metadata and fetch bounded instructions on request. Active skills share the context budget with project guidance and history."],
     exports: ["SkillRegistry", "LoadedSkill", "make_load_skill_tool"],
   },
   {
-    path: "src/harness/mcp/client.py",
+    path: "src/rath_cli/mcp/client.py",
     layer: "MCP client",
     visibility: "Public API",
     responsibilities: ["Launch trusted stdio servers, register their tools, normalize responses and close sessions."],
     exports: ["McpManager", "McpServerInfo", "namespace_mcp_tool", "normalize_mcp_result", "sanitize_mcp_env"],
   },
   {
-    path: "src/harness/acp/",
+    path: "src/rath_cli/acp/",
     layer: "Editor adapter",
     visibility: "Public API",
     responsibilities: ["Serve ACP over stdio, translate agent events, request approval and restore editor sessions."],
     exports: ["HarnessAcpAgent", "event_to_session_updates", "map_permission_outcome", "history_to_session_updates"],
   },
   {
-    path: "tests/ (27 test suites)",
+    path: "tests/ (unit, integration, e2e, fixtures)",
     layer: "Verification",
     visibility: "Test Suite",
     responsibilities: [
-      "391 tests covering ACP, MCP, extensions, context budgets, compaction, session replay, interrupted writes, branching, TUI/CLI/headless modes, UI-import isolation, LocalRuntime, built-in coding tools, permissions, agent loop, types, tools, providers, SSE parser, legacy client, and cross-provider contracts.",
+      "408 tests covering unit components, integration layers (ACP, MCP, extensions, TUI /settings & /connect, context compaction, session replay, branching, UI/ACP import isolation), and deterministic temporary-repo E2E workflows.",
     ],
-    exports: ["391 collected tests"],
+    exports: ["408 collected tests"],
   },
 ];
 
@@ -260,7 +260,7 @@ export const ROADMAP_BRIDGE: RoadmapMilestone[] = [
     title: "Monochrome interactive TUI, slash commands, and headless CLI",
     status: "Completed",
     summary:
-      "Typer + Rich + Prompt Toolkit CLI package strictly isolated to src/harness/cli/: pinned-bar dark monochrome TUI, live ANSI Markdown, slash commands with autocomplete/auto-suggest, inline Future approvals, headless text/JSONL modes, and 247 passing tests.",
+      "Typer + Rich + Prompt Toolkit CLI package strictly isolated to src/rath_cli/cli/: pinned-bar dark monochrome TUI, live ANSI Markdown, slash commands with autocomplete/auto-suggest, inline Future approvals, headless text/JSONL modes, and 247 passing tests.",
   },
   {
     stage: "Stage 8",
@@ -306,6 +306,18 @@ export const ROADMAP_BRIDGE: RoadmapMilestone[] = [
     stage: "Stage 13",
     title: "ACP integration",
     status: "Completed",
-    summary: "Stream editor updates, request approvals, cancel prompts and replay saved sessions over stdio.",
+    summary: "Stream editor updates, request approvals, cancel prompts and replay saved sessions over stdio via rath-acp.",
+  },
+  {
+    stage: "Stage 14",
+    title: "Testing architecture and harness optimizations",
+    status: "Completed",
+    summary: "Reorganized tests into unit/integration/e2e/fixtures, added safe parallel read-only tool batches, head-tail truncation, and actionable error recovery hints.",
+  },
+  {
+    stage: "Stage 15",
+    title: "Rath packaging, interactive setup and release",
+    status: "Completed",
+    summary: "Packaged rath-cli (import rath_cli, CLI rath), added /settings and masked /connect modals with 0600 auth.json, MIT license, and GitHub Actions CI.",
   },
 ];

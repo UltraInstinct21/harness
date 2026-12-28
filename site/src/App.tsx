@@ -95,7 +95,7 @@ export function App() {
           : route.page === "architecture"
             ? "Architecture"
             : "Reference";
-    document.title = title + " | Harness";
+    document.title = title + " | Rath";
     if (section === "syllabus")
       document.getElementById(section)?.scrollIntoView({ behavior: "instant" });
   }, [route]);
@@ -122,9 +122,9 @@ export function App() {
             }}
           >
             <span className="brand-mark" aria-hidden="true">
-              h
+              r
             </span>
-            <span>harness</span>
+            <span>rath</span>
           </a>
 
           <nav className="site-nav" aria-label="Primary">
@@ -154,7 +154,7 @@ export function App() {
               href={REPO_URL}
               target="_blank"
               rel="noreferrer"
-              aria-label="Open harness repository on GitHub"
+              aria-label="Open Rath repository on GitHub"
             >
               GitHub
               <ArrowUpRight size={13} strokeWidth={1.7} aria-hidden="true" />
@@ -214,10 +214,10 @@ export function App() {
 
       <footer className="site-footer">
         <div className="site-footer-inner">
-          <span>Harness · A coding agent built from first principles</span>
+          <span>Rath · You steer. Intelligence drives.</span>
           <span className="mono">
             <a href={REPO_URL} target="_blank" rel="noreferrer">
-              UltraInstinct21/harness
+              UltraInstinct21/rath-cli
             </a>
           </span>
         </div>

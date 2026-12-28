@@ -4,23 +4,26 @@ import { guideLink, lessons } from "../data/lessons";
 import { ToolExplorer } from "./ToolExplorer";
 import { CodeBlock } from "./CodeBlock";
 
-const CLI_USAGE_SNIPPET = `# Launch with MODEL_ID and the provider key from .env
-uv run harness --workspace .
+const CLI_USAGE_SNIPPET = `# Install Rath globally (exposes \`rath\`, \`rath-acp\`, and \`rath-zen-proxy\`)
+uv tool install rath-cli
+
+# Launch interactive TUI (use /connect for masked API keys, /settings for config)
+rath --workspace .
 
 # Run one prompt headlessly with text stdout / diagnostic stderr
-uv run harness -p "Summarize pyproject.toml" --permission-mode read_only
+rath -p "Summarize pyproject.toml" --permission-mode read_only
 
 # Resume the latest session in this workspace
-uv run harness --continue
+rath --continue
 
 # Stream structured JSONL AgentEvents from piped stdin (CI / scripting)
-echo "List every dependency in pyproject.toml" | uv run harness --output jsonl`;
+echo "List every dependency in pyproject.toml" | rath --output jsonl`;
 
 const LIBRARY_USAGE_SNIPPET = `import asyncio
 from contextlib import aclosing
 from pathlib import Path
 from pydantic import SecretStr
-from harness import (
+from rath_cli import (
     Agent, AgentConfig, AgentState, AgentTextDeltaEvent,
     LocalRuntime, PermissionPolicy, ProviderConfig,
     RunCompletedEvent, ToolExecutionStartedEvent,
@@ -58,11 +61,14 @@ export function ReferencePage({ theme }: { theme: "light" | "dark" }) {
   return (
     <article className="editorial-shell prose reference">
       <div className="eyebrow">Reference</div>
-      <h1 className="page-title">Run and inspect Harness</h1>
+      <h1 className="page-title">Run and inspect Rath</h1>
       <p>
-        From the repository root, use uv with Python 3.14. Set MODEL_ID and the
-        provider settings in your local .env file. Live model requests may
-        incur charges. Use a disposable workspace for edits.
+        Install <code>rath-cli</code> with <code>uv tool install rath-cli</code>{" "}
+        (Python 3.14+). Add provider keys via shell env vars or interactively
+        inside the TUI with <code>/connect</code> (saved privately as{" "}
+        <code>0600</code> in <code>~/.config/rath/auth.json</code>), and edit
+        defaults or the <code>llama_cpp</code> base URL via{" "}
+        <code>/settings</code>. Live model requests may incur charges.
       </p>
       <p>
         To try the test suite offline, run <code>uv run pytest -q</code>. The
@@ -129,20 +135,21 @@ export function ReferencePage({ theme }: { theme: "light" | "dark" }) {
       <h2 className="section-heading">Configuration and logs</h2>
       <p>
         Use <code>--config PATH</code> to select a user file or set{" "}
-        <code>HARNESS_CONFIG</code>. Project settings in the workspace root’s{" "}
-        <code>.harness.toml</code> can tighten the user permission mode.
-        Environment variables and explicit flags take priority. Keep API keys
-        in the environment. Project files cannot set provider endpoints,
-        session directories or log destinations.
+        <code>RATH_CONFIG</code> (defaults to{" "}
+        <code>~/.config/rath/config.toml</code>). Project settings in the
+        workspace root’s <code>.rath.toml</code> can tighten the user permission
+        mode. Environment variables and explicit flags take priority. Keep API
+        keys in shell env vars or saved via <code>/connect</code>. Project files
+        cannot set provider endpoints, session directories or log destinations.
       </p>
       <CodeBlock
-        title=".harness.toml"
+        title=".rath.toml"
         language="toml"
         theme={theme}
         code={'[permissions]\nmode = "ask"\n\n[budget]\nmax_turns = 8'}
       />
       <p>
-        Use <code>--log-level INFO --log-file ~/.harness/run.jsonl</code> to
+        Use <code>--log-level INFO --log-file ~/.rath/run.jsonl</code> to
         trace events by session and run ID. Check <code>/timing</code> for
         model time, tool execution and waits. <code>/usage</code> separates
         reported token counts from estimated cost. Unlisted models may show
@@ -151,8 +158,8 @@ export function ReferencePage({ theme }: { theme: "light" | "dark" }) {
       <h2 className="section-heading">Skills and extensions</h2>
       <p>
         Save a short review checklist in <code>skills/review/SKILL.md</code>{" "}
-        before starting Harness. The CLI also checks <code>.harness/skills/</code>{" "}
-        and your user skills folder. Set <code>HARNESS_SKILLS_DIR</code> to
+        before starting Rath. The CLI also checks <code>.rath/skills/</code>{" "}
+        and your user skills folder. Set <code>RATH_SKILLS_DIR</code> to
         replace the user directory or <code>--skills-dir PATH</code> to add one.
       </p>
       <CodeBlock
@@ -179,17 +186,17 @@ export function ReferencePage({ theme }: { theme: "light" | "dark" }) {
       <h2 className="section-heading">Connect an MCP server</h2>
       <p>
         Replace the example path with a trusted stdio server executable in your
-        user config. Harness starts it at launch, before any tool prompts.
-        Project <code>.harness.toml</code> files cannot start servers.
+        user config. Rath starts it at launch, before any tool prompts.
+        Project <code>.rath.toml</code> files cannot start servers.
       </p>
       <CodeBlock
-        title="~/.config/harness/config.toml (Linux)"
+        title="~/.config/rath/config.toml (Linux)"
         language="toml"
         theme={theme}
         code={'[mcp_servers.docs]\ncommand = "/path/to/docs-server"\ntimeout = 30.0'}
       />
       <p>
-        Restart Harness and run <code>/mcp</code> to see startup errors and
+        Restart Rath and run <code>/mcp</code> to see startup errors and
         discovered names. If the server offers <code>search</code>, look for{" "}
         <code>mcp__docs__search</code> in <code>/tools</code>. By default,
         workspace and ask modes require approval, read-only mode denies the
@@ -198,15 +205,14 @@ export function ReferencePage({ theme }: { theme: "light" | "dark" }) {
       </p>
       <h2 className="section-heading">Connect an editor over ACP</h2>
       <p>
-        Configure an ACP client to launch <code>harness-acp</code> from your
-        installed environment. From a repository checkout, use the following
-        launch command with a model you have configured.
+        Configure an ACP client to launch <code>rath-acp</code> from your
+        installed environment.
       </p>
       <CodeBlock
         title="Editor launch command"
         language="bash"
         theme={theme}
-        code="uv run harness-acp --model openai/gpt-4o --permission-mode ask"
+        code="rath-acp --model openai/gpt-4o --permission-mode ask"
       />
       <p>
         The process waits for JSON-RPC messages on stdin. Keep stdout clear
@@ -239,6 +245,7 @@ export function ReferencePage({ theme }: { theme: "light" | "dark" }) {
       </p>
       <p>
         Press <kbd>Ctrl+X</kbd>, then <kbd>m</kbd> to select a model,{" "}
+        <kbd>s</kbd> for settings, <kbd>k</kbd> to connect provider API keys,{" "}
         <kbd>l</kbd> to browse sessions or <kbd>y</kbd> to copy the selection
         or latest message. Use <kbd>d</kbd> after the same prefix to toggle
         the latest tool output or <kbd>D</kbd> to toggle all tool outputs.
@@ -254,7 +261,7 @@ export function ReferencePage({ theme }: { theme: "light" | "dark" }) {
       <p>
         <code>/context</code> estimates the next request. <code>/usage</code>{" "}
         tracks cumulative usage. For an 8,192-token deployment, start with{" "}
-        <code>uv run harness --continue --context-window 8192 --max-output-tokens 1024</code>{" "}
+        <code>rath --continue --context-window 8192 --max-output-tokens 1024</code>{" "}
         to leave 7,168 tokens for input, including instructions and tools.
       </p>
       <p>

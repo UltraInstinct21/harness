@@ -1,10 +1,21 @@
 [project]
-name = "harness"
+name = "rath-cli"
 version = "0.1.0"
-description = "Add your description here"
+description = "Rath — You steer. Intelligence drives. Open-source, provider-agnostic coding agent harness built in Python."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name = "UltraInstinct21", email = "sarthirajorekar2005@gmail.com" }
+]
+keywords = ["rath", "ai", "agent", "coding-agent", "harness", "llm", "mcp", "acp", "cli", "tui"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development",
 ]
 requires-python = ">=3.14"
 dependencies = [
@@ -18,13 +29,19 @@ dependencies = [
     "typer>=0.29.3",
 ]
 
+[project.urls]
+Homepage = "https://ultrainstinct21.github.io/rath-cli/"
+Repository = "https://github.com/UltraInstinct21/rath-cli"
+Documentation = "https://ultrainstinct21.github.io/rath-cli/#/reference"
+Issues = "https://github.com/UltraInstinct21/rath-cli/issues"
+
 [project.scripts]
-harness = "harness.cli:main"
-harness-acp = "harness.acp.cli:main"
-harness-zen-proxy = "harness.provider.zen.proxy:main"
+rath = "rath_cli.cli:main"
+rath-acp = "rath_cli.acp.cli:main"
+rath-zen-proxy = "rath_cli.provider.zen.proxy:main"
 
 [project.entry-points."pygments.styles"]
-harness-monochrome = "harness.cli.theme:_MonochromeDarkPygmentsStyle"
+rath-monochrome = "rath_cli.cli.theme:_MonochromeDarkPygmentsStyle"
 
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14.0"]

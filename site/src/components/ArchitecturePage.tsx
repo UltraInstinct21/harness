@@ -21,7 +21,7 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
         <h2 className="section-heading first">Module inventory</h2>
         <p>
           The CLI decides when to record a run. The storage API lives in{" "}
-          <code>harness.session</code>, so Python callers can use the same store
+          <code>rath_cli.session</code>, so Python callers can use the same store
           or keep <code>Agent.run</code> entirely in memory.
         </p>
 
@@ -106,18 +106,18 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
                 <td className="cell-primary">CLI &amp; TUI (cli/ only)</td>
                 <td className="mono">typer, rich, prompt-toolkit</td>
                 <td>
-                  Confined strictly to <code>src/harness/cli/</code> (enforced
+                  Confined strictly to <code>src/rath_cli/cli/</code> (enforced
                   by pytest): Typer flags, off-screen monochrome Rich ANSI
                   rendering, and a full-screen pinned-bar Prompt Toolkit app.
                 </td>
               </tr>
               <tr>
                 <td className="cell-primary">Quality &amp; Tests</td>
-                <td className="mono">pytest, ruff</td>
+                <td className="mono">pytest, ruff, ty</td>
                 <td>
-                  391 tests across 27 suites with{" "}
-                  <code>asyncio_mode = "auto"</code>, temporary workspaces, and{" "}
-                  <code>line-length = 88</code> formatting.
+                  408 tests organized into <code>tests/unit/</code>,{" "}
+                  <code>tests/integration/</code>, and <code>tests/e2e/</code>{" "}
+                  with <code>asyncio_mode = "auto"</code> and CI build checks.
                 </td>
               </tr>
             </tbody>
@@ -126,10 +126,11 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
       </section>
 
       <section className="content-section">
-        <h2 className="section-heading first">Roadmap: Stage 0 to Stage 13</h2>
+        <h2 className="section-heading first">Roadmap: Stage 0 to Stage 15</h2>
         <p>
-          Stage 12 connects Harness to external tools through MCP. Stage 13
-          lets editors start Harness and manage sessions through ACP.
+          Stage 12 connects Rath to external tools through MCP, Stage 13
+          exposes Rath to editors over ACP, Stage 14 optimizes tool batching
+          and tests, and Stage 15 packages <code>rath-cli</code> for release.
         </p>
 
         <div className="table-wrap">

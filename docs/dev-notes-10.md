@@ -8,10 +8,10 @@ correlation IDs, and reported-vs-estimated cost accounting.
 ## Using the CLI
 
 - `--config <path>` loads a specific user TOML file instead of the platform
-  default (`$HARNESS_CONFIG`, `$XDG_CONFIG_HOME/harness/config.toml` on Linux,
-  `~/Library/Application Support/harness/config.toml` on macOS, or
-  `%APPDATA%\harness\config.toml` on Windows).
-- `<workspace>/.harness.toml` overrides safe project defaults (model, context
+  default (`$RATH_CONFIG`, `$XDG_CONFIG_HOME/harness/config.toml` on Linux,
+  `~/Library/Application Support/rath/config.toml` on macOS, or
+  `%APPDATA%\rath\config.toml` on Windows).
+- `<workspace>/.rath.toml` overrides safe project defaults (model, context
   ratios, budgets, log level) and may tighten permissions, never loosen them.
 - `--log-level <DEBUG|INFO|WARNING|ERROR>` and `--log-file <path>` write
   single-line UTC JSONL execution logs. Interactive TUI mode never writes logs
@@ -24,27 +24,27 @@ correlation IDs, and reported-vs-estimated cost accounting.
 Example headless invocation with a config file and private log output:
 
 ```bash
-uv run harness \
-  --config ~/.config/harness/config.toml \
+uv run rath \
+  --config ~/.config/rath/config.toml \
   --log-level INFO \
-  --log-file ~/.harness/logs/harness.jsonl \
+  --log-file ~/.rath/logs/harness.jsonl \
   -p "Summarize the repository layout"
 ```
 
 ## 10.1 Layered configuration and security boundaries
 
-[src/harness/config.py](../src/harness/config.py) merges five layers from
+[src/rath_cli/config.py](../src/rath_cli/config.py) merges five layers from
 lowest to highest precedence and validates the final result with Pydantic v2
 (`HarnessConfig`):
 
 ```text
 Built-in defaults
   < User TOML config
-  < Project <workspace>/.harness.toml (security-filtered)
+  < Project <workspace>/.rath.toml (security-filtered)
   < Environment variables (PROVIDER, MODEL_ID, PERMISSION_MODE, PROVIDER_TIMEOUT,
-    LLAMA_CPP_BASE_URL, LLAMA_CPP_TIMEOUT, HARNESS_CONTEXT_WINDOW,
-    HARNESS_MAX_OUTPUT_TOKENS, HARNESS_SESSION_DIR, HARNESS_LOG_LEVEL,
-    HARNESS_LOG_FILE)
+    LLAMA_CPP_BASE_URL, LLAMA_CPP_TIMEOUT, RATH_CONTEXT_WINDOW,
+    RATH_MAX_OUTPUT_TOKENS, RATH_SESSION_DIR, RATH_LOG_LEVEL,
+    RATH_LOG_FILE)
   < Explicit CLI overrides
 ```
 
@@ -54,7 +54,7 @@ Untrusted repository guardrails:
    `providers.<name>.api_key` are stripped from both user and project TOML
    files with explicit warnings; API keys are always resolved from trusted
    environment variables.
-2. **Project config cannot weaken security.** `<workspace>/.harness.toml` is
+2. **Project config cannot weaken security.** `<workspace>/.rath.toml` is
    skipped if it is a symlink. Top-level `providers`, `sessions`, `extensions`,
    and `logging.file` are ignored with warnings so a cloned repository cannot
    redirect API traffic, session files, logs, or extensions.
@@ -67,7 +67,7 @@ Untrusted repository guardrails:
 ## 10.2 Reliability and error classification
 
 - **Jittered backoff:** `compute_retry_delay` in
-  [src/harness/agent/loop.py](../src/harness/agent/loop.py) honors an explicit
+  [src/rath_cli/agent/loop.py](../src/rath_cli/agent/loop.py) honors an explicit
   provider `Retry-After` header verbatim; otherwise it computes bounded
   exponential backoff with equal jitter in `[0.5 * exp, exp]` where
   `exp = min(max_delay, base_delay * 2**attempt)`. An optional `rng` parameter
@@ -78,7 +78,7 @@ Untrusted repository guardrails:
   run outside the provider retry loop, so side-effecting tool calls are never
   automatically re-run.
 - **Canonical error categories:** `classify_error` in
-  [src/harness/observability.py](../src/harness/observability.py) maps
+  [src/rath_cli/observability.py](../src/rath_cli/observability.py) maps
   exceptions to stable low-cardinality labels (`auth`, `rate_limit`,
   `context_length`, `unsupported_capability`, `invalid_request`,
   `provider_unavailable`, `connection`, `provider_error`, `context_overflow`,
@@ -87,7 +87,7 @@ Untrusted repository guardrails:
 
 ## 10.3 Structured JSONL logging
 
-[src/harness/observability.py](../src/harness/observability.py) uses Python's
+[src/rath_cli/observability.py](../src/rath_cli/observability.py) uses Python's
 standard `logging` module with zero external dependencies:
 
 - The `"harness"` logger attaches a `NullHandler` by default so library
@@ -107,7 +107,7 @@ standard `logging` module with zero external dependencies:
 
 ## 10.4 Usage accounting
 
-[src/harness/accounting.py](../src/harness/accounting.py) separates
+[src/rath_cli/accounting.py](../src/rath_cli/accounting.py) separates
 provider-reported counts from local estimates:
 
 - `lookup_pricing(model, custom_pricing=...)` matches normalized model slugs
@@ -127,12 +127,12 @@ Run this snippet from the repository root with `uv run python`:
 from pathlib import Path
 import tempfile
 
-from harness import estimate_cost_usd, load_config
-from harness.types import Usage
+from rath_cli import estimate_cost_usd, load_config
+from rath_cli.types import Usage
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    (root / ".harness.toml").write_text(
+    (root / ".rath.toml").write_text(
         '[permissions]\nmode = "unrestricted"\n[budget]\nmax_turns = 8\n',
         encoding="utf-8",
     )
@@ -156,7 +156,7 @@ uv run ruff check .
 ```
 
 [tests/test_stage10.py](../tests/test_stage10.py) verifies platform config
-paths, five-layer precedence, untrusted `.harness.toml` security filtering,
+paths, five-layer precedence, untrusted `.rath.toml` security filtering,
 symlink rejection, equal-jitter retry backoff, error classification, no-retry
 after partial output or tool execution, `0o600` JSONL log files with
 correlation IDs and secret redaction, cached-token cost estimation, `/usage`

@@ -9,9 +9,9 @@ from external server processes through the exact same `ToolRegistry` and
 ## Configuring MCP servers
 
 Define stdio MCP servers under `[mcp_servers.<name>]` in your trusted user
-config (`~/.config/harness/config.toml` on Linux,
-`~/Library/Application Support/harness/config.toml` on macOS, or
-`%APPDATA%\harness\config.toml` on Windows):
+config (`~/.config/rath/config.toml` on Linux,
+`~/Library/Application Support/rath/config.toml` on macOS, or
+`%APPDATA%\rath\config.toml` on Windows):
 
 ```toml
 [mcp_servers.docs]
@@ -32,10 +32,10 @@ namespaced tools, and any startup errors.
 ## Architecture and separation of layers
 
 1. **LLM tool calling vs. `ToolRegistry` vs. MCP:** The model never speaks
-   MCP directly. [McpManager](../src/harness/mcp/client.py) spawns configured
+   MCP directly. [McpManager](../src/rath_cli/mcp/client.py) spawns configured
    servers, runs the JSON-RPC `initialize` handshake and paginated `tools/list`,
    and wraps each remote tool as a regular `Tool` inside `ToolRegistry`.
-2. **Raw JSON Schema pass-through:** [Tool](../src/harness/tools/base.py)
+2. **Raw JSON Schema pass-through:** [Tool](../src/rath_cli/tools/base.py)
    accepts an optional `input_schema` alongside `RawToolArgs` so an MCP
    server's JSON Schema reaches the LLM verbatim while `ToolRegistry.execute`
    still enforces permissions, hooks, timeouts, output truncation, and error
@@ -55,7 +55,7 @@ namespaced tools, and any startup errors.
 ## Deterministic tool namespacing
 
 `namespace_mcp_tool(server_name, tool_name)` in
-[src/harness/mcp/client.py](../src/harness/mcp/client.py) prevents collisions
+[src/rath_cli/mcp/client.py](../src/rath_cli/mcp/client.py) prevents collisions
 with built-in tools (such as `read_file`) and across multiple MCP servers while
 respecting OpenAI and Anthropic's `^[a-zA-Z0-9_-]{1,64}$` constraint:
 
@@ -68,7 +68,7 @@ respecting OpenAI and Anthropic's `^[a-zA-Z0-9_-]{1,64}$` constraint:
 ## Security boundaries
 
 - **Untrusted repositories cannot spawn servers:** `mcp_servers` is blocked in
-  `<workspace>/.harness.toml` by [config.py](../src/harness/config.py) with an
+  `<workspace>/.rath.toml` by [config.py](../src/rath_cli/config.py) with an
   explicit warning.
 - **No permission bypass:** MCP tools are never added to
   `DEFAULT_READ_ONLY_TOOLS` or `DEFAULT_WORKSPACE_WRITE_TOOLS`. They are denied
@@ -85,7 +85,7 @@ respecting OpenAI and Anthropic's `^[a-zA-Z0-9_-]{1,64}$` constraint:
 Run this snippet from the repository root with `uv run python`:
 
 ```python
-from harness import namespace_mcp_tool, sanitize_mcp_env
+from rath_cli import namespace_mcp_tool, sanitize_mcp_env
 
 print(namespace_mcp_tool("github", "create_issue"))
 print(namespace_mcp_tool("my.server", "a/b"), "vs", namespace_mcp_tool("my.server", "a:b"))
@@ -112,7 +112,7 @@ uv run ruff check .
 
 [tests/test_stage12.py](../tests/test_stage12.py) verifies deterministic
 namespacing and collision prevention, host secret stripping, blocking
-`mcp_servers` in untrusted `.harness.toml`, MCP content-block normalization,
+`mcp_servers` in untrusted `.rath.toml`, MCP content-block normalization,
 real stdio server discovery/invocation/error handling, `PermissionPolicy`
 enforcement on MCP tools, `/mcp` output, broken-server isolation, and CLI
 end-to-end execution.

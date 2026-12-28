@@ -4,7 +4,7 @@ export function ArchitectureDiagram() {
   return (
     <figure
       className="arch-diagram"
-      aria-label="Five-layer architecture of harness from terminal and editor interfaces down to shared WHATWG SSE wire framing"
+      aria-label="Five-layer architecture of Rath from terminal and editor interfaces down to shared WHATWG SSE wire framing"
     >
       <div className="arch-stack">
         {/* Layer 5 */}
@@ -16,7 +16,7 @@ export function ArchitectureDiagram() {
           </div>
           <p className="arch-layer-desc">
             The terminal, headless CLI and ACP adapter consume the same agent events.
-            <code> harness-acp</code> sends progress and approval requests to
+            <code> rath-acp</code> sends progress and approval requests to
             editors over stdio. Each editor session owns its state and policy.
           </p>
         </div>
@@ -33,7 +33,7 @@ export function ArchitectureDiagram() {
           <div className="arch-layer-head">
             <span className="arch-layer-num mono">L4</span>
             <span className="arch-layer-name">Core Agent Loop</span>
-            <span className="arch-layer-path mono">src/harness/agent/</span>
+            <span className="arch-layer-path mono">src/rath_cli/agent/</span>
           </div>
           <p className="arch-layer-desc">
             Before each turn, <code>ContextBuilder</code> reserves space for the
@@ -127,7 +127,7 @@ export function ArchitectureDiagram() {
           <div className="arch-layer-head">
             <span className="arch-layer-num mono">L1</span>
             <span className="arch-layer-name">Shared WHATWG SSE Wire Framing</span>
-            <span className="arch-layer-path mono">src/harness/sse.py</span>
+            <span className="arch-layer-path mono">src/rath_cli/sse.py</span>
           </div>
           <p className="arch-layer-desc">
             Pooled <code>httpx.AsyncClient</code> streaming into stateful{" "}
@@ -138,9 +138,9 @@ export function ArchitectureDiagram() {
       </div>
 
       <figcaption className="diagram-caption">
-        Five-layer architecture after Stage 13. Terminal UI dependencies (Typer,
-        Rich, Prompt Toolkit) stay strictly inside Layer 5, verified by an
-        automated import-boundary test.
+        Five-layer architecture of Rath (Stages 0–15). Terminal UI dependencies
+        (Typer, Rich, Prompt Toolkit) stay strictly inside Layer 5, verified by
+        an automated import-boundary test.
       </figcaption>
     </figure>
   );
