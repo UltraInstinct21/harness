@@ -27,6 +27,7 @@ from harness.config import ProviderEndpointConfig, load_config
 from harness.context import project_instructions
 from harness.extensions import ExtensionContext, ExtensionManager, ExtensionTrustError
 from harness.hooks import HookRegistry
+from harness.mcp import McpManager
 from harness.observability import configure_logging
 from harness.permissions import PermissionPolicy
 from harness.provider import ProviderConfig, create_default_registry
@@ -582,6 +583,8 @@ def cli(
             raise typer.Exit(code=EXIT_ERROR) from exc
         initial_active_skills[loaded_skill.metadata.name.lower()] = loaded_skill
 
+    mcp_manager = McpManager()
+
     # Support piped stdin as automatic headless mode when -p is omitted.
     headless_prompt = prompt
     if headless_prompt is None and not sys.stdin.isatty():
@@ -603,6 +606,16 @@ def cli(
 
         async def _run_once() -> int:
             try:
+                if cfg.mcp_servers:
+                    infos = await mcp_manager.connect_all(cfg.mcp_servers, tools)
+                    for info in infos:
+                        if info.error:
+                            renderer.err_console.print(
+                                Text(
+                                    f"  warning: MCP server '{info.name}' failed: {info.error}",
+                                    style="status.warn",
+                                )
+                            )
                 policy = PermissionPolicy(
                     mode=mode,
                     tool_overrides=tool_overrides,
@@ -653,6 +666,7 @@ def cli(
                         output_format=output_fmt,
                     )
             finally:
+                await mcp_manager.aclose()
                 await extension_manager.aclose()
 
         try:
@@ -697,6 +711,7 @@ def cli(
         hooks=hooks,
         skills=skill_registry,
         active_skills=initial_active_skills,
+        mcp_manager=mcp_manager,
         conversation=conversation,
         state=state,
         history_secrets=store.secrets,
@@ -718,8 +733,17 @@ def cli(
 
     async def _run_tui() -> int:
         try:
+            if cfg.mcp_servers:
+                infos = await mcp_manager.connect_all(cfg.mcp_servers, tools)
+                for info in infos:
+                    if info.error:
+                        tui._append_info(
+                            f"warning: MCP server '{info.name}' failed: {info.error}"
+                        )
+                tui._refresh_context_usage()
             return await tui.run()
         finally:
+            await mcp_manager.aclose()
             await extension_manager.aclose()
 
     try:

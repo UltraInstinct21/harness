@@ -14,7 +14,7 @@ export const MODULES: ModuleSpec[] = [
     responsibilities: [
       "Exposes the agent, message types, providers, tools, permissions and runtime without importing terminal UI libraries.",
     ],
-    exports: ["Agent", "LocalRuntime", "PermissionPolicy", "ModelProvider", "ToolRegistry", "... (105 symbols)"],
+    exports: ["Agent", "LocalRuntime", "PermissionPolicy", "ModelProvider", "ToolRegistry", "... (113 symbols)"],
   },
   {
     path: "src/harness/cli/ (app, tui, render, commands, theme, headless, review)",
@@ -174,13 +174,20 @@ export const MODULES: ModuleSpec[] = [
     exports: ["SkillRegistry", "LoadedSkill", "make_load_skill_tool"],
   },
   {
-    path: "tests/ (25 test suites)",
+    path: "src/harness/mcp/client.py",
+    layer: "MCP client",
+    visibility: "Public API",
+    responsibilities: ["Launch trusted stdio servers, register their tools, normalize responses and close sessions."],
+    exports: ["McpManager", "McpServerInfo", "namespace_mcp_tool", "normalize_mcp_result", "sanitize_mcp_env"],
+  },
+  {
+    path: "tests/ (26 test suites)",
     layer: "Verification",
     visibility: "Test Suite",
     responsibilities: [
-      "377 tests covering context budgets, compaction, session replay, interrupted writes, branching, TUI/CLI/headless modes, UI-import isolation, LocalRuntime, built-in coding tools, permissions, agent loop, types, tools, providers, SSE parser, legacy client, and cross-provider contracts.",
+      "383 tests covering MCP, extensions, context budgets, compaction, session replay, interrupted writes, branching, TUI/CLI/headless modes, UI-import isolation, LocalRuntime, built-in coding tools, permissions, agent loop, types, tools, providers, SSE parser, legacy client, and cross-provider contracts.",
     ],
-    exports: ["377 collected tests"],
+    exports: ["383 collected tests"],
   },
 ];
 
@@ -285,13 +292,13 @@ export const ROADMAP_BRIDGE: RoadmapMilestone[] = [
   {
     stage: "Stage 12",
     title: "MCP client tools",
-    status: "Next",
-    summary: "Discover and call tools exposed by external MCP servers.",
+    status: "Completed",
+    summary: "Discover tools over stdio and route calls through the existing permission policy.",
   },
   {
-    stage: "Later",
+    stage: "Stage 13",
     title: "ACP integration",
-    status: "Planned",
+    status: "Next",
     summary:
       "Connect agent clients through ACP.",
   },

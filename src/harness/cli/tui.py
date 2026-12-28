@@ -109,6 +109,7 @@ from harness.cli.tui_transcript import (
 )
 from harness.context import ContextBuilder, ContextError, ContextUsage
 from harness.hooks import HookRegistry
+from harness.mcp import McpManager
 from harness.permissions import (
     ApprovalOutcome,
     PermissionMode,
@@ -235,6 +236,7 @@ class HarnessTUI:
         hooks: HookRegistry | None = None,
         skills: SkillRegistry | None = None,
         active_skills: Mapping[str, LoadedSkill] | None = None,
+        mcp_manager: McpManager | None = None,
         history_secrets: tuple[str, ...] = (),
         provider_factories: Mapping[str, Callable[[], ModelProvider]] | None = None,
         max_transcript_lines: int = MAX_TRANSCRIPT_LINES,
@@ -279,6 +281,7 @@ class HarnessTUI:
             approval_handler=self._request_approval,
             skills=skills,
             active_skills=dict(active_skills or {}),
+            mcp_manager=mcp_manager,
         )
 
         self._scroll = ScrollState()

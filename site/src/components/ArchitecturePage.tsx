@@ -115,7 +115,7 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
                 <td className="cell-primary">Quality &amp; Tests</td>
                 <td className="mono">pytest, ruff</td>
                 <td>
-                  377 tests across 25 suites with{" "}
+                  383 tests across 26 suites with{" "}
                   <code>asyncio_mode = "auto"</code>, temporary workspaces, and{" "}
                   <code>line-length = 88</code> formatting.
                 </td>
@@ -126,10 +126,10 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
       </section>
 
       <section className="content-section">
-        <h2 className="section-heading first">Roadmap: Stage 0 to Stage 12</h2>
+        <h2 className="section-heading first">Roadmap: Stage 0 to Stage 13</h2>
         <p>
-          Stage 11 adds hooks, tools and skills inside the harness. Stage 12
-          will explore external tools through MCP.
+          Stage 12 connects Harness to external tools through MCP. Stage 13
+          will explore how editors can connect to Harness through ACP.
         </p>
 
         <div className="table-wrap">
@@ -170,13 +170,13 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
 
         <p className="section-link-row">
           <a
-            href="#/deep-dives/extension-boundaries"
+            href="#/deep-dives/mcp-discovery"
             onClick={(e) => {
               e.preventDefault();
-              onNavigate("#/deep-dives/extension-boundaries");
+              onNavigate("#/deep-dives/mcp-discovery");
             }}
           >
-            Read Deep Dive 14 on hook failures and extension trust
+            Read Deep Dive 15 on MCP discovery and permissions
           </a>
         </p>
       </section>

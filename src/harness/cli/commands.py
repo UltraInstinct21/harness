@@ -14,6 +14,7 @@ from harness.agent import AgentState
 from harness.cli.render import TerminalRenderer
 from harness.cli.sessions import Conversation, resolve_id, select, tree_lines
 from harness.context import ContextBuilder, ContextError
+from harness.mcp import McpManager
 from harness.permissions import ApprovalHandler, PermissionMode, PermissionPolicy
 from harness.session import SessionError
 from harness.skills import LoadedSkill, SkillRegistry
@@ -37,6 +38,7 @@ COMMAND_DESCRIPTIONS: dict[str, str] = {
     "/timing": "Inspect response timings",
     "/retry": "Resubmit the latest cancelled prompt",
     "/tools": "List available tools",
+    "/mcp": "List connected MCP servers and tools",
     "/skill": "List or activate a Markdown skill",
     "/context": "Estimate the active model input",
     "/compact": "Summarize older messages locally",
@@ -79,6 +81,7 @@ class SessionContext:
     recent_models: list[str] = field(default_factory=list)
     skills: SkillRegistry | None = None
     active_skills: dict[str, LoadedSkill] = field(default_factory=dict)
+    mcp_manager: McpManager | None = None
 
     def __post_init__(self) -> None:
         if self.model_id and self.model_id not in self.recent_models:
@@ -299,6 +302,11 @@ def handle_slash_command(
 
     if cmd == "/tools":
         renderer.render_tools(ctx.tools)
+        return True
+
+    if cmd == "/mcp":
+        servers = ctx.mcp_manager.list_servers() if ctx.mcp_manager is not None else []
+        renderer.render_mcp_servers(servers)
         return True
 
     if cmd in ("/skill", "/skills"):

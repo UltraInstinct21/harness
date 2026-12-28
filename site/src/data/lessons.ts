@@ -2,7 +2,7 @@ export const units = [
   { name: "How does a model reply?", start: 0, end: 2 },
   { name: "How do we make replies reliable?", start: 2, end: 6 },
   { name: "How does chat become an agent?", start: 6, end: 9 },
-  { name: "How do we pick up tomorrow?", start: 9, end: 14 },
+  { name: "How do we pick up tomorrow?", start: 9, end: 15 },
 ];
 
 interface Lesson {
@@ -308,7 +308,27 @@ export const lessons: Lesson[] = [
     answer:
       "No. A failing pre-execution check rejects the call. An observer that only records the outcome can fail without interrupting the run. A failure after a tool runs cannot undo the edit.",
     bridge:
-      "We can now add a rule without changing the agent loop. What if the team’s tools live in a separate process? Stage 12 will explore how an MCP client can discover and call them.",
+      "We can now add a rule without changing the agent loop. What if the team’s tools live in a separate process? How can we use them without giving them the same permissions as local tools?",
+  },
+  {
+    id: "chapter-14-mcp",
+    title: "Which read_file did the model call?",
+    opening:
+      "The test expects add(2, 3) to return 5. To check the spec, we can read maths.md from the checkout, the team’s docs server or an archive. All three tools call themselves read_file. How can we tell which copy the model asked for?",
+    predict:
+      "Choose a source, then switch to read-only mode. Which requests reach a handler without approval? Assume the default permissions and no overrides.",
+    heading: "Give each server a name in the registry",
+    why: "A bare tool name tells us neither where to send the request nor what it can do. Our local reader checks workspace paths. A separate program can implement read_file however it likes. Reusing the local permission just because the names match would let that program decide what counts as safe.",
+    change:
+      "Harness uses the Model Context Protocol (MCP) to ask each configured server for its tools. It registers the docs reader as mcp__docs__read_file alongside the local read_file. After the usual hooks and permission check, the wrapper calls the docs server using its original name. Look for remote_name below.",
+    excerpts: [[0, 289, 8]],
+    tradeoff:
+      "One registry keeps approval rules consistent, but a tool prompt only controls the call. The server already started during discovery. That is why only your trusted user configuration can supply the command to launch.",
+    check: "You approved the docs reader once. Can the archive reader now fetch an older spec in workspace mode?",
+    answer:
+      "It needs its own approval. The registry sees mcp__archive__read_file as a different tool. Use /mcp to check which server advertised each name.",
+    bridge:
+      "MCP lets Harness call another program. Now turn the question around. How could an editor start a conversation with Harness and display its progress? That is the next step with the Agent Client Protocol (ACP).",
   },
 ];
 

@@ -497,7 +497,7 @@ assert raw_stream.closed is True`,
       },
       {
         id: "coverage-inventory",
-        heading: "Scaling from 27 Stage 2 tests to 377 tests across 25 suites",
+        heading: "Scaling from 27 Stage 2 tests to 383 tests across 26 suites",
         paragraphs: [
           "Use uv run pytest --collect-only -q to inspect the suite inventory. To run a single behavior in isolation, try uv run pytest tests/test_workflow_tools.py -q.",
         ],
@@ -584,6 +584,7 @@ assert raw_stream.closed is True`,
               "7 tests",
               "read_only, workspace, ask (with async handler and session approval), headless non-blocking denial, unrestricted + tool_overrides, and ToolRegistry enforcement without invoking denied tools.",
             ],
+            ["tests/test_stage12.py", "6 tests", "MCP discovery, permissions, process isolation, result conversion and CLI integration."],
             ["tests/test_stage11.py", "10 tests", "Hook order and failures, permission checks, custom tools, skill discovery and trusted extension cleanup."],
             ["tests/test_stage10.py", "17 tests", "Configuration precedence, project restrictions, retry boundaries, logging, cost estimates and CLI wiring."],
             ["tests/test_tui_review.py", "21 tests", "Live checklists, tool review, diffs and response timing."],
@@ -1634,6 +1635,65 @@ asyncio.run(main())` },
           "A trusted Python extension can register tools, hooks and skills. Its register function runs synchronously when imported and can arrange synchronous or asynchronous cleanup. Shutdown runs those callbacks in reverse order so dependent resources close first.",
           "Workspace TOML cannot enable executable extensions. Review the Python module before enabling it in user configuration. The tool permission policy governs registered calls, while the extension itself runs with process privileges.",
         ],
+      },
+    ],
+  },
+  {
+    id: "mcp-discovery",
+    title: "Why does trust start before the first tool call?",
+    subtitle: "Trace a docs lookup from process startup to a result in the conversation.",
+    readingTime: "3 min read",
+    sourceFiles: ["src/harness/config.py", "src/harness/mcp/client.py", "src/harness/tools/registry.py", "tests/test_stage12.py"],
+    lead: "Imagine cloning a repository and starting Harness in read-only mode. If the repository could supply an MCP command, opening the session would run someone else’s program before you even typed a prompt.",
+    sections: [
+      {
+        id: "startup",
+        heading: "Discovery already runs code",
+        paragraphs: [
+          "Harness ignores mcp_servers in the project’s .harness.toml and warns you. For each enabled server in trusted user configuration, it starts the command, initializes a session and requests the tool catalog. A server can paginate that list, so the client follows the cursor until there are no more pages.",
+          "The child gets a small baseline environment plus values explicitly supplied for that server. This limits accidental exposure of provider keys. The process can still access files with your account’s privileges.",
+        ],
+      },
+      {
+        id: "dispatch",
+        heading: "Follow one approved lookup",
+        paragraphs: [
+          "The docs server supplies a JSON Schema for search. Harness passes it to the model so the model can form arguments. The server remains responsible for checking that the arguments satisfy its schema.",
+        ],
+        table: {
+          headers: ["Step", "What crosses the boundary"],
+          rows: [
+            ["Discovery", "The docs server advertises search and its input schema."],
+            ["Model request", "The model selects mcp__docs__search and supplies a query."],
+            ["Approval", "Hooks inspect the call. The registry checks the qualified name. In workspace mode the default decision is to ask."],
+            ["Dispatch", "After approval the wrapper sends tools/call with search and the arguments to the docs session."],
+            ["Result", "Harness converts the response to ToolOutput. A failed lookup returns an error linked to the call so the model can try another source."],
+          ],
+        },
+      },
+      {
+        id: "try-names",
+        heading: "Try two names that would collide",
+        paragraphs: [
+          "Run this from the repository root with uv run python. Replacing punctuation with underscores would turn both a/b and a:b into a_b. Compare the suffixes Harness derives from the original names, then check which environment keys survived.",
+        ],
+        code: {
+          title: "An offline check with sample credentials",
+          language: "python",
+          code: `from harness import namespace_mcp_tool, sanitize_mcp_env
+
+print(namespace_mcp_tool("github", "create_issue"))
+print(namespace_mcp_tool("my.server", "a/b"), "vs", namespace_mcp_tool("my.server", "a:b"))
+
+env = sanitize_mcp_env(
+    {"CUSTOM_TOKEN": "scoped-secret"},
+    base_env={"PATH": "/usr/bin", "OPENAI_API_KEY": "sk-host-secret"},
+)
+assert "OPENAI_API_KEY" not in env
+assert env["CUSTOM_TOKEN"] == "scoped-secret"
+print("Sanitized env keys:", sorted(env.keys()))
+`,
+        },
       },
     ],
   },

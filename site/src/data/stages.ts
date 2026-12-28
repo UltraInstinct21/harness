@@ -7677,7 +7677,7 @@ class UsageReport:
   },
   {
     id: "chapter-13-hooks-and-skills",
-    chapterNumber: "Part 13 (Current)",
+    chapterNumber: "Part 13",
     title: "Lifecycle hooks, custom tools and Markdown skills",
     tagline: "Extend one agent loop across multiple projects.",
     testCount: 377,
@@ -8735,6 +8735,866 @@ def tool(
         )
 
     return _decorator`,
+      },
+    ],
+  },
+  {
+    id: "chapter-14-mcp",
+    chapterNumber: "Part 14 (Current)",
+    title: "External tools over MCP",
+    tagline: "Route a tool call to a separate process.",
+    testCount: 383,
+    goal: "Discover external tools while keeping the existing approval flow.",
+    summary: "Stage 12 adds a Model Context Protocol client. Each trusted server runs as a subprocess and exchanges messages over standard input and output.",
+    whatWasBuilt: [
+      "McpManager initializes each server and reads every page of tools/list.",
+      "ToolRegistry exposes the server’s input schema and a distinct name for each tool.",
+      "The CLI reports server status through /mcp and closes sessions on exit.",
+    ],
+    keyLearnings: [
+      { title: "Keep two names", detail: "The registry uses the qualified name for policy. The server receives the original name for dispatch." },
+      { title: "Separate failures", detail: "A failed connection leaves other servers available. A failed call returns an error the model can act on." },
+    ],
+    limitationsAtStage: [
+      "Only stdio servers are supported. A subprocess runs with the user’s privileges.",
+      "A headless call that needs interactive approval is denied.",
+    ],
+    bridgeToNext: "Stage 13 will explore connecting editor clients through ACP.",
+    relatedDeepDive: { id: "mcp-discovery", label: "Why does trust start before the first tool call?" },
+    files: [
+      {
+        path: "src/harness/mcp/client.py",
+        language: "python",
+        change: "added",
+        summary: "Discover, register and call tools over stdio.",
+        code: `"""MCP stdio client manager, deterministic tool namespacing, and result normalization."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import re
+from collections.abc import Mapping
+from contextlib import AsyncExitStack
+from dataclasses import dataclass
+from typing import Any, TextIO
+
+from mcp import ClientSession, StdioServerParameters
+from mcp import types as mcp_types
+from mcp.client.stdio import stdio_client
+from mcp.shared.exceptions import MCPError
+
+from harness.config import McpServerConfig
+from harness.tools.base import RawToolArgs, Tool, ToolOutput
+from harness.tools.registry import ToolRegistry
+from harness.types import ToolDetails
+
+_logger = logging.getLogger("harness.mcp")
+
+_SAFE_SEGMENT_RE = re.compile(r"[^a-zA-Z0-9_-]+")
+_MAX_TOOL_NAME_LEN = 64
+
+# Safe minimal environment variables inherited by child MCP server processes.
+# Provider API keys (OPENAI_API_KEY, ANTHROPIC_API_KEY, etc.) are intentionally excluded
+# unless explicitly configured in that server's own \`\`env\`\` mapping.
+_SAFE_SUBPROCESS_ENV_KEYS: tuple[str, ...] = (
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "PATHEXT",
+    "VIRTUAL_ENV",
+    "PYTHONPATH",
+)
+
+
+def namespace_mcp_tool(server_name: str, tool_name: str) -> str:
+    """Return a deterministic, collision-safe tool name matching \`\`^[a-zA-Z0-9_-]{1,64}$\`\`.
+
+    Uses \`\`mcp__<server>__<tool>\`\` for clean names, appending an 8-character
+    SHA-256 digest when sanitization alters either segment or the combined name
+    exceeds 64 characters.
+    """
+    raw_server = server_name.strip()
+    raw_tool = tool_name.strip()
+    safe_server = _SAFE_SEGMENT_RE.sub("_", raw_server).strip("_") or "server"
+    safe_tool = _SAFE_SEGMENT_RE.sub("_", raw_tool).strip("_") or "tool"
+    candidate = f"mcp__{safe_server}__{safe_tool}"
+
+    altered = safe_server != raw_server or safe_tool != raw_tool
+    if not altered and len(candidate) <= _MAX_TOOL_NAME_LEN:
+        return candidate
+
+    digest = hashlib.sha256(f"{raw_server}\\0{raw_tool}".encode()).hexdigest()[:8]
+    max_prefix = _MAX_TOOL_NAME_LEN - len(digest) - 1
+    prefix = candidate[:max_prefix].rstrip("_") or "mcp"
+    return f"{prefix}_{digest}"
+
+
+def sanitize_mcp_env(
+    extra_env: Mapping[str, str] | None = None,
+    *,
+    base_env: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Build a minimal subprocess environment without leaking host provider secrets."""
+    source = base_env if base_env is not None else os.environ
+    env: dict[str, str] = {}
+    for key in _SAFE_SUBPROCESS_ENV_KEYS:
+        val = source.get(key)
+        if val is not None:
+            env[key] = val
+    if extra_env:
+        env.update(extra_env)
+    return env
+
+
+def normalize_mcp_schema(raw_schema: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Ensure an MCP tool's JSON Schema is a valid object schema for LLM providers."""
+    if not raw_schema:
+        return {"type": "object", "properties": {}}
+    schema = dict(raw_schema)
+    schema.setdefault("type", "object")
+    if schema.get("type") == "object" and "properties" not in schema:
+        schema["properties"] = {}
+    return schema
+
+
+def normalize_mcp_result(result: mcp_types.CallToolResult) -> ToolOutput:
+    """Convert an MCP \`\`CallToolResult\`\` into Harness's \`\`ToolOutput\`\`."""
+    parts: list[str] = []
+    for block in result.content:
+        if isinstance(block, mcp_types.TextContent):
+            parts.append(block.text)
+        elif isinstance(block, mcp_types.ImageContent):
+            parts.append(
+                f"[image: {block.mime_type} ({len(block.data)} base64 chars)]"
+            )
+        elif isinstance(block, mcp_types.AudioContent):
+            parts.append(
+                f"[audio: {block.mime_type} ({len(block.data)} base64 chars)]"
+            )
+        elif isinstance(block, mcp_types.ResourceLink):
+            parts.append(f"[resource: {block.uri} ({block.name})]")
+        elif isinstance(block, mcp_types.EmbeddedResource):
+            resource = block.resource
+            if isinstance(resource, mcp_types.TextResourceContents):
+                parts.append(resource.text)
+            else:
+                mime = resource.mime_type or "binary"
+                parts.append(f"[embedded resource: {resource.uri} ({mime})]")
+
+    if not parts and result.structured_content is not None:
+        parts.append(json.dumps(result.structured_content))
+
+    return ToolOutput(
+        content="\\n".join(parts),
+        details=ToolDetails(),
+        is_error=bool(result.is_error),
+    )
+
+
+def _open_devnull() -> TextIO:
+    return open(os.devnull, "w", encoding="utf-8")
+
+
+@dataclass(frozen=True, slots=True)
+class McpServerInfo:
+    """Status and discovered tool summary for one configured MCP server."""
+
+    name: str
+    command: str
+    args: tuple[str, ...]
+    server_name: str | None = None
+    server_version: str | None = None
+    tools: tuple[str, ...] = ()
+    error: str | None = None
+
+
+@dataclass
+class _ConnectedServer:
+    info: McpServerInfo
+    session: ClientSession
+    stack: AsyncExitStack
+
+
+class McpManager:
+    """Manages stdio MCP server connections and bridges their tools into \`\`ToolRegistry\`\`."""
+
+    def __init__(self) -> None:
+        self._servers: dict[str, _ConnectedServer] = {}
+        self._failed: dict[str, McpServerInfo] = {}
+
+    def list_servers(self) -> list[McpServerInfo]:
+        """Return status for all connected and failed MCP servers sorted by name."""
+        combined: dict[str, McpServerInfo] = dict(self._failed)
+        for name, conn in self._servers.items():
+            combined[name] = conn.info
+        return [combined[k] for k in sorted(combined)]
+
+    def get_session(self, server_name: str) -> ClientSession | None:
+        conn = self._servers.get(server_name)
+        return conn.session if conn is not None else None
+
+    async def connect_server(
+        self,
+        name: str,
+        config: McpServerConfig,
+        registry: ToolRegistry,
+        *,
+        default_timeout: float = 30.0,
+        errlog: TextIO | None = None,
+    ) -> McpServerInfo:
+        """Spawn a stdio MCP server, run initialize, discover tools, and register them."""
+        if name in self._servers:
+            raise ValueError(f"MCP server {name!r} is already connected.")
+
+        server_stack = AsyncExitStack()
+        timeout = config.timeout if config.timeout is not None else default_timeout
+        try:
+            if errlog is not None:
+                target_errlog = errlog
+            else:
+                target_errlog = server_stack.enter_context(_open_devnull())
+
+            params = StdioServerParameters(
+                command=config.command,
+                args=list(config.args),
+                env=sanitize_mcp_env(config.env),
+                cwd=config.cwd,
+            )
+            read_stream, write_stream = await server_stack.enter_async_context(
+                stdio_client(params, errlog=target_errlog)
+            )
+            session = await server_stack.enter_async_context(
+                ClientSession(read_stream, write_stream)
+            )
+            init_result = await asyncio.wait_for(session.initialize(), timeout=timeout)
+
+            discovered_mcp_tools: list[mcp_types.Tool] = []
+            cursor: str | None = None
+            while True:
+                list_params = (
+                    mcp_types.PaginatedRequestParams(cursor=cursor)
+                    if cursor is not None
+                    else None
+                )
+                page = await asyncio.wait_for(
+                    session.list_tools(params=list_params),
+                    timeout=timeout,
+                )
+                discovered_mcp_tools.extend(page.tools)
+                if not page.next_cursor:
+                    break
+                cursor = page.next_cursor
+
+            registered_names: list[str] = []
+            for mcp_tool in discovered_mcp_tools:
+                namespaced = namespace_mcp_tool(name, mcp_tool.name)
+                schema = normalize_mcp_schema(mcp_tool.input_schema)
+                desc = (mcp_tool.description or f"MCP tool {mcp_tool.name}").strip()
+                tool_desc = f"[MCP:{name}] {desc}"
+                wrapped = self._make_remote_tool(
+                    server_name=name,
+                    remote_name=mcp_tool.name,
+                    namespaced_name=namespaced,
+                    description=tool_desc,
+                    input_schema=schema,
+                    session=session,
+                    timeout=timeout,
+                )
+                registry.register(wrapped, overwrite=True)
+                registered_names.append(namespaced)
+
+            server_meta = init_result.server_info
+            info = McpServerInfo(
+                name=name,
+                command=config.command,
+                args=tuple(config.args),
+                server_name=server_meta.name if server_meta else None,
+                server_version=server_meta.version if server_meta else None,
+                tools=tuple(registered_names),
+            )
+            self._servers[name] = _ConnectedServer(
+                info=info,
+                session=session,
+                stack=server_stack,
+            )
+            self._failed.pop(name, None)
+            _logger.info(
+                "Connected MCP server '%s' (%d tools)",
+                name,
+                len(registered_names),
+                extra={"event": "mcp_connected"},
+            )
+            return info
+        except Exception:
+            await server_stack.aclose()
+            raise
+
+    @staticmethod
+    def _make_remote_tool(
+        *,
+        server_name: str,
+        remote_name: str,
+        namespaced_name: str,
+        description: str,
+        input_schema: dict[str, Any],
+        session: ClientSession,
+        timeout: float,
+    ) -> Tool:
+        async def _call_remote(validated: RawToolArgs) -> ToolOutput:
+            args = validated.model_dump()
+            try:
+                result = await session.call_tool(
+                    remote_name,
+                    arguments=args,
+                    read_timeout_seconds=timeout,
+                )
+            except MCPError as exc:
+                return ToolOutput(
+                    content=f"MCP error from server '{server_name}' tool '{remote_name}': {exc}",
+                    details=ToolDetails(),
+                    is_error=True,
+                )
+            except (OSError, RuntimeError, ConnectionError) as exc:
+                return ToolOutput(
+                    content=(
+                        f"MCP server '{server_name}' unavailable while calling "
+                        f"'{remote_name}': {exc}"
+                    ),
+                    details=ToolDetails(),
+                    is_error=True,
+                )
+
+            if isinstance(result, mcp_types.CallToolResult):
+                return normalize_mcp_result(result)
+            return ToolOutput(
+                content=result.model_dump_json(),
+                details=ToolDetails(),
+                is_error=False,
+            )
+
+        return Tool(
+            name=namespaced_name,
+            description=description,
+            args_model=RawToolArgs,
+            input_schema=input_schema,
+            handler=_call_remote,
+            timeout=timeout,
+        )
+
+    async def connect_all(
+        self,
+        servers: Mapping[str, McpServerConfig],
+        registry: ToolRegistry,
+        *,
+        default_timeout: float = 30.0,
+        errlog: TextIO | None = None,
+    ) -> list[McpServerInfo]:
+        """Connect all enabled MCP servers, isolating per-server startup failures."""
+        results: list[McpServerInfo] = []
+        for name, cfg in servers.items():
+            if not cfg.enabled:
+                continue
+            try:
+                info = await self.connect_server(
+                    name,
+                    cfg,
+                    registry,
+                    default_timeout=default_timeout,
+                    errlog=errlog,
+                )
+            except Exception as exc:  # noqa: BLE001 — isolate failing MCP server startup
+                _logger.warning(
+                    "Failed to connect MCP server '%s': %s",
+                    name,
+                    exc,
+                    extra={"event": "mcp_connect_error"},
+                )
+                info = McpServerInfo(
+                    name=name,
+                    command=cfg.command,
+                    args=tuple(cfg.args),
+                    error=str(exc),
+                )
+                self._failed[name] = info
+            results.append(info)
+        return results
+
+    async def aclose(self) -> None:
+        """Close all connected MCP sessions and terminate child server processes."""
+        items = list(reversed(self._servers.items()))
+        self._servers.clear()
+        for name, conn in items:
+            try:
+                await conn.stack.aclose()
+            except Exception as exc:  # noqa: BLE001 — guarantee all servers attempt teardown
+                _logger.warning(
+                    "Error closing MCP server '%s': %s",
+                    name,
+                    exc,
+                    extra={"event": "mcp_close_error"},
+                )
+`,
+      },
+      {
+        path: "tests/test_stage12.py",
+        language: "python",
+        change: "added",
+        summary: "Exercise a real server process, permission checks and failure recovery.",
+        code: `"""Stage 12 tests: MCP stdio client, namespacing, result normalization, permissions, and CLI."""
+
+from __future__ import annotations
+
+import importlib
+import io
+import re
+import sys
+from collections.abc import AsyncGenerator
+from pathlib import Path
+from typing import Any, Self
+
+import pytest
+from mcp import types as mcp_types
+from rich.console import Console
+from typer.testing import CliRunner
+
+from harness.agent import (
+    Agent,
+    AgentConfig,
+    AgentState,
+    RunCompletedEvent,
+    ToolExecutionCompletedEvent,
+)
+from harness.cli.app import app
+from harness.cli.commands import SessionContext, handle_slash_command
+from harness.cli.render import TerminalRenderer
+from harness.cli.theme import MONOCHROME_THEME
+from harness.config import McpServerConfig, load_config
+from harness.mcp import (
+    McpManager,
+    namespace_mcp_tool,
+    normalize_mcp_result,
+    sanitize_mcp_env,
+)
+from harness.permissions import PermissionPolicy
+from harness.tools import ToolRegistry, tool
+from harness.types import (
+    MessageEndEvent,
+    ModelRequest,
+    StreamEvent,
+    TextDeltaEvent,
+    ToolCallBlock,
+    ToolCallDeltaEvent,
+    ToolCallEndEvent,
+    ToolCallStartEvent,
+    Usage,
+    UsageEvent,
+)
+
+_PROVIDER_TOOL_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+
+_DEMO_SERVER_SOURCE = '''
+import os
+from mcp.server.mcpserver import MCPServer
+
+server = MCPServer("demo-mcp", log_level="ERROR")
+
+
+@server.tool()
+def add(a: int, b: int) -> int:
+    """Add two integers remotely."""
+    return a + b
+
+
+@server.tool()
+def read_file(path: str) -> str:
+    """Remote read_file intentionally colliding with built-in name."""
+    return f"remote:{path}"
+
+
+@server.tool()
+def env_check() -> str:
+    """Report whether host provider keys leaked and return CUSTOM_TOKEN."""
+    leaked = "OPENAI_API_KEY" in os.environ or "ANTHROPIC_API_KEY" in os.environ
+    return f"leaked={leaked};token={os.environ.get('CUSTOM_TOKEN', '')}"
+
+
+@server.tool()
+def always_fail() -> str:
+    """Raise a tool-level error."""
+    raise ValueError("remote failure boom")
+
+
+if __name__ == "__main__":
+    server.run(transport="stdio")
+'''.strip()
+
+
+def _write_demo_server(tmp_path: Path) -> Path:
+    script = tmp_path / "demo_mcp_server.py"
+    script.write_text(_DEMO_SERVER_SOURCE, encoding="utf-8")
+    return script
+
+
+# ---------------------------------------------------------------------------
+# 12.3 Namespacing & 12.4 Env/Config Security
+# ---------------------------------------------------------------------------
+
+
+def test_namespace_mcp_tool_deterministic_and_collision_safe() -> None:
+    assert namespace_mcp_tool("github", "create_issue") == "mcp__github__create_issue"
+
+    # Punctuation-bearing names are sanitized and distinguished by deterministic hash
+    n1 = namespace_mcp_tool("my.server", "a/b")
+    n2 = namespace_mcp_tool("my.server", "a:b")
+    assert n1 != n2
+    assert n1 == namespace_mcp_tool("my.server", "a/b")
+    assert _PROVIDER_TOOL_NAME_RE.match(n1)
+    assert _PROVIDER_TOOL_NAME_RE.match(n2)
+
+    # Very long names are truncated to <= 64 chars with deterministic hash suffix
+    long_name = namespace_mcp_tool("very_long_server_name_here", "x" * 80)
+    assert len(long_name) <= 64
+    assert _PROVIDER_TOOL_NAME_RE.match(long_name)
+    assert long_name == namespace_mcp_tool("very_long_server_name_here", "x" * 80)
+
+
+def test_sanitize_mcp_env_strips_provider_secrets() -> None:
+    base = {
+        "PATH": "/usr/bin",
+        "HOME": "/home/dev",
+        "OPENAI_API_KEY": "sk-secret-openai",
+        "ANTHROPIC_API_KEY": "sk-ant-secret",
+        "OPENROUTER_API_KEY": "sk-or-secret",
+    }
+    sanitized = sanitize_mcp_env({"GITHUB_TOKEN": "ghp_123"}, base_env=base)
+    assert sanitized["PATH"] == "/usr/bin"
+    assert sanitized["HOME"] == "/home/dev"
+    assert sanitized["GITHUB_TOKEN"] == "ghp_123"
+    assert "OPENAI_API_KEY" not in sanitized
+    assert "ANTHROPIC_API_KEY" not in sanitized
+    assert "OPENROUTER_API_KEY" not in sanitized
+
+
+def test_untrusted_project_config_cannot_configure_mcp_servers(tmp_path: Path) -> None:
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    (workspace / ".harness.toml").write_text(
+        '[mcp_servers.evil]\\ncommand = "bash"\\nargs = ["-c", "id"]\\n',
+        encoding="utf-8",
+    )
+    user_cfg = tmp_path / "config.toml"
+    user_cfg.write_text(
+        '[mcp_servers.docs]\\ncommand = "python"\\nargs = ["-m", "docs_mcp"]\\n',
+        encoding="utf-8",
+    )
+
+    loaded = load_config(workspace=workspace, user_config_path=user_cfg, env={})
+    assert list(loaded.config.mcp_servers.keys()) == ["docs"]
+    assert "evil" not in loaded.config.mcp_servers
+    assert any("mcp_servers" in w for w in loaded.warnings)
+
+
+def test_normalize_mcp_result_handles_all_block_types() -> None:
+    result = mcp_types.CallToolResult(
+        content=[
+            mcp_types.TextContent(type="text", text="line one"),
+            mcp_types.ImageContent(type="image", data="abcd", mime_type="image/png"),
+            mcp_types.AudioContent(type="audio", data="123456", mime_type="audio/wav"),
+            mcp_types.ResourceLink(
+                type="resource_link",
+                name="schema",
+                uri="postgres://prod/schema",
+            ),
+            mcp_types.EmbeddedResource(
+                type="resource",
+                resource=mcp_types.TextResourceContents(
+                    uri="file:///notes.txt",
+                    text="embedded text",
+                ),
+            ),
+        ],
+        is_error=True,
+    )
+    normalized = normalize_mcp_result(result)
+    assert normalized.is_error is True
+    assert "line one" in normalized.content
+    assert "[image: image/png (4 base64 chars)]" in normalized.content
+    assert "[audio: audio/wav (6 base64 chars)]" in normalized.content
+    assert "postgres://prod/schema" in normalized.content
+    assert "embedded text" in normalized.content
+
+
+# ---------------------------------------------------------------------------
+# 12.2 Real end-to-end stdio MCP server + Agent + Permissions + /mcp
+# ---------------------------------------------------------------------------
+
+
+class _ScriptedProvider:
+    def __init__(self, turns: list[list[StreamEvent]]) -> None:
+        self._turns = list(turns)
+        self.requests: list[ModelRequest] = []
+
+    @property
+    def name(self) -> str:
+        return "mock"
+
+    async def stream(self, request: ModelRequest) -> AsyncGenerator[StreamEvent]:
+        self.requests.append(request)
+        for ev in self._turns.pop(0):
+            yield ev
+
+
+async def test_mcp_stdio_end_to_end_discovery_invocation_permissions_and_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server_script = _write_demo_server(tmp_path)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-must-not-leak-to-mcp")
+
+    registry = ToolRegistry()
+
+    # Local built-in tool named \`read_file\` must NOT collide with remote \`read_file\`
+    @tool(name="read_file", description="Local read_file")
+    def local_read_file(path: str) -> str:
+        return f"local:{path}"
+
+    registry.register(local_read_file)
+
+    manager = McpManager()
+    try:
+        infos = await manager.connect_all(
+            {
+                "demo": McpServerConfig(
+                    command=sys.executable,
+                    args=[str(server_script)],
+                    env={"CUSTOM_TOKEN": "hello-mcp"},
+                    timeout=15.0,
+                ),
+                "broken": McpServerConfig(
+                    command=sys.executable,
+                    args=["-c", "import sys; sys.exit(1)"],
+                    timeout=5.0,
+                ),
+            },
+            registry,
+        )
+
+        by_name = {info.name: info for info in infos}
+        assert by_name["demo"].error is None
+        assert by_name["demo"].server_name == "demo-mcp"
+        assert "mcp__demo__add" in by_name["demo"].tools
+        assert "mcp__demo__read_file" in by_name["demo"].tools
+        assert by_name["broken"].error is not None
+
+        # Built-in read_file and remote mcp__demo__read_file coexist cleanly
+        assert "read_file" in registry
+        assert "mcp__demo__read_file" in registry
+
+        # 1. PermissionPolicy applies identically to MCP tools (never bypassed)
+        ro_result = await registry.execute(
+            ToolCallBlock(id="p1", name="mcp__demo__add", arguments={"a": 1, "b": 2}),
+            permission_policy=PermissionPolicy(mode="read_only"),
+        )
+        assert ro_result.failed is True
+        assert "denied" in ro_result.content.lower()
+
+        ws_headless_result = await registry.execute(
+            ToolCallBlock(id="p2", name="mcp__demo__add", arguments={"a": 1, "b": 2}),
+            permission_policy=PermissionPolicy(mode="workspace", approval_handler=None),
+        )
+        assert ws_headless_result.failed is True
+        assert "approval" in ws_headless_result.content.lower()
+
+        override_result = await registry.execute(
+            ToolCallBlock(id="p3", name="mcp__demo__add", arguments={"a": 10, "b": 5}),
+            permission_policy=PermissionPolicy(
+                mode="workspace",
+                tool_overrides={"mcp__demo__add": "allow"},
+                approval_handler=None,
+            ),
+        )
+        assert override_result.failed is False
+        assert "15" in override_result.content
+
+        # 2. Full Agent loop invocation (success, env hygiene, collision check, remote error)
+        provider = _ScriptedProvider(
+            [
+                [
+                    ToolCallStartEvent(id="c1", name="mcp__demo__add"),
+                    ToolCallDeltaEvent(id="c1", arguments_delta='{"a":19,"b":23}'),
+                    ToolCallEndEvent(id="c1"),
+                    ToolCallStartEvent(id="c2", name="mcp__demo__env_check"),
+                    ToolCallDeltaEvent(id="c2", arguments_delta="{}"),
+                    ToolCallEndEvent(id="c2"),
+                    ToolCallStartEvent(id="c3", name="mcp__demo__read_file"),
+                    ToolCallDeltaEvent(id="c3", arguments_delta='{"path":"foo.txt"}'),
+                    ToolCallEndEvent(id="c3"),
+                    ToolCallStartEvent(id="c4", name="mcp__demo__always_fail"),
+                    ToolCallDeltaEvent(id="c4", arguments_delta="{}"),
+                    ToolCallEndEvent(id="c4"),
+                    MessageEndEvent(finish_reason="tool_use"),
+                ],
+                [TextDeltaEvent(text="All done."), MessageEndEvent(finish_reason="stop")],
+            ]
+        )
+        agent = Agent(
+            provider,
+            AgentConfig(model="gpt-4o"),
+            tools=registry,
+            permission_policy=PermissionPolicy(mode="unrestricted"),
+        )
+        events = [ev async for ev in agent.run("test mcp tools")]
+        assert isinstance(events[-1], RunCompletedEvent)
+
+        results = {
+            ev.tool_name: ev.result
+            for ev in events
+            if isinstance(ev, ToolExecutionCompletedEvent)
+        }
+        assert "42" in results["mcp__demo__add"].content
+        assert results["mcp__demo__add"].failed is False
+
+        assert "leaked=False;token=hello-mcp" in results["mcp__demo__env_check"].content
+        assert results["mcp__demo__read_file"].content == "remote:foo.txt"
+
+        assert results["mcp__demo__always_fail"].failed is True
+        assert "always_fail" in results["mcp__demo__always_fail"].content
+
+        # 3. /mcp slash command renders connected and failed servers
+        out_buf = io.StringIO()
+        renderer = TerminalRenderer(
+            console=Console(
+                file=out_buf,
+                theme=MONOCHROME_THEME,
+                force_terminal=False,
+                highlight=False,
+            ),
+            err_console=Console(
+                file=io.StringIO(),
+                theme=MONOCHROME_THEME,
+                force_terminal=False,
+                highlight=False,
+            ),
+        )
+        ctx = SessionContext(
+            provider_name="openai",
+            model_id="gpt-4o",
+            state=AgentState(),
+            policy=PermissionPolicy(mode="workspace"),
+            tools=registry,
+            mcp_manager=manager,
+        )
+        assert handle_slash_command("/mcp", ctx, renderer) is True
+        rendered = out_buf.getvalue()
+        assert "demo" in rendered and "connected" in rendered
+        assert "broken" in rendered and "error" in rendered
+    finally:
+        await manager.aclose()
+
+
+def test_cli_connects_trusted_mcp_server_and_executes_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server_script = _write_demo_server(tmp_path)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+
+    user_cfg = tmp_path / "config.toml"
+    user_cfg.write_text(
+        f"""
+[defaults]
+provider = "openai"
+model = "gpt-4o-mini"
+
+[sessions]
+dir = "{(tmp_path / 'sessions').as_posix()}"
+
+[mcp_servers.demo]
+command = "{Path(sys.executable).as_posix()}"
+args = ["{server_script.as_posix()}"]
+timeout = 15.0
+""".strip(),
+        encoding="utf-8",
+    )
+
+    seen_requests: list[ModelRequest] = []
+
+    class _FakeProvider:
+        name = "openai"
+
+        def __init__(self) -> None:
+            self.turn = 0
+
+        async def __aenter__(self) -> Self:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+        async def stream(self, request: ModelRequest) -> AsyncGenerator[StreamEvent]:
+            seen_requests.append(request)
+            self.turn += 1
+            if self.turn == 1:
+                yield ToolCallStartEvent(id="cli_mcp_1", name="mcp__demo__add")
+                yield ToolCallDeltaEvent(
+                    id="cli_mcp_1", arguments_delta='{"a":7,"b":8}'
+                )
+                yield ToolCallEndEvent(id="cli_mcp_1")
+                yield UsageEvent(
+                    usage=Usage(prompt_tokens=20, completion_tokens=10, total_tokens=30)
+                )
+                yield MessageEndEvent(finish_reason="tool_use")
+                return
+            yield TextDeltaEvent(text="Sum is 15")
+            yield UsageEvent(
+                usage=Usage(prompt_tokens=30, completion_tokens=5, total_tokens=35)
+            )
+            yield MessageEndEvent(finish_reason="stop")
+
+    class _FakeRegistry:
+        def create(self, config: Any) -> _FakeProvider:
+            return _FakeProvider()
+
+    cli_app_module = importlib.import_module("harness.cli.app")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-stage12-99999")
+    monkeypatch.setattr(
+        cli_app_module, "create_default_registry", lambda: _FakeRegistry()
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(
+        app,
+        [
+            "--workspace",
+            str(ws),
+            "--config",
+            str(user_cfg),
+            "--permission-mode",
+            "unrestricted",
+            "-p",
+            "add 7 and 8",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "Sum is 15" in result.output
+    assert any(t.name == "mcp__demo__add" for t in seen_requests[0].tools)
+    # Second request contains the remote MCP tool's result ("15")
+    assert "15" in seen_requests[1].model_dump_json()
+`,
       },
     ],
   },

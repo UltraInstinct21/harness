@@ -254,6 +254,17 @@ function simulate(
         ["Simulated file", rejected || toggle ? "Unchanged · return a - b" : "Edited · return a + b"],
       ];
     }
+    case 14: {
+      const server = ["", "docs", "archive"][choice];
+      const name = server ? `mcp__${server}__read_file` : "read_file";
+      return [
+        ["Model requests", `${name} · maths.md`],
+        ["Permission check", `${toggle ? "read_only" : "workspace"} → ${!server ? "allow" : toggle ? "deny" : "ask"}`],
+        ["Where the request goes", !server ? "Local reader → workspace/maths.md"
+          : toggle ? "Stopped before tools/call"
+          : `Waiting for approval → ${server} server would receive read_file`],
+      ];
+    }
   }
   throw new Error("Unknown experiment");
 }
@@ -274,6 +285,7 @@ const controls = [
   reservations.map(n => `${n} tokens`),
   ["Project asks for more", "Tighten policy", "Add environment", "Add CLI flag"],
   ["Allow", "Reject", "Hook fails"],
+  ["Checkout", "Docs server", "Archive server"],
 ];
 
 export function Experiment({ index }: { index: number }) {
@@ -293,7 +305,7 @@ export function Experiment({ index }: { index: number }) {
             if (index === 0) setStep(1);
           }}
         />
-        {index === 13 && (
+        {(index === 13 || index === 14) && (
           <label>
             <input type="checkbox" checked={toggle} onChange={e => setToggle(e.target.checked)} />{" "}
             Read-only mode

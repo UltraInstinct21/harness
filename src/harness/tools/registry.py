@@ -150,7 +150,7 @@ class ToolRegistry:
                 tool_call_id=call.id,
                 content=output.content,
                 details=timed(output.details),
-                is_error=False,
+                is_error=output.is_error,
             )
         except ValidationError as exc:
             return ToolResultBlock(

@@ -69,6 +69,10 @@ Add instructions in `skills/<name>/SKILL.md` or `.harness/skills/<name>/SKILL.md
 
 Use `@tool` and `agent.register_tool()` for custom actions. Lifecycle hooks can inspect, modify or reject calls before permission checks. Python extensions run with your process privileges. Enable only reviewed modules in trusted user configuration. See the [Stage 11 example](docs/dev-notes-11.md).
 
+### MCP tools
+
+Configure trusted stdio servers under `[mcp_servers.<name>]` in your user config. Harness launches enabled commands at startup and ignores server definitions in project config. Run `/mcp` to inspect connections, tool names and startup errors. Calls such as `mcp__docs__search` go through the same permission policy as local tools. See the [Stage 12 configuration example](docs/dev-notes-12.md).
+
 ### Permissions and limits
 
 | `--permission-mode` | Explore, read and coordinate | Change and organize | Shell and web |
@@ -128,7 +132,7 @@ Saved branches share the same files. Switching branches restores conversation hi
 
 ## Architecture
 
-### Current implementation (Stages 0–11)
+### Current implementation (Stages 0–12)
 
 ```mermaid
 flowchart TD
@@ -184,6 +188,8 @@ flowchart TD
         RPROTO["Runtime Protocol"]
         LOCAL["LocalRuntime (Path Guard, Atomic Writes, Process Groups)"]
         TREG --> PERM
+        TREG <--> MCPC["McpManager (mcp/client.py)"]
+        MCPC <-->|stdio| SERVERS["Trusted MCP servers"]
         PERM -- "Allowed" --> BUILT
         BUILT --> FIND
         BUILT --> EDIT
@@ -211,7 +217,7 @@ flowchart TD
 
 The CLI reads project guidance from the workspace root’s `AGENTS.md`. Before each model turn, Harness budgets for instructions, tools and the reply. With a known window, it starts compacting above 85% of the input budget and targets 65% for recent exchanges and fixed overhead. Library callers can tune these ratios with `AgentConfig.compact_threshold` and `AgentConfig.compact_target`. If the window is unknown, automatic compaction pauses. The full branch stays on disk.
 
-[Stage 9](docs/dev-notes-9.md) introduced context management. [Stage 10](docs/dev-notes-10.md) adds configuration, retry diagnostics and usage accounting. The [14-lesson course](https://ultrainstinct21.github.io/harness/#/guide/chapter-0-first-stream) walks through the implementation from the first streamed reply.
+[Stage 9](docs/dev-notes-9.md) introduced context management. [Stage 10](docs/dev-notes-10.md) adds configuration, retry diagnostics and usage accounting. The [15-lesson course](https://ultrainstinct21.github.io/harness/#/guide/chapter-0-first-stream) walks through the implementation from the first streamed reply.
 
 ### Intended architecture and cloud roadmap
 
@@ -244,7 +250,7 @@ flowchart TD
 
     subgraph EXECUTION["Tool & Runtime Layer"]
         T_CUR["Built-in Coding Tools + Permissions (Implemented)"]
-        MCP["MCP Client Tools (Planned - Stage 12)"]
+        MCP["MCP Client Tools (stdio)"]
         R_LOC["LocalRuntime (Implemented)"]
         R_CLD["Sandboxed Container / Remote Runtime (Planned - Phase 2)"]
         T_CUR --> R_LOC

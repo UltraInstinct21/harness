@@ -28,6 +28,7 @@ from harness.client import LLMClient, StreamError
 from harness.config import (
     HarnessConfig,
     LoadedConfig,
+    McpServerConfig,
     default_user_config_path,
     load_config,
 )
@@ -45,6 +46,13 @@ from harness.hooks import (
     HookEvent,
     HookHandle,
     HookRegistry,
+)
+from harness.mcp import (
+    McpManager,
+    McpServerInfo,
+    namespace_mcp_tool,
+    normalize_mcp_result,
+    sanitize_mcp_env,
 )
 from harness.observability import (
     bind_correlation,
@@ -92,8 +100,10 @@ from harness.skills import (
 from harness.tools import (
     AccumulatedResponse,
     MalformedToolCall,
+    RawToolArgs,
     StreamAccumulator,
     Tool,
+    ToolOutput,
     ToolRegistry,
     accumulate_stream,
     create_builtin_tools,
@@ -156,6 +166,9 @@ __all__ = [
     "LoadedSkill",
     "LocalRuntime",
     "MalformedToolCall",
+    "McpManager",
+    "McpServerConfig",
+    "McpServerInfo",
     "Message",
     "MessageCompletedEvent",
     "MessageEndEvent",
@@ -178,6 +191,7 @@ __all__ = [
     "ProviderRegistry",
     "ProviderUnavailableError",
     "RateLimitError",
+    "RawToolArgs",
     "Role",
     "RunCancelledEvent",
     "RunCompletedEvent",
@@ -200,6 +214,7 @@ __all__ = [
     "ToolCallStartEvent",
     "ToolExecutionCompletedEvent",
     "ToolExecutionStartedEvent",
+    "ToolOutput",
     "ToolRegistry",
     "ToolResultBlock",
     "ToolSpec",
@@ -223,10 +238,13 @@ __all__ = [
     "load_config",
     "lookup_pricing",
     "make_load_skill_tool",
+    "namespace_mcp_tool",
+    "normalize_mcp_result",
     "opencode_zen_free_provider",
     "opencode_zen_provider",
     "openrouter_provider",
     "register_builtin_tools",
+    "sanitize_mcp_env",
     "tool",
     "truncate_head_tail",
 ]
