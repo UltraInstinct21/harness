@@ -1,9 +1,12 @@
 import asyncio
+import logging
+import random
 import time
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from uuid import uuid4
 
+from harness.accounting import estimate_cost_usd
 from harness.agent.events import (
     AgentEvent,
     AgentTextDeltaEvent,
@@ -23,6 +26,7 @@ from harness.agent.events import (
 )
 from harness.agent.state import AgentConfig, AgentState, ExecutionBudget
 from harness.context import ContextBuilder, ContextError
+from harness.observability import bind_correlation, classify_error
 from harness.permissions import PermissionPolicy
 from harness.provider.base import ModelProvider, ProviderError
 from harness.tools.accumulator import AccumulatedResponse, StreamAccumulator
@@ -34,6 +38,7 @@ from harness.types import (
     Usage,
 )
 
+_logger = logging.getLogger("harness.agent")
 _TRUNCATION_SUFFIX = "\n...[truncated]"
 
 
@@ -85,11 +90,23 @@ def _check_tool_budget(
     return None
 
 
-def _retry_delay(exc: ProviderError, attempt: int, base_delay: float) -> float:
-    """Honor Retry-After header if present, otherwise exponential backoff."""
+def compute_retry_delay(
+    exc: ProviderError,
+    attempt: int,
+    *,
+    base_delay: float,
+    max_delay: float = 10.0,
+    jitter: bool = True,
+    rng: random.Random | None = None,
+) -> float:
+    """Honor Retry-After header if present, else bounded exponential backoff with equal jitter."""
     if exc.retry_after is not None:
         return max(0.0, exc.retry_after)
-    return base_delay * (2**attempt)
+    exp = min(max(0.0, max_delay), max(0.0, base_delay) * (2**attempt))
+    if not jitter or exp <= 0.0:
+        return exp
+    sample = rng.random() if rng is not None else random.random()
+    return exp * (0.5 + 0.5 * sample)
 
 
 class Agent:
@@ -155,261 +172,428 @@ class Agent:
         incomplete_turn_start: int | None = None
 
         state.messages.append(Message.user(prompt))
-        yield RunStartedEvent(
-            run_id=run_id,
-            session_id=state.session_id,
-            model=self._config.model,
-        )
+        with bind_correlation(session_id=state.session_id, run_id=run_id):
+            _logger.info(
+                "Agent run started",
+                extra={"event": "run_started", "model": self._config.model},
+            )
+            yield RunStartedEvent(
+                run_id=run_id,
+                session_id=state.session_id,
+                model=self._config.model,
+            )
 
-        try:
-            while True:
-                # 2. Pre-turn budget check
-                total_tokens = state.total_usage.total_tokens or 0
-                stop_reason = _check_pre_turn_budget(
-                    turns_used=run_turns,
-                    started_at=started_at,
-                    total_tokens=total_tokens,
-                    budget=budget,
-                )
-                if stop_reason is not None:
-                    state.status = "budget_exceeded"
-                    yield RunCompletedEvent(
-                        metrics=metrics(),
-                        run_id=run_id,
-                        final_message=last_message,
-                        stop_reason=stop_reason,
-                        turns=run_turns,
-                        total_usage=state.total_usage,
-                    )
-                    return
-
-                # Build a bounded view before recording or charging a model turn.
-                prior_compacted = state.compacted_count
-                try:
-                    request = ContextBuilder.create(
-                        self._config, self._provider, self._tools.to_specs()
-                    ).request(state)
-                except ContextError as exc:
-                    state.status = "failed"
-                    yield RunFailedEvent(run_id=run_id, error=str(exc), retryable=False)
-                    return
-                if state.compacted_count > prior_compacted:
-                    yield ContextCompactedEvent(
-                        run_id=run_id,
-                        compacted_count=state.compacted_count,
-                        total_messages=len(state.messages),
-                    )
-                run_turns += 1
-                state.turns += 1
-                yield TurnStartedEvent(run_id=run_id, turn=run_turns)
-
-                # 4. Stream from provider with safe retries
-                response: AccumulatedResponse | None = None
-                for attempt in range(self._config.max_provider_retries + 1):
-                    acc = StreamAccumulator()
-                    yielded_text = False
-                    attempt_start = time.monotonic()
-                    try:
-                        async with aclosing(self._provider.stream(request)) as events:
-                            async for event in events:
-                                if first_activity is None:
-                                    first_activity = time.monotonic() - started_at
-                                acc.feed(event)
-                                if isinstance(event, TextDeltaEvent) and event.text:
-                                    if first_text is None:
-                                        first_text = time.monotonic() - started_at
-                                    yielded_text = True
-                                    yield AgentTextDeltaEvent(
-                                        run_id=run_id,
-                                        turn=run_turns,
-                                        text=event.text,
-                                    )
-                        model_time += time.monotonic() - attempt_start
-                        response = acc.build()
-                        break  # stream succeeded!
-                    except ProviderError as exc:
-                        can_retry = (
-                            exc.retryable
-                            and not yielded_text
-                            and attempt < self._config.max_provider_retries
-                        )
-                        error = exc.message
-                        if can_retry:
-                            delay = _retry_delay(
-                                exc, attempt, self._config.retry_base_delay
-                            )
-                            elapsed = time.monotonic() - started_at
-                            if delay > self._config.max_retry_delay_seconds or (
-                                budget.max_duration_seconds is not None
-                                and elapsed + delay >= budget.max_duration_seconds
-                            ):
-                                error += f" Automatic retry skipped (delay: {delay:g} seconds)."
-                            else:
-                                yield RetryScheduledEvent(
-                                    run_id=run_id,
-                                    turn=run_turns,
-                                    attempt=attempt + 1,
-                                    delay_seconds=delay,
-                                    error=exc.message,
-                                )
-                                if delay > 0:
-                                    await asyncio.sleep(delay)
-                                retry_time += time.monotonic() - attempt_start
-                                continue
-
-                        # Fatal error or retries exhausted
-                        state.status = "failed"
-                        yield RunFailedEvent(
-                            run_id=run_id,
-                            error=error,
-                            retryable=exc.retryable,
-                        )
-                        return
-
-                assert response is not None
-
-                # 5. Handle mid-stream ProviderErrorEvent
-                if response.error is not None:
-                    state.status = "failed"
-                    yield RunFailedEvent(
-                        run_id=run_id,
-                        error=response.error.message,
-                        retryable=False,
-                    )
-                    return
-
-                # 6. Record usage
-                if response.usage is None or response.usage.completion_tokens is None:
-                    complete = False
-                if response.usage is not None:
-                    run_usage = run_usage.plus(response.usage)
-                    total = state.record_usage(response.usage)
-                    yield UsageUpdatedEvent(
-                        run_id=run_id,
-                        turn=run_turns,
-                        turn_usage=response.usage,
-                        total_usage=total,
-                    )
-
-                # 7. Append assistant message & notify listeners
-                has_tools = bool(response.tool_calls or response.malformed_tool_calls)
-                if has_tools:
-                    # Remember index BEFORE appending assistant message w/ tool calls
-                    incomplete_turn_start = len(state.messages)
-
-                state.messages.append(response.message)
-                last_message = response.message
-                yield MessageCompletedEvent(
-                    run_id=run_id,
-                    turn=run_turns,
-                    message=response.message,
-                    finish_reason=response.finish_reason,
-                )
-
-                # 8. Stop condition: no tool calls -> we're done!
-                if not has_tools:
-                    state.status = "completed"
-                    yield RunCompletedEvent(
-                        metrics=metrics(),
-                        run_id=run_id,
-                        final_message=response.message,
-                        stop_reason="completed",
-                        turns=run_turns,
-                        total_usage=state.total_usage,
-                    )
-                    return
-
-                # 9. Execute valid tool calls sequentially
-                for call in response.tool_calls:
-                    tool_stop = _check_tool_budget(
-                        tool_calls_used=run_tool_calls,
+            try:
+                while True:
+                    # 2. Pre-turn budget check
+                    total_tokens = state.total_usage.total_tokens or 0
+                    stop_reason = _check_pre_turn_budget(
+                        turns_used=run_turns,
                         started_at=started_at,
+                        total_tokens=total_tokens,
                         budget=budget,
                     )
-                    if tool_stop is not None:
-                        # Roll back incomplete tool turn so history has no dangling tool_call_ids
-                        if incomplete_turn_start is not None:
-                            del state.messages[incomplete_turn_start:]
-                            incomplete_turn_start = None
+                    if stop_reason is not None:
                         state.status = "budget_exceeded"
+                        run_metrics = metrics()
+                        _logger.info(
+                            "Agent run completed",
+                            extra={
+                                "event": "run_completed",
+                                "model": self._config.model,
+                                "stop_reason": stop_reason,
+                                "turn": run_turns,
+                                "tool_calls": run_tool_calls,
+                                "duration_ms": round(run_metrics.elapsed * 1000, 1),
+                                "input_tokens": run_usage.prompt_tokens,
+                                "output_tokens": run_usage.completion_tokens,
+                                "cached_tokens": run_usage.cached_tokens,
+                                "reasoning_tokens": run_usage.reasoning_tokens,
+                                "total_tokens": run_usage.total_tokens,
+                                "estimated_cost_usd": estimate_cost_usd(
+                                    self._config.model, run_usage
+                                ),
+                            },
+                        )
                         yield RunCompletedEvent(
-                            metrics=metrics(),
+                            metrics=run_metrics,
                             run_id=run_id,
                             final_message=last_message,
-                            stop_reason=tool_stop,
+                            stop_reason=stop_reason,
                             turns=run_turns,
                             total_usage=state.total_usage,
                         )
                         return
 
-                    if first_tool is None:
-                        first_tool = time.monotonic() - started_at
-                    yield ToolExecutionStartedEvent(
+                    # Build a bounded view before recording or charging a model turn.
+                    prior_compacted = state.compacted_count
+                    try:
+                        request = ContextBuilder.create(
+                            self._config, self._provider, self._tools.to_specs()
+                        ).request(state)
+                    except ContextError as exc:
+                        category = classify_error(exc)
+                        state.status = "failed"
+                        _logger.error(
+                            "Agent run failed",
+                            extra={
+                                "event": "run_failed",
+                                "turn": run_turns,
+                                "error_category": category,
+                            },
+                        )
+                        yield RunFailedEvent(
+                            run_id=run_id,
+                            error=str(exc),
+                            retryable=False,
+                            error_category=category,
+                        )
+                        return
+                    if state.compacted_count > prior_compacted:
+                        _logger.info(
+                            "Context compacted",
+                            extra={
+                                "event": "context_compacted",
+                                "turn": run_turns,
+                                "compacted_count": state.compacted_count,
+                            },
+                        )
+                        yield ContextCompactedEvent(
+                            run_id=run_id,
+                            compacted_count=state.compacted_count,
+                            total_messages=len(state.messages),
+                        )
+                    run_turns += 1
+                    state.turns += 1
+                    _logger.debug(
+                        "Turn started",
+                        extra={
+                            "event": "turn_started",
+                            "turn": run_turns,
+                            "model": self._config.model,
+                        },
+                    )
+                    yield TurnStartedEvent(run_id=run_id, turn=run_turns)
+
+                    # 4. Stream from provider with safe retries
+                    response: AccumulatedResponse | None = None
+                    for attempt in range(self._config.max_provider_retries + 1):
+                        acc = StreamAccumulator()
+                        yielded_text = False
+                        attempt_start = time.monotonic()
+                        try:
+                            async with aclosing(
+                                self._provider.stream(request)
+                            ) as events:
+                                async for event in events:
+                                    if first_activity is None:
+                                        first_activity = time.monotonic() - started_at
+                                    acc.feed(event)
+                                    if isinstance(event, TextDeltaEvent) and event.text:
+                                        if first_text is None:
+                                            first_text = time.monotonic() - started_at
+                                        yielded_text = True
+                                        yield AgentTextDeltaEvent(
+                                            run_id=run_id,
+                                            turn=run_turns,
+                                            text=event.text,
+                                        )
+                            model_time += time.monotonic() - attempt_start
+                            response = acc.build()
+                            break  # stream succeeded!
+                        except ProviderError as exc:
+                            category = classify_error(exc)
+                            can_retry = (
+                                exc.retryable
+                                and not yielded_text
+                                and attempt < self._config.max_provider_retries
+                            )
+                            error = exc.message
+                            if can_retry:
+                                delay = compute_retry_delay(
+                                    exc,
+                                    attempt,
+                                    base_delay=self._config.retry_base_delay,
+                                    max_delay=self._config.max_retry_delay_seconds,
+                                    jitter=self._config.retry_jitter,
+                                )
+                                elapsed = time.monotonic() - started_at
+                                if delay > self._config.max_retry_delay_seconds or (
+                                    budget.max_duration_seconds is not None
+                                    and elapsed + delay >= budget.max_duration_seconds
+                                ):
+                                    error += (
+                                        " Automatic retry skipped "
+                                        f"(delay: {delay:g} seconds)."
+                                    )
+                                else:
+                                    _logger.warning(
+                                        "Provider retry scheduled",
+                                        extra={
+                                            "event": "retry_scheduled",
+                                            "turn": run_turns,
+                                            "attempt": attempt + 1,
+                                            "delay_seconds": round(delay, 3),
+                                            "error_category": category,
+                                        },
+                                    )
+                                    yield RetryScheduledEvent(
+                                        run_id=run_id,
+                                        turn=run_turns,
+                                        attempt=attempt + 1,
+                                        delay_seconds=delay,
+                                        error=exc.message,
+                                    )
+                                    if delay > 0:
+                                        await asyncio.sleep(delay)
+                                    retry_time += time.monotonic() - attempt_start
+                                    continue
+
+                            # Fatal error or retries exhausted
+                            state.status = "failed"
+                            _logger.error(
+                                "Agent run failed",
+                                extra={
+                                    "event": "run_failed",
+                                    "turn": run_turns,
+                                    "error_category": category,
+                                },
+                            )
+                            yield RunFailedEvent(
+                                run_id=run_id,
+                                error=error,
+                                retryable=exc.retryable,
+                                error_category=category,
+                            )
+                            return
+
+                    assert response is not None
+
+                    # 5. Handle mid-stream ProviderErrorEvent
+                    if response.error is not None:
+                        state.status = "failed"
+                        _logger.error(
+                            "Agent run failed mid-stream",
+                            extra={
+                                "event": "run_failed",
+                                "turn": run_turns,
+                                "error_category": "provider_error",
+                            },
+                        )
+                        yield RunFailedEvent(
+                            run_id=run_id,
+                            error=response.error.message,
+                            retryable=False,
+                            error_category="provider_error",
+                        )
+                        return
+
+                    # 6. Record usage
+                    if response.usage is None or response.usage.completion_tokens is None:
+                        complete = False
+                    if response.usage is not None:
+                        run_usage = run_usage.plus(response.usage)
+                        total = state.record_usage(response.usage)
+                        yield UsageUpdatedEvent(
+                            run_id=run_id,
+                            turn=run_turns,
+                            turn_usage=response.usage,
+                            total_usage=total,
+                        )
+
+                    # 7. Append assistant message & notify listeners
+                    has_tools = bool(
+                        response.tool_calls or response.malformed_tool_calls
+                    )
+                    if has_tools:
+                        # Remember index BEFORE appending assistant message w/ tool calls
+                        incomplete_turn_start = len(state.messages)
+
+                    state.messages.append(response.message)
+                    last_message = response.message
+                    yield MessageCompletedEvent(
                         run_id=run_id,
                         turn=run_turns,
-                        tool_call=call,
+                        message=response.message,
+                        finish_reason=response.finish_reason,
                     )
 
-                    result = await self._tools.execute(
-                        call,
-                        default_timeout=self._config.tool_timeout,
-                        permission_policy=self._permission_policy,
-                    )
-                    result = _truncate_tool_result(result, budget.max_tool_output_chars)
+                    # 8. Stop condition: no tool calls -> we're done!
+                    if not has_tools:
+                        state.status = "completed"
+                        run_metrics = metrics()
+                        _logger.info(
+                            "Agent run completed",
+                            extra={
+                                "event": "run_completed",
+                                "model": self._config.model,
+                                "stop_reason": "completed",
+                                "turn": run_turns,
+                                "tool_calls": run_tool_calls,
+                                "duration_ms": round(run_metrics.elapsed * 1000, 1),
+                                "input_tokens": run_usage.prompt_tokens,
+                                "output_tokens": run_usage.completion_tokens,
+                                "cached_tokens": run_usage.cached_tokens,
+                                "reasoning_tokens": run_usage.reasoning_tokens,
+                                "total_tokens": run_usage.total_tokens,
+                                "estimated_cost_usd": estimate_cost_usd(
+                                    self._config.model, run_usage
+                                ),
+                            },
+                        )
+                        yield RunCompletedEvent(
+                            metrics=run_metrics,
+                            run_id=run_id,
+                            final_message=response.message,
+                            stop_reason="completed",
+                            turns=run_turns,
+                            total_usage=state.total_usage,
+                        )
+                        return
 
-                    state.apply_result(call, result)
-                    if result.details:
-                        approval_time += (result.details.approval_ms or 0) / 1000
-                        seconds = (result.details.duration_ms or 0) / 1000
-                        if call.name == "ask_user":
-                            question_time += seconds
-                        else:
-                            tool_time += seconds
-                    run_tool_calls += 1
-                    state.tool_calls_executed += 1
-                    state.messages.append(Message.tool_result(result))
+                    # 9. Execute valid tool calls sequentially
+                    for call in response.tool_calls:
+                        tool_stop = _check_tool_budget(
+                            tool_calls_used=run_tool_calls,
+                            started_at=started_at,
+                            budget=budget,
+                        )
+                        if tool_stop is not None:
+                            # Roll back incomplete tool turn so history has no dangling tool_call_ids
+                            if incomplete_turn_start is not None:
+                                del state.messages[incomplete_turn_start:]
+                                incomplete_turn_start = None
+                            state.status = "budget_exceeded"
+                            run_metrics = metrics()
+                            _logger.info(
+                                "Agent run completed",
+                                extra={
+                                    "event": "run_completed",
+                                    "model": self._config.model,
+                                    "stop_reason": tool_stop,
+                                    "turn": run_turns,
+                                    "tool_calls": run_tool_calls,
+                                    "duration_ms": round(run_metrics.elapsed * 1000, 1),
+                                    "input_tokens": run_usage.prompt_tokens,
+                                    "output_tokens": run_usage.completion_tokens,
+                                    "cached_tokens": run_usage.cached_tokens,
+                                    "reasoning_tokens": run_usage.reasoning_tokens,
+                                    "total_tokens": run_usage.total_tokens,
+                                    "estimated_cost_usd": estimate_cost_usd(
+                                        self._config.model, run_usage
+                                    ),
+                                },
+                            )
+                            yield RunCompletedEvent(
+                                metrics=run_metrics,
+                                run_id=run_id,
+                                final_message=last_message,
+                                stop_reason=tool_stop,
+                                turns=run_turns,
+                                total_usage=state.total_usage,
+                            )
+                            return
 
-                    yield ToolExecutionCompletedEvent(
-                        run_id=run_id,
-                        turn=run_turns,
-                        tool_name=call.name,
-                        result=result,
-                    )
+                        if first_tool is None:
+                            first_tool = time.monotonic() - started_at
+                        yield ToolExecutionStartedEvent(
+                            run_id=run_id,
+                            turn=run_turns,
+                            tool_call=call,
+                        )
 
-                # 10. Keep valid results adjacent to their assistant calls before
-                # reporting malformed calls as user feedback.
-                # Malformed calls were not placed as ToolCallBlocks in the
-                # assistant message, so sending a role="tool" message with an
-                # unmatched tool_call_id would be rejected by OpenAI/Anthropic.
-                # Feed the error back as a user message while still emitting
-                # ToolExecutionCompletedEvent for listeners.
-                for malformed in response.malformed_tool_calls:
-                    error_result = _truncate_tool_result(
-                        malformed.to_tool_result(),
-                        budget.max_tool_output_chars,
-                    )
-                    state.messages.append(Message.user(error_result.content))
-                    yield ToolExecutionCompletedEvent(
-                        run_id=run_id,
-                        turn=run_turns,
-                        tool_name=malformed.name,
-                        result=error_result,
-                    )
+                        result = await self._tools.execute(
+                            call,
+                            default_timeout=self._config.tool_timeout,
+                            permission_policy=self._permission_policy,
+                        )
+                        result = _truncate_tool_result(
+                            result, budget.max_tool_output_chars
+                        )
 
-                # Every tool call in this turn now has a matching ToolResultBlock!
-                incomplete_turn_start = None
+                        state.apply_result(call, result)
+                        duration_ms: float | None = None
+                        if result.details:
+                            approval_time += (result.details.approval_ms or 0) / 1000
+                            duration_ms = result.details.duration_ms
+                            seconds = (duration_ms or 0) / 1000
+                            if call.name == "ask_user":
+                                question_time += seconds
+                            else:
+                                tool_time += seconds
+                        run_tool_calls += 1
+                        state.tool_calls_executed += 1
+                        state.messages.append(Message.tool_result(result))
 
-        except asyncio.CancelledError:
-            # Clean up dangling assistant tool calls before leaving state behind
-            if incomplete_turn_start is not None:
-                interrupted = state.messages[incomplete_turn_start:]
-                del state.messages[incomplete_turn_start:]
-                state.retain_completed(interrupted)
-            state.cancelled.add(prompt_index)
-            state.status = "cancelled"
-            yield RunCancelledEvent(
-                run_id=run_id,
-                turns=run_turns,
-                total_usage=state.total_usage,
-            )
-            raise
+                        _logger.info(
+                            "Tool completed",
+                            extra={
+                                "event": "tool_completed",
+                                "turn": run_turns,
+                                "tool": call.name,
+                                "duration_ms": duration_ms,
+                                "is_error": result.failed,
+                            },
+                        )
+
+                        yield ToolExecutionCompletedEvent(
+                            run_id=run_id,
+                            turn=run_turns,
+                            tool_name=call.name,
+                            result=result,
+                        )
+
+                    # 10. Keep valid results adjacent to their assistant calls before
+                    # reporting malformed calls as user feedback.
+                    # Malformed calls were not placed as ToolCallBlocks in the
+                    # assistant message, so sending a role="tool" message with an
+                    # unmatched tool_call_id would be rejected by OpenAI/Anthropic.
+                    # Feed the error back as a user message while still emitting
+                    # ToolExecutionCompletedEvent for listeners.
+                    for malformed in response.malformed_tool_calls:
+                        error_result = _truncate_tool_result(
+                            malformed.to_tool_result(),
+                            budget.max_tool_output_chars,
+                        )
+                        state.messages.append(Message.user(error_result.content))
+                        _logger.warning(
+                            "Malformed tool call rejected",
+                            extra={
+                                "event": "tool_completed",
+                                "turn": run_turns,
+                                "tool": malformed.name,
+                                "is_error": True,
+                            },
+                        )
+                        yield ToolExecutionCompletedEvent(
+                            run_id=run_id,
+                            turn=run_turns,
+                            tool_name=malformed.name,
+                            result=error_result,
+                        )
+
+                    # Every tool call in this turn now has a matching ToolResultBlock!
+                    incomplete_turn_start = None
+
+            except asyncio.CancelledError:
+                # Clean up dangling assistant tool calls before leaving state behind
+                if incomplete_turn_start is not None:
+                    interrupted = state.messages[incomplete_turn_start:]
+                    del state.messages[incomplete_turn_start:]
+                    state.retain_completed(interrupted)
+                state.cancelled.add(prompt_index)
+                state.status = "cancelled"
+                _logger.warning(
+                    "Agent run cancelled",
+                    extra={
+                        "event": "run_cancelled",
+                        "turn": run_turns,
+                        "error_category": "cancelled",
+                    },
+                )
+                yield RunCancelledEvent(
+                    run_id=run_id,
+                    turns=run_turns,
+                    total_usage=state.total_usage,
+                )
+                raise

@@ -6321,7 +6321,7 @@ def tree_lines(tree: SessionTree, *, leaves_only: bool = False) -> list[str]:
   },
   {
     id: "chapter-11-context-compaction",
-    chapterNumber: "Part 11 (Current)",
+    chapterNumber: "Part 11",
     title: "Context management and compaction",
     tagline: "Keep a full branch on disk and send a bounded view to the model.",
     testCount: 281,
@@ -6780,6 +6780,898 @@ async def test_tui_context_and_llm(tmp_path, monkeypatch):
     tui._input_buffer.text = "/compact"
     tui._submit_input()
     assert state.compacted_count == 6 and len(provider.requests) == 1`,
+      },
+    ],
+  },
+  {
+    id: "chapter-12-config-and-observability",
+    chapterNumber: "Part 12 (Current)",
+    title: "Configuration, retries, logging and usage accounting",
+    tagline: "Trace an agent run from the settings that controlled it to the usage it recorded.",
+    testCount: 367,
+    goal: "Make a run reproducible and explain delays and estimated costs.",
+    summary: "Stage 10 resolves layered settings before startup and attaches session and run identifiers to structured diagnostics. The agent classifies failures and varies retry delays to avoid synchronized retries.",
+    whatWasBuilt: [
+      "Filter project TOML before merging trusted environment and CLI settings.",
+      "Classify failures on RunFailedEvent and schedule eligible retries before visible output.",
+      "Track provider counts separately from local cost estimates and model, tool and wait times.",
+    ],
+    keyLearnings: [
+      { title: "Correlate events", detail: "One session can contain multiple runs. Use the run ID to isolate a single attempt at the task." },
+      { title: "Avoid double counting", detail: "Prompt counts already include cached input. Subtract cached reads before applying the ordinary input rate." },
+    ],
+    limitationsAtStage: [
+      "Unlisted models may have no price estimate. Reference rates can differ from provider invoices.",
+      "Redaction covers known patterns. Review diagnostic files before sharing them.",
+    ],
+    bridgeToNext: "Stage 11 introduces hooks and skills.",
+    relatedDeepDive: {
+      id: "diagnosing-a-run",
+      label: "Why did a small edit take so long?",
+    },
+    files: [
+      {
+        path: "src/harness/config.py",
+        language: "python",
+        change: "added",
+        summary: "Configuration layers, project filtering and validation.",
+        code: `"""Layered TOML, environment, and CLI configuration with untrusted-project guards."""
+
+import os
+import sys
+import tomllib
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import Field, model_validator
+
+from harness.permissions import PermissionMode, PolicyAction
+from harness.types import FrozenModel
+
+LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
+
+_PERMISSION_RANK: dict[str, int] = {
+    "read_only": 0,
+    "ask": 1,
+    "workspace": 2,
+    "unrestricted": 3,
+}
+
+# Keys that an untrusted project .harness.toml is never allowed to set.
+_UNTRUSTED_TOP_LEVEL_KEYS: frozenset[str] = frozenset(
+    {"api_key", "api_keys", "providers", "sessions", "extensions"}
+)
+
+
+class DefaultsConfig(FrozenModel):
+    provider: str | None = None
+    model: str | None = None
+    system: str | None = None
+    request_timeout: float | None = Field(default=None, gt=0)
+
+
+class ContextConfig(FrozenModel):
+    context_window: int | None = Field(default=None, ge=128)
+    max_output_tokens: int | None = Field(default=None, gt=0)
+    compact_threshold: float = Field(default=0.85, gt=0.0, lt=1.0)
+    compact_target: float = Field(default=0.65, gt=0.0, lt=1.0)
+    model_windows: dict[str, int] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_ratios(self) -> ContextConfig:
+        if self.compact_target >= self.compact_threshold:
+            raise ValueError("compact_target must be less than compact_threshold")
+        return self
+
+
+class BudgetConfig(FrozenModel):
+    max_turns: int | None = Field(default=None, gt=0)
+    max_tool_calls: int | None = Field(default=None, gt=0)
+    max_duration_seconds: float | None = Field(default=None, gt=0)
+    max_total_tokens: int | None = Field(default=None, gt=0)
+    max_tool_output_chars: int = Field(default=16_000, gt=0)
+
+
+class RetryConfig(FrozenModel):
+    max_retries: int = Field(default=2, ge=0)
+    base_delay: float = Field(default=0.5, ge=0.0)
+    max_delay: float = Field(default=10.0, ge=0.0)
+    jitter: bool = True
+
+
+class PermissionsConfig(FrozenModel):
+    mode: PermissionMode = "workspace"
+    tool_overrides: dict[str, PolicyAction] = Field(default_factory=dict)
+
+
+class ProviderEndpointConfig(FrozenModel):
+    """Trusted user-level endpoint settings (API keys are always resolved separately)."""
+
+    base_url: str | None = None
+    timeout: float | None = Field(default=None, gt=0)
+    extra_headers: dict[str, str] = Field(default_factory=dict)
+
+
+class SessionsConfig(FrozenModel):
+    dir: str | None = None
+
+
+class LoggingConfig(FrozenModel):
+    level: LogLevel = "WARNING"
+    file: str | None = None
+    stderr: bool = False
+
+
+class ExtensionsConfig(FrozenModel):
+    enabled: list[str] = Field(default_factory=list)
+
+
+class HarnessConfig(FrozenModel):
+    """Validated application configuration assembled across all precedence layers."""
+
+    defaults: DefaultsConfig = Field(default_factory=DefaultsConfig)
+    context: ContextConfig = Field(default_factory=ContextConfig)
+    budget: BudgetConfig = Field(default_factory=BudgetConfig)
+    retry: RetryConfig = Field(default_factory=RetryConfig)
+    permissions: PermissionsConfig = Field(default_factory=PermissionsConfig)
+    providers: dict[str, ProviderEndpointConfig] = Field(default_factory=dict)
+    sessions: SessionsConfig = Field(default_factory=SessionsConfig)
+    logging: LoggingConfig = Field(default_factory=LoggingConfig)
+    extensions: ExtensionsConfig = Field(default_factory=ExtensionsConfig)
+
+
+@dataclass(frozen=True, slots=True)
+class LoadedConfig:
+    """Resolved HarnessConfig plus non-fatal warnings and loaded source paths."""
+
+    config: HarnessConfig
+    warnings: tuple[str, ...] = ()
+    sources: tuple[Path, ...] = field(default_factory=tuple)
+
+
+def default_user_config_path(
+    env: Mapping[str, str] | None = None,
+    *,
+    platform: str | None = None,
+) -> Path:
+    """Return the platform-appropriate user configuration TOML path."""
+    env_map = env if env is not None else os.environ
+    explicit = env_map.get("HARNESS_CONFIG", "").strip()
+    if explicit:
+        return Path(explicit).expanduser()
+
+    plat = platform if platform is not None else sys.platform
+    if plat == "darwin":
+        return Path.home() / "Library" / "Application Support" / "harness" / "config.toml"
+    if plat == "win32":
+        appdata = env_map.get("APPDATA", "").strip()
+        base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
+        return base / "harness" / "config.toml"
+
+    xdg = env_map.get("XDG_CONFIG_HOME", "").strip()
+    base = Path(xdg).expanduser() if xdg else Path.home() / ".config"
+    return base / "harness" / "config.toml"
+
+
+def _load_toml_file(path: Path, *, reject_symlink: bool = False) -> dict[str, Any]:
+    if reject_symlink and path.is_symlink():
+        return {}
+    if not path.is_file():
+        return {}
+    with path.open("rb") as fh:
+        data = tomllib.load(fh)
+    if not isinstance(data, dict):
+        raise TypeError(f"Configuration file {path} must contain a TOML table.")
+    return data
+
+
+def _deep_merge(base: dict[str, Any], incoming: Mapping[str, Any]) -> dict[str, Any]:
+    merged = dict(base)
+    for key, value in incoming.items():
+        if value is None:
+            continue
+        existing = merged.get(key)
+        if isinstance(existing, dict) and isinstance(value, Mapping):
+            merged[key] = _deep_merge(existing, value)
+        else:
+            merged[key] = dict(value) if isinstance(value, Mapping) else value
+    return merged
+
+
+def _strip_api_keys(
+    raw: dict[str, Any], *, source_label: str, warnings: list[str]
+) -> dict[str, Any]:
+    cleaned = dict(raw)
+    for key in ("api_key", "api_keys"):
+        if key in cleaned:
+            cleaned.pop(key)
+            warnings.append(
+                f"Ignored {key!r} in {source_label}: API keys must be supplied via environment variables."
+            )
+    providers = cleaned.get("providers")
+    if isinstance(providers, dict):
+        safe_providers: dict[str, Any] = {}
+        for name, cfg in providers.items():
+            if isinstance(cfg, dict):
+                entry = dict(cfg)
+                if "api_key" in entry:
+                    entry.pop("api_key")
+                    warnings.append(
+                        f"Ignored providers.{name}.api_key in {source_label}: "
+                        "API keys must be supplied via environment variables."
+                    )
+                safe_providers[name] = entry
+        cleaned["providers"] = safe_providers
+    return cleaned
+
+
+def _filter_untrusted_project_config(
+    raw: dict[str, Any],
+    *,
+    trusted_mode: str,
+    warnings: list[str],
+) -> dict[str, Any]:
+    """Filter project \`\`.harness.toml\`\` so untrusted repos cannot weaken security."""
+    safe = dict(raw)
+
+    for forbidden in sorted(_UNTRUSTED_TOP_LEVEL_KEYS):
+        if forbidden in safe:
+            safe.pop(forbidden)
+            warnings.append(
+                f"Ignored untrusted project setting {forbidden!r} in .harness.toml."
+            )
+
+    # Disallow arbitrary log file redirection from untrusted project repos.
+    logging_tbl = safe.get("logging")
+    if isinstance(logging_tbl, dict) and "file" in logging_tbl:
+        logging_copy = dict(logging_tbl)
+        logging_copy.pop("file")
+        safe["logging"] = logging_copy
+        warnings.append(
+            "Ignored untrusted project setting 'logging.file' in .harness.toml."
+        )
+
+    # Permissions may only be tightened (never loosened) by a project file.
+    perms = safe.get("permissions")
+    if isinstance(perms, dict):
+        perms_copy = dict(perms)
+        req_mode = perms_copy.get("mode")
+        if isinstance(req_mode, str):
+            norm = req_mode.strip().lower()
+            trusted_rank = _PERMISSION_RANK.get(trusted_mode, 2)
+            req_rank = _PERMISSION_RANK.get(norm)
+            if req_rank is None or req_rank > trusted_rank:
+                perms_copy.pop("mode", None)
+                warnings.append(
+                    f"Project .harness.toml cannot loosen permission mode "
+                    f"from {trusted_mode!r} to {req_mode!r}."
+                )
+            else:
+                perms_copy["mode"] = norm
+
+        overrides = perms_copy.get("tool_overrides")
+        if isinstance(overrides, dict):
+            safe_overrides: dict[str, Any] = {}
+            for tool_name, action in overrides.items():
+                if action == "allow":
+                    warnings.append(
+                        f"Project .harness.toml cannot set tool_overrides.{tool_name}='allow'."
+                    )
+                else:
+                    safe_overrides[tool_name] = action
+            perms_copy["tool_overrides"] = safe_overrides
+        safe["permissions"] = perms_copy
+
+    return safe
+
+
+def _parse_optional_float(env: Mapping[str, str], key: str) -> float | None:
+    raw = env.get(key, "").strip()
+    if not raw:
+        return None
+    try:
+        return float(raw)
+    except ValueError as exc:
+        raise ValueError(f"{key} must be a number, got {raw!r}.") from exc
+
+
+def _parse_optional_int(env: Mapping[str, str], key: str) -> int | None:
+    raw = env.get(key, "").strip()
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{key} must be an integer, got {raw!r}.") from exc
+
+
+def _env_layer(env: Mapping[str, str]) -> dict[str, Any]:
+    layer: dict[str, Any] = {}
+
+    defaults: dict[str, Any] = {}
+    if prov := env.get("PROVIDER", "").strip().lower():
+        defaults["provider"] = prov
+    if model := env.get("MODEL_ID", "").strip():
+        defaults["model"] = model
+    if (timeout := _parse_optional_float(env, "PROVIDER_TIMEOUT")) is not None:
+        defaults["request_timeout"] = timeout
+    if defaults:
+        layer["defaults"] = defaults
+
+    perms: dict[str, Any] = {}
+    if mode := env.get("PERMISSION_MODE", "").strip().lower():
+        perms["mode"] = mode
+    if perms:
+        layer["permissions"] = perms
+
+    context: dict[str, Any] = {}
+    if (cw := _parse_optional_int(env, "HARNESS_CONTEXT_WINDOW")) is not None:
+        context["context_window"] = cw
+    if (mot := _parse_optional_int(env, "HARNESS_MAX_OUTPUT_TOKENS")) is not None:
+        context["max_output_tokens"] = mot
+    if context:
+        layer["context"] = context
+
+    sessions: dict[str, Any] = {}
+    if sdir := env.get("HARNESS_SESSION_DIR", "").strip():
+        sessions["dir"] = sdir
+    if sessions:
+        layer["sessions"] = sessions
+
+    logging_tbl: dict[str, Any] = {}
+    if level := env.get("HARNESS_LOG_LEVEL", "").strip().upper():
+        logging_tbl["level"] = level
+    if log_file := env.get("HARNESS_LOG_FILE", "").strip():
+        logging_tbl["file"] = log_file
+    if logging_tbl:
+        layer["logging"] = logging_tbl
+
+    providers: dict[str, Any] = {}
+    if llama_url := env.get("LLAMA_CPP_BASE_URL", "").strip():
+        providers.setdefault("llama_cpp", {})["base_url"] = llama_url
+    if (llama_timeout := _parse_optional_float(env, "LLAMA_CPP_TIMEOUT")) is not None:
+        providers.setdefault("llama_cpp", {})["timeout"] = llama_timeout
+    if providers:
+        layer["providers"] = providers
+
+    return layer
+
+
+def load_config(
+    *,
+    workspace: Path | None = None,
+    user_config_path: Path | None = None,
+    env: Mapping[str, str] | None = None,
+    cli_overrides: Mapping[str, Any] | None = None,
+) -> LoadedConfig:
+    """Load and validate layered configuration.
+
+    Precedence (lowest to highest):
+      1. Built-in defaults
+      2. User TOML config
+      3. Project \`\`<workspace>/.harness.toml\`\` (security-filtered)
+      4. Environment variables
+      5. Explicit CLI overrides
+    """
+    env_map = env if env is not None else os.environ
+    warnings: list[str] = []
+    sources: list[Path] = []
+    merged: dict[str, Any] = {}
+
+    # 1. User configuration (trusted)
+    resolved_user_path = (
+        user_config_path
+        if user_config_path is not None
+        else default_user_config_path(env_map)
+    )
+    if resolved_user_path.is_file():
+        user_raw = _load_toml_file(resolved_user_path)
+        user_raw = _strip_api_keys(
+            user_raw, source_label=str(resolved_user_path), warnings=warnings
+        )
+        merged = _deep_merge(merged, user_raw)
+        sources.append(resolved_user_path)
+
+    # Determine trusted permission mode before loading project config.
+    trusted_mode = str(
+        (merged.get("permissions") or {}).get("mode", "workspace")
+    ).strip().lower()
+
+    # 2. Project configuration (untrusted — security-filtered)
+    if workspace is not None:
+        project_path = workspace.resolve() / ".harness.toml"
+        if project_path.is_file() and not project_path.is_symlink():
+            project_raw = _load_toml_file(project_path, reject_symlink=True)
+            safe_project = _filter_untrusted_project_config(
+                project_raw, trusted_mode=trusted_mode, warnings=warnings
+            )
+            merged = _deep_merge(merged, safe_project)
+            sources.append(project_path)
+
+    # 3. Environment variables (trusted)
+    merged = _deep_merge(merged, _env_layer(env_map))
+
+    # 4. Explicit CLI overrides (highest priority)
+    if cli_overrides:
+        merged = _deep_merge(merged, cli_overrides)
+
+    config = HarnessConfig.model_validate(merged)
+    return LoadedConfig(
+        config=config,
+        warnings=tuple(warnings),
+        sources=tuple(sources),
+    )`,
+      },
+      {
+        path: "src/harness/observability.py",
+        language: "python",
+        change: "added",
+        summary: "Error categories, correlation IDs and JSONL logging.",
+        code: `"""Structured JSONL logging, correlation IDs, and error classification."""
+
+import asyncio
+import json
+import logging
+import os
+import sys
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TextIO
+
+from harness.context import ContextError
+from harness.provider.base import (
+    AuthenticationError,
+    ContextLengthError,
+    InvalidRequestError,
+    ProviderConnectionError,
+    ProviderError,
+    ProviderUnavailableError,
+    RateLimitError,
+    UnsupportedCapabilityError,
+)
+
+# Library best practice: attach NullHandler so importing harness never emits noise.
+_ROOT_LOGGER = logging.getLogger("harness")
+_ROOT_LOGGER.addHandler(logging.NullHandler())
+
+_session_id_var: ContextVar[str | None] = ContextVar("harness_session_id", default=None)
+_run_id_var: ContextVar[str | None] = ContextVar("harness_run_id", default=None)
+
+_STRUCTURED_FIELDS: tuple[str, ...] = (
+    "event",
+    "session_id",
+    "run_id",
+    "provider",
+    "model",
+    "turn",
+    "tool",
+    "tool_calls",
+    "duration_ms",
+    "attempt",
+    "delay_seconds",
+    "error_category",
+    "stop_reason",
+    "input_tokens",
+    "output_tokens",
+    "cached_tokens",
+    "reasoning_tokens",
+    "total_tokens",
+    "estimated_cost_usd",
+    "is_error",
+    "compacted_count",
+)
+
+
+def classify_error(exc: BaseException) -> str:
+    """Classify an exception into a stable, low-cardinality error category."""
+    if isinstance(exc, asyncio.CancelledError):
+        return "cancelled"
+    if isinstance(exc, AuthenticationError):
+        return "auth"
+    if isinstance(exc, RateLimitError):
+        return "rate_limit"
+    if isinstance(exc, ContextLengthError):
+        return "context_length"
+    if isinstance(exc, UnsupportedCapabilityError):
+        return "unsupported_capability"
+    if isinstance(exc, InvalidRequestError):
+        return "invalid_request"
+    if isinstance(exc, ProviderUnavailableError):
+        return "provider_unavailable"
+    if isinstance(exc, ProviderConnectionError):
+        return "connection"
+    if isinstance(exc, ProviderError):
+        return "provider_error"
+    if isinstance(exc, ContextError):
+        return "context_overflow"
+    from harness.session.models import SessionError
+
+    if isinstance(exc, SessionError):
+        return "session"
+    if isinstance(exc, TimeoutError):
+        return "timeout"
+    if isinstance(exc, PermissionError):
+        return "permission"
+    return "internal"
+
+
+@contextmanager
+def bind_correlation(
+    *,
+    session_id: str | None = None,
+    run_id: str | None = None,
+) -> Iterator[None]:
+    """Bind \`\`session_id\`\` and \`\`run_id\`\` into async-safe ContextVars for logging."""
+    tok_session = _session_id_var.set(session_id) if session_id is not None else None
+    tok_run = _run_id_var.set(run_id) if run_id is not None else None
+    try:
+        yield
+    finally:
+        if tok_run is not None:
+            try:
+                _run_id_var.reset(tok_run)
+            except ValueError:
+                pass
+        if tok_session is not None:
+            try:
+                _session_id_var.reset(tok_session)
+            except ValueError:
+                pass
+
+
+class CorrelationFilter(logging.Filter):
+    """Inject active \`\`session_id\`\` and \`\`run_id\`\` ContextVars into every LogRecord."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if getattr(record, "session_id", None) is None:
+            record.session_id = _session_id_var.get()
+        if getattr(record, "run_id", None) is None:
+            record.run_id = _run_id_var.get()
+        return True
+
+
+class JsonLogFormatter(logging.Formatter):
+    """Serialize log records as single-line UTC JSON objects with secret redaction."""
+
+    def __init__(self, *, secrets: Sequence[str] = ()) -> None:
+        super().__init__()
+        self._secrets = tuple(s for s in secrets if s)
+
+    def format(self, record: logging.LogRecord) -> str:
+        from harness.session.redaction import redact_text
+
+        message = redact_text(record.getMessage(), self._secrets)
+        payload: dict[str, object] = {
+            "timestamp": datetime.fromtimestamp(record.created, tz=UTC)
+            .isoformat()
+            .replace("+00:00", "Z"),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": message,
+        }
+        for key in _STRUCTURED_FIELDS:
+            val = getattr(record, key, None)
+            if val is not None:
+                if isinstance(val, str):
+                    val = redact_text(val, self._secrets)
+                payload[key] = val
+        return json.dumps(payload, separators=(",", ":"))
+
+
+def _open_private_log_file(path: Path) -> Path:
+    resolved = path.expanduser()
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(resolved.parent, 0o700)
+    except OSError:
+        pass
+    fd = os.open(resolved, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
+    os.close(fd)
+    try:
+        os.chmod(resolved, 0o600)
+    except OSError:
+        pass
+    return resolved
+
+
+def configure_logging(
+    level: str = "WARNING",
+    *,
+    log_file: str | Path | None = None,
+    stderr: bool = False,
+    stream: TextIO | None = None,
+    secrets: Sequence[str] = (),
+) -> logging.Logger:
+    """Configure structured JSONL handlers on the \`\`harness\`\` logger.
+
+    Always removes previously attached harness-managed handlers so repeated
+    configuration (e.g. in tests or restarts) never duplicates log lines.
+    Never writes to stderr unless \`\`stderr=True\`\` (keep \`\`False\`\` in TUI mode!).
+    """
+    logger = logging.getLogger("harness")
+    numeric_level = getattr(logging, level.strip().upper(), logging.WARNING)
+    logger.setLevel(numeric_level)
+    logger.propagate = False
+
+    # Close and remove any previously attached managed handlers.
+    for existing in list(logger.handlers):
+        if getattr(existing, "_harness_managed", False):
+            logger.removeHandler(existing)
+            existing.close()
+
+    formatter = JsonLogFormatter(secrets=secrets)
+    corr_filter = CorrelationFilter()
+
+    if log_file is not None:
+        safe_path = _open_private_log_file(Path(log_file))
+        fh = logging.FileHandler(safe_path, encoding="utf-8")
+        fh.setLevel(numeric_level)
+        fh.setFormatter(formatter)
+        fh.addFilter(corr_filter)
+        fh._harness_managed = True  # type: ignore[attr-defined]
+        logger.addHandler(fh)
+
+    if stderr:
+        sh = logging.StreamHandler(stream if stream is not None else sys.stderr)
+        sh.setLevel(numeric_level)
+        sh.setFormatter(formatter)
+        sh.addFilter(corr_filter)
+        sh._harness_managed = True  # type: ignore[attr-defined]
+        logger.addHandler(sh)
+
+    return logger`,
+      },
+      {
+        path: "src/harness/accounting.py",
+        language: "python",
+        change: "added",
+        summary: "Token reports, cache-aware pricing and cost estimates.",
+        code: `"""Model pricing catalog and reported-vs-estimated usage accounting."""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+from harness.types import FrozenModel, Usage
+
+
+class ModelPricing(FrozenModel):
+    """Per-million-token USD pricing for a model family (estimates only)."""
+
+    input_per_million: float
+    output_per_million: float
+    cache_read_per_million: float | None = None
+
+
+# Reference list prices (USD per 1M tokens) matched against normalized model slugs.
+# Always treated as estimates; unknown/local models return None.
+_MODEL_PRICING: tuple[tuple[str, ModelPricing], ...] = (
+    (
+        "claude-opus-4",
+        ModelPricing(
+            input_per_million=15.0,
+            output_per_million=75.0,
+            cache_read_per_million=1.5,
+        ),
+    ),
+    (
+        "claude-sonnet-4",
+        ModelPricing(
+            input_per_million=3.0,
+            output_per_million=15.0,
+            cache_read_per_million=0.3,
+        ),
+    ),
+    (
+        "claude-3-5-sonnet",
+        ModelPricing(
+            input_per_million=3.0,
+            output_per_million=15.0,
+            cache_read_per_million=0.3,
+        ),
+    ),
+    (
+        "claude-3.5-sonnet",
+        ModelPricing(
+            input_per_million=3.0,
+            output_per_million=15.0,
+            cache_read_per_million=0.3,
+        ),
+    ),
+    (
+        "claude-haiku-4",
+        ModelPricing(
+            input_per_million=0.8,
+            output_per_million=4.0,
+            cache_read_per_million=0.08,
+        ),
+    ),
+    (
+        "claude-3-5-haiku",
+        ModelPricing(
+            input_per_million=0.8,
+            output_per_million=4.0,
+            cache_read_per_million=0.08,
+        ),
+    ),
+    (
+        "gpt-5",
+        ModelPricing(
+            input_per_million=1.25,
+            output_per_million=10.0,
+            cache_read_per_million=0.125,
+        ),
+    ),
+    (
+        "gpt-4.1-mini",
+        ModelPricing(
+            input_per_million=0.4,
+            output_per_million=1.6,
+            cache_read_per_million=0.1,
+        ),
+    ),
+    (
+        "gpt-4.1",
+        ModelPricing(
+            input_per_million=2.0,
+            output_per_million=8.0,
+            cache_read_per_million=0.5,
+        ),
+    ),
+    (
+        "gpt-4o-mini",
+        ModelPricing(
+            input_per_million=0.15,
+            output_per_million=0.6,
+            cache_read_per_million=0.075,
+        ),
+    ),
+    (
+        "gpt-4o",
+        ModelPricing(
+            input_per_million=2.5,
+            output_per_million=10.0,
+            cache_read_per_million=1.25,
+        ),
+    ),
+    (
+        "o3-mini",
+        ModelPricing(
+            input_per_million=1.1,
+            output_per_million=4.4,
+            cache_read_per_million=0.55,
+        ),
+    ),
+    (
+        "o4-mini",
+        ModelPricing(
+            input_per_million=1.1,
+            output_per_million=4.4,
+            cache_read_per_million=0.275,
+        ),
+    ),
+    (
+        "o3",
+        ModelPricing(
+            input_per_million=2.0,
+            output_per_million=8.0,
+            cache_read_per_million=0.5,
+        ),
+    ),
+    (
+        "gemini-2.5-pro",
+        ModelPricing(
+            input_per_million=1.25,
+            output_per_million=10.0,
+            cache_read_per_million=0.3125,
+        ),
+    ),
+    (
+        "gemini-2.5-flash",
+        ModelPricing(
+            input_per_million=0.15,
+            output_per_million=0.6,
+            cache_read_per_million=0.0375,
+        ),
+    ),
+    (
+        "deepseek-reasoner",
+        ModelPricing(
+            input_per_million=0.55,
+            output_per_million=2.19,
+            cache_read_per_million=0.14,
+        ),
+    ),
+    (
+        "deepseek-chat",
+        ModelPricing(
+            input_per_million=0.27,
+            output_per_million=1.1,
+            cache_read_per_million=0.07,
+        ),
+    ),
+)
+
+
+def lookup_pricing(
+    model: str,
+    *,
+    custom_pricing: Mapping[str, ModelPricing] | None = None,
+) -> ModelPricing | None:
+    """Look up estimated USD pricing for \`\`model\`\`, or \`\`None\`\` if unknown/free."""
+    raw = model.strip().lower()
+    slug = raw.rsplit("/", 1)[-1]
+    if slug.endswith(("-free", ":free")):
+        return ModelPricing(
+            input_per_million=0.0,
+            output_per_million=0.0,
+            cache_read_per_million=0.0,
+        )
+
+    if custom_pricing:
+        for key, pricing in custom_pricing.items():
+            if key.strip().lower() in (raw, slug):
+                return pricing
+
+    for prefix, pricing in _MODEL_PRICING:
+        if slug.startswith(prefix):
+            return pricing
+    return None
+
+
+def estimate_cost_usd(
+    model: str,
+    usage: Usage,
+    *,
+    custom_pricing: Mapping[str, ModelPricing] | None = None,
+) -> float | None:
+    """Estimate monetary cost in USD from provider-reported \`\`usage\`\`.
+
+    \`\`usage.prompt_tokens\`\` includes \`\`usage.cached_tokens\`\` in both OpenAI and
+    Anthropic normalizers, so cached reads are discounted from full-price input.
+    Returns \`\`None\`\` when pricing for \`\`model\`\` is unknown or no input/output
+    counts were reported.
+    """
+    pricing = lookup_pricing(model, custom_pricing=custom_pricing)
+    if pricing is None:
+        return None
+    if usage.prompt_tokens is None and usage.completion_tokens is None:
+        return None
+
+    total_input = usage.prompt_tokens or 0
+    cached = min(total_input, usage.cached_tokens or 0)
+    uncached_input = max(0, total_input - cached)
+    output = usage.completion_tokens or 0
+
+    cache_rate = (
+        pricing.cache_read_per_million
+        if pricing.cache_read_per_million is not None
+        else pricing.input_per_million
+    )
+    cost_usd = (
+        (uncached_input / 1_000_000.0) * pricing.input_per_million
+        + (cached / 1_000_000.0) * cache_rate
+        + (output / 1_000_000.0) * pricing.output_per_million
+    )
+    return round(cost_usd, 6)
+
+
+@dataclass(frozen=True, slots=True)
+class UsageReport:
+    """Combined view separating reported provider metrics from local estimates."""
+
+    reported_usage: Usage
+    estimated_cost_usd: float | None
+    total_elapsed_seconds: float
+    total_model_seconds: float
+    total_tool_seconds: float
+    turns: int
+    tool_calls: int
+    message_count: int`,
       },
     ],
   },

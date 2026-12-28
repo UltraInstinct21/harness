@@ -76,6 +76,22 @@ Headless runs deny calls that require approval. File tools stay inside the works
 
 Run budgets are optional. Set `--max-turns`, `--max-tool-calls`, `--max-duration` (seconds), or `--max-total-tokens` to bound a run.
 
+## Configuration and diagnostics
+
+Use `--config PATH` or `HARNESS_CONFIG` to select a user TOML file. Harness applies built-in defaults, user settings, filtered project settings, environment variables and explicit flags in that order. Keep credentials in the environment.
+
+For example, a workspace can request approval for edits and cap a run at eight turns in `.harness.toml`.
+
+```toml
+[permissions]
+mode = "ask"
+
+[budget]
+max_turns = 8
+```
+
+Project settings cannot loosen the user permission mode or redirect provider endpoints, logs or session files. Use `--log-level INFO --log-file ~/.harness/run.jsonl` to trace retries and tool activity by session and run ID. Check `/usage` for reported tokens and estimated cost. Unknown prices appear as unavailable.
+
 ## Interactive workflow
 
 Press **Ctrl+P** to search commands or type `/help` for the keyboard reference. Press **Ctrl+X**, then **m** for models, **l** for sessions or **y** to copy the selection or latest message.
@@ -106,7 +122,7 @@ Saved branches share the same files. Switching branches restores conversation hi
 
 ## Architecture
 
-### Current implementation (Stages 0–9)
+### Current implementation (Stages 0–10)
 
 ```mermaid
 flowchart TD
@@ -114,6 +130,7 @@ flowchart TD
         APP["Typer Entrypoint (cli/app.py)"]
         TUI["HarnessTUI (prompt_toolkit + Rich)"]
         HEADLESS["run_headless (text / jsonl)"]
+        CONFIG["Layered TOML, environment and flags"] --> APP
         APP --> TUI
         APP --> HEADLESS
     end
@@ -123,6 +140,7 @@ flowchart TD
         STATE["AgentState & ExecutionBudget (agent/state.py)"]
         ACC["StreamAccumulator (tools/accumulator.py)"]
         CTX["ContextBuilder (context.py)"]
+        AGENT --> OBS["Run logs, timing and usage accounting"]
         AGENT --> CTX
         CTX -- "History and summary" --> STATE
         AGENT <--> STATE
@@ -185,7 +203,7 @@ flowchart TD
 
 The CLI reads project guidance from the workspace root’s `AGENTS.md`. Before each model turn, Harness budgets for instructions, tools and the reply. With a known window, it starts compacting above 85% of the input budget and targets 65% for recent exchanges and fixed overhead. Library callers can tune these ratios with `AgentConfig.compact_threshold` and `AgentConfig.compact_target`. If the window is unknown, automatic compaction pauses. The full branch stays on disk.
 
-[Stage 9](docs/dev-notes-9.md) introduced context management. Recent updates expanded the tool registry, added searchable terminal pickers and made run budgets optional. The [12-lesson course](https://ultrainstinct21.github.io/harness/#/guide/chapter-0-first-stream) walks through the implementation from the first streamed reply.
+[Stage 9](docs/dev-notes-9.md) introduced context management. [Stage 10](docs/dev-notes-10.md) adds configuration, retry diagnostics and usage accounting. The [13-lesson course](https://ultrainstinct21.github.io/harness/#/guide/chapter-0-first-stream) walks through the implementation from the first streamed reply.
 
 ### Intended architecture and cloud roadmap
 
@@ -202,7 +220,7 @@ flowchart TD
         LOOP["Agent Loop + Budgets + Retries (Implemented)"]
         SESS["Session Store & Branching Tree (Implemented)"]
         CTX["Context Builder & Compaction (Implemented)"]
-        CFG["Layered TOML Config & Logging (Planned - Stage 10)"]
+        CFG["Layered TOML Config & Logging (Implemented)"]
         HOOKS["Hooks & Skills Loader (Planned - Stage 11)"]
         CLI_I --> SESS
         CLI_H --> SESS

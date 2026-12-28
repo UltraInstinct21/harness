@@ -1,6 +1,7 @@
 """Monochrome dark-mode Rich renderer for AgentEvents, Markdown, and CLI views."""
 
 import io
+from collections.abc import Mapping
 from pathlib import Path
 
 from rich import box
@@ -11,6 +12,7 @@ from rich.rule import Rule
 from rich.table import Table
 from rich.text import Text
 
+from harness.accounting import estimate_cost_usd
 from harness.agent import (
     AgentEvent,
     AgentTextDeltaEvent,
@@ -21,6 +23,7 @@ from harness.agent import (
     ToolExecutionCompletedEvent,
     ToolExecutionStartedEvent,
 )
+from harness.agent.events import RunMetrics
 from harness.cli.review import numbered_patch
 from harness.cli.theme import (
     MONOCHROME_CODE_THEME,
@@ -395,6 +398,8 @@ class TerminalRenderer:
         turns: int,
         tool_calls: int,
         message_count: int,
+        model: str | None = None,
+        metrics_by_turn: Mapping[int, RunMetrics] | None = None,
     ) -> None:
         table = Table(
             box=box.SIMPLE,
@@ -410,13 +415,27 @@ class TerminalRenderer:
         table.add_row("Messages", str(message_count))
         table.add_row("Turns", str(turns))
         table.add_row("Tool calls", str(tool_calls))
-        table.add_row("Input tokens", str(in_tok))
-        table.add_row("Output tokens", str(out_tok))
+        table.add_row("Input tokens", f"{in_tok} (reported)")
+        table.add_row("Output tokens", f"{out_tok} (reported)")
         if usage.cached_tokens is not None:
-            table.add_row("Cached input", str(usage.cached_tokens))
+            table.add_row("Cached input", f"{usage.cached_tokens} (reported)")
         if usage.reasoning_tokens is not None:
-            table.add_row("Reasoning output", str(usage.reasoning_tokens))
-        table.add_row("Total tokens", str(total))
+            table.add_row("Reasoning output", f"{usage.reasoning_tokens} (reported)")
+        table.add_row("Total tokens", f"{total} (reported)")
+        if model is not None:
+            cost = estimate_cost_usd(model, usage)
+            if cost is not None:
+                table.add_row("Estimated cost", f"${cost:.4f} USD (estimated)")
+            else:
+                table.add_row("Estimated cost", "n/a (unlisted model)")
+        if metrics_by_turn:
+            elapsed = sum(m.elapsed for m in metrics_by_turn.values())
+            model_s = sum(m.model for m in metrics_by_turn.values())
+            tool_s = sum(m.tools for m in metrics_by_turn.values())
+            table.add_row(
+                "Elapsed time",
+                f"{elapsed:.2f}s (model {model_s:.2f}s · tools {tool_s:.2f}s)",
+            )
         self.console.print(table)
 
     def render_permissions(self, policy: PermissionPolicy) -> None:

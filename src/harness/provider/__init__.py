@@ -13,6 +13,8 @@ from harness.provider.base import (
 )
 from harness.provider.llama_cpp import (
     DEFAULT_LLAMA_CPP_BASE_URL,
+    DEFAULT_LLAMA_CPP_TIMEOUT,
+    LlamaCppProvider,
     llama_cpp_provider,
 )
 from harness.provider.openai import OpenAICompatibleProvider, openrouter_provider
@@ -31,10 +33,12 @@ from harness.provider.zen import (
 
 __all__ = [
     "DEFAULT_LLAMA_CPP_BASE_URL",
+    "DEFAULT_LLAMA_CPP_TIMEOUT",
     "AnthropicProvider",
     "AuthenticationError",
     "ContextLengthError",
     "InvalidRequestError",
+    "LlamaCppProvider",
     "MetadataProvider",
     "ModelProvider",
     "OpenAICompatibleProvider",

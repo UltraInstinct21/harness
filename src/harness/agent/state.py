@@ -52,6 +52,7 @@ class AgentConfig(FrozenModel):
     max_provider_retries: int = Field(default=2, ge=0)
     max_retry_delay_seconds: float = Field(default=10.0, ge=0.0)
     retry_base_delay: float = Field(default=0.5, ge=0.0)
+    retry_jitter: bool = True
     budget: ExecutionBudget = Field(default_factory=ExecutionBudget)
 
     @model_validator(mode="after")

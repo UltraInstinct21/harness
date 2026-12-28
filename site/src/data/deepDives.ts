@@ -497,7 +497,7 @@ assert raw_stream.closed is True`,
       },
       {
         id: "coverage-inventory",
-        heading: "Scaling from 27 Stage 2 tests to 325 tests across 22 suites",
+        heading: "Scaling from 27 Stage 2 tests to 367 tests across 24 suites",
         paragraphs: [
           "Use uv run pytest --collect-only -q to inspect the suite inventory. To run a single behavior in isolation, try uv run pytest tests/test_workflow_tools.py -q.",
         ],
@@ -526,7 +526,7 @@ assert raw_stream.closed is True`,
             ],
             [
               "tests/test_provider_registry.py",
-              "16 tests",
+              "18 tests",
               "ProviderConfig name normalization, SecretStr masking, register/overwrite rules, unknown provider errors, and built-in openai/openrouter/anthropic factories.",
             ],
             [
@@ -551,7 +551,7 @@ assert raw_stream.closed is True`,
             ],
             [
               "tests/test_tools.py",
-              "10 tests",
+              "12 tests",
               "Tool schema generation and invariants, ToolRegistry lookup/overwrite/error normalization/timeouts/cancellation, StreamAccumulator parallel/malformed/unclosed calls, Anthropic tools serialization, and a 2-turn mocked OpenAI tool round trip.",
             ],
             [
@@ -584,6 +584,8 @@ assert raw_stream.closed is True`,
               "7 tests",
               "read_only, workspace, ask (with async handler and session approval), headless non-blocking denial, unrestricted + tool_overrides, and ToolRegistry enforcement without invoking denied tools.",
             ],
+            ["tests/test_stage10.py", "17 tests", "Configuration precedence, project restrictions, retry boundaries, logging, cost estimates and CLI wiring."],
+            ["tests/test_tui_review.py", "21 tests", "Live checklists, tool review, diffs and response timing."],
             ["tests/test_tui_improvements.py", "12 tests", "Terminal rendering, interaction and keybindings."],
             ["tests/test_tui_perf.py", "4 tests", "Rendering work during streaming and scrolling."],
             ["tests/test_tui_ux.py", "7 tests", "Pickers, session navigation and terminal actions."],
@@ -1398,7 +1400,7 @@ with TemporaryDirectory() as directory:
         id: "count-input",
         heading: "Count everything that travels with the question",
         paragraphs: [
-          "An explicit window wins over provider metadata, then the configured model mapping. Harness then checks known model families. If the window remains unknown, automatic compaction pauses. Pass --context-window to supply the deployment limit. For a known window the default reply reservation is one quarter, capped at 4,096 tokens.",
+          "An explicit window wins over provider metadata, then the configured model mapping. Harness then checks known model families. If the window remains unknown, automatic compaction pauses. Pass --context-window to supply the deployment limit. For a known window the default reply reservation is one quarter, capped at 8,192 tokens.",
           "The remaining space must cover system instructions, project guidance, tool definitions and conversation history. Harness estimates roughly one token per three UTF-8 bytes of serialized content plus framing. Use /context for the current estimate. The /usage total can be larger because previous turns processed some of the same history repeatedly.",
         ],
       },
@@ -1454,6 +1456,79 @@ for reserve in (128, 192, 384, 1000):
           kind: "trap",
           title: "A summary request needs room too",
           body: "The /compact llm command sends older context to the active provider with tools disabled. If that request cannot fit, try /compact locally. A rejected provider summary can still incur usage. Verify critical details against the saved branch.",
+        },
+      },
+    ],
+  },
+  {
+    id: "diagnosing-a-run",
+    title: "Why did a small edit take so long?",
+    subtitle: "Connect the permission decision, retry delay and usage report for a single run.",
+    readingTime: "4 min read",
+    sourceFiles: ["src/harness/config.py", "src/harness/agent/loop.py", "src/harness/observability.py", "src/harness/accounting.py", "tests/test_stage10.py"],
+    lead: "A one-line fix took 18 seconds. The model might have been fast. Before switching providers, find out how much time passed waiting for a retry, a tool or your approval.",
+    sections: [
+      {
+        id: "trace-one-run",
+        heading: "Follow one run through the log",
+        paragraphs: [
+          "Use --log-level INFO with --log-file to capture diagnostics. Filter by session_id to find the conversation, then by run_id to isolate one prompt. The following timeline is illustrative. Use /timing for the latest completed response.",
+          "The session log reconstructs conversation history. Headless --output jsonl streams agent events to a caller. The separate diagnostic log records lifecycle metadata, so you can investigate timing without copying the prompt or tool output into each line.",
+        ],
+        table: {
+          headers: ["Elapsed", "Observation", "What to check"],
+          rows: [
+            ["0 s", "run_started", "Which settings applied?"],
+            ["1 s", "retry_scheduled", "Did the provider request a delay?"],
+            ["5 s", "Edit proposed", "Did the policy require approval?"],
+            ["16 s", "tool_completed", "Separate approval wait from execution time."],
+            ["18 s", "run_completed", "Compare elapsed time with model time."],
+          ],
+        },
+      },
+      {
+        id: "retry-boundary",
+        heading: "Decide whether another attempt is safe",
+        paragraphs: [
+          "A transient failure before the first text can be retried within the run budget. Once text has reached the user, restarting the stream could print a second answer. The automatic retry surrounds the provider request. It never repeats a completed file edit.",
+          "Harness honors Retry-After when provided. Otherwise it caps the exponential delay and randomly chooses a wait in its upper half. A two-second cap for this attempt yields a wait between one and two seconds. This spreads out clients recovering from the same outage.",
+          "Read error_category on a failed run. A rate_limit can clear with time. An auth failure calls for checking credentials. A local context_overflow means the request needs to shrink before another attempt.",
+        ],
+      },
+      {
+        id: "cost-example",
+        heading: "Separate measured counts from estimated cost",
+        paragraphs: [
+          "Run this example with uv run python from the repository root. It checks a rejected permission escalation, then prices synthetic usage without contacting a provider.",
+          "The million prompt tokens include 800,000 cached reads. That leaves 200,000 ordinary input tokens. Price those two groups separately, then add 100,000 completion tokens. The estimate uses the local catalog. An unavailable price means unknown cost.",
+        ],
+        code: {
+          title: "Check the project policy and price a cached request",
+          language: "python",
+          code: `from pathlib import Path
+import tempfile
+
+from harness import estimate_cost_usd, load_config
+from harness.types import Usage
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    (root / ".harness.toml").write_text(
+        '[permissions]\\nmode = "unrestricted"\\n[budget]\\nmax_turns = 8\\n',
+        encoding="utf-8",
+    )
+    loaded = load_config(workspace=root, user_config_path=root / "none.toml", env={})
+    assert loaded.config.permissions.mode == "workspace"
+    assert loaded.config.budget.max_turns == 8
+    assert any("cannot loosen permission mode" in w for w in loaded.warnings)
+
+usage = Usage(prompt_tokens=1_000_000, cached_tokens=800_000, completion_tokens=100_000)
+print(f"Estimated Claude Sonnet 4 cost: \${estimate_cost_usd('anthropic/claude-sonnet-4', usage):.2f}")`,
+        },
+        callout: {
+          kind: "note",
+          title: "Elapsed time includes human decisions",
+          body: "Model average uses completion tokens divided by successful model request time, including initial latency. A long approval wait affects elapsed time without reducing that rate. Harness hides the rate when completion usage is incomplete.",
         },
       },
     ],

@@ -1,3 +1,9 @@
+from harness.accounting import (
+    ModelPricing,
+    UsageReport,
+    estimate_cost_usd,
+    lookup_pricing,
+)
 from harness.agent import (
     Agent,
     AgentConfig,
@@ -16,8 +22,20 @@ from harness.agent import (
     ToolExecutionStartedEvent,
     TurnStartedEvent,
     UsageUpdatedEvent,
+    compute_retry_delay,
 )
 from harness.client import LLMClient, StreamError
+from harness.config import (
+    HarnessConfig,
+    LoadedConfig,
+    default_user_config_path,
+    load_config,
+)
+from harness.observability import (
+    bind_correlation,
+    classify_error,
+    configure_logging,
+)
 from harness.permissions import (
     ApprovalHandler,
     ApprovalOutcome,
@@ -96,8 +114,10 @@ __all__ = [
     "ContentBlock",
     "ContextLengthError",
     "ExecutionBudget",
+    "HarnessConfig",
     "InvalidRequestError",
     "LLMClient",
+    "LoadedConfig",
     "LocalRuntime",
     "MalformedToolCall",
     "Message",
@@ -106,6 +126,7 @@ __all__ = [
     "MessageStartEvent",
     "MetadataProvider",
     "ModelMetadata",
+    "ModelPricing",
     "ModelProvider",
     "ModelRequest",
     "OpenAICompatibleProvider",
@@ -148,10 +169,19 @@ __all__ = [
     "UnsupportedCapabilityError",
     "Usage",
     "UsageEvent",
+    "UsageReport",
     "UsageUpdatedEvent",
     "accumulate_stream",
+    "bind_correlation",
+    "classify_error",
+    "compute_retry_delay",
+    "configure_logging",
     "create_builtin_tools",
     "create_default_registry",
+    "default_user_config_path",
+    "estimate_cost_usd",
+    "load_config",
+    "lookup_pricing",
     "opencode_zen_free_provider",
     "opencode_zen_provider",
     "openrouter_provider",

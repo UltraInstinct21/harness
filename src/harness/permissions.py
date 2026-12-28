@@ -73,6 +73,10 @@ class PermissionPolicy:
     def session_approved(self) -> frozenset[str]:
         return frozenset(self._session_approved)
 
+    @property
+    def tool_overrides(self) -> dict[str, PolicyAction]:
+        return dict(self._tool_overrides)
+
     def resolve_action(self, tool_name: str) -> PolicyAction:
         """Determine whether ``tool_name`` is allowed, denied, or requires approval."""
         if tool_name in self._tool_overrides:

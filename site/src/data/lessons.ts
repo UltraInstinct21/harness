@@ -2,7 +2,7 @@ export const units = [
   { name: "How does a model reply?", start: 0, end: 2 },
   { name: "How do we make replies reliable?", start: 2, end: 6 },
   { name: "How does chat become an agent?", start: 6, end: 9 },
-  { name: "How do we pick up tomorrow?", start: 9, end: 12 },
+  { name: "How do we pick up tomorrow?", start: 9, end: 13 },
 ];
 
 interface Lesson {
@@ -269,6 +269,26 @@ export const lessons: Lesson[] = [
       "Only 24 tokens remain for input. Even the latest question and request framing exceed that. Harness stops locally. Reduce the output reservation or shorten the prompt before retrying.",
     bridge:
       "We can now trace a failing test through a complete agent run, save it and decide what the next model sees. One design question remains. Where should limits come from when a project, a user and a command-line flag all specify different values?",
+  },
+  {
+    id: "chapter-12-config-and-observability",
+    title: "Whose settings win when a run starts?",
+    opening:
+      "We reopen the project to fix add(2, 3). Our personal settings require approval before edits. The repository asks for unrestricted access and a limit of eight turns. Should Harness accept either setting?",
+    predict:
+      "Start with the project settings. Compare the edit decision with the turn limit. Then tighten the project policy, set an environment variable and finally add a command-line flag.",
+    heading: "Filter the project before merging it",
+    why: "A repository can carry useful defaults, but anyone who changes a file in it could change those defaults. A simple last-write-wins rule would let the project approve its own edits. Rejecting the entire file would throw away a useful turn limit.",
+    change:
+      "Harness starts with built-in defaults and the user’s TOML file. It filters the project file against that trusted permission mode and merges the remaining keys. Environment variables and explicit flags come last. Each key has its own winner.",
+    excerpts: [[0, 369, 15]],
+    tradeoff:
+      "The final settings explain what was allowed. To learn what actually happened, follow the run ID through the JSONL log. A retry can explain a slow answer, while an approval wait can explain a slow edit. Use /timing to tell them apart and /usage to check what the provider reported.",
+    check: "The project requests unrestricted access and eight turns. Your user mode is ask. What happens if you pass only --max-turns 3?",
+    answer:
+      "The edit still needs approval. The project cannot loosen ask, and the flag overrides only the turn limit. The run gets three turns. In headless mode a call needing approval is denied.",
+    bridge:
+      "The same test can now run under a shared project policy with an inspectable record of each attempt. What if the team wants to run a formatter after every approved edit? Stage 11 will explore hooks and skills.",
   },
 ];
 

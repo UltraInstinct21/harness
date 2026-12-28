@@ -14,15 +14,15 @@ export const MODULES: ModuleSpec[] = [
     responsibilities: [
       "Exposes the agent, message types, providers, tools, permissions and runtime without importing terminal UI libraries.",
     ],
-    exports: ["Agent", "LocalRuntime", "PermissionPolicy", "ModelProvider", "ToolRegistry", "... (75 symbols)"],
+    exports: ["Agent", "LocalRuntime", "PermissionPolicy", "ModelProvider", "ToolRegistry", "... (87 symbols)"],
   },
   {
-    path: "src/harness/cli/ (app, tui, render, commands, theme, headless)",
+    path: "src/harness/cli/ (app, tui, render, commands, theme, headless, review)",
     layer: "Layer 5: Terminal UI & Headless CLI",
     visibility: "CLI Consumer",
     responsibilities: [
       "Typer entry point (app.py) handling flags (--prompt, --model, --provider, --workspace, --permission-mode, --output, --system, --max-turns, --continue, --session), OpenRouter slug resolution, and piped stdin detection.",
-      "Full-screen monochrome HarnessTUI (tui.py) built on prompt_toolkit.Application with pinned bottom bar, live off-screen Rich ANSI Markdown (render.py + theme.py), slash commands with autocomplete/auto-suggest (commands.py), inline asyncio.Future approvals, and per-turn Ctrl+C cancellation.",
+      "Full-screen monochrome HarnessTUI (tui.py) built on prompt_toolkit.Application with pinned bottom bar, live off-screen Rich ANSI Markdown (render.py + theme.py), slash commands with autocomplete/auto-suggest (commands.py), live task tracking, tool review, inline asyncio.Future approvals, and per-turn Ctrl+C cancellation.",
       "Headless runner (headless.py) writing text or JSONL AgentEvents to stdout, diagnostics to stderr, and POSIX exit codes (0, 1, 2, 130).",
     ],
     exports: ["app", "main()", "HarnessTUI", "run_headless()", "TerminalRenderer", "handle_slash_command()"],
@@ -146,13 +146,27 @@ export const MODULES: ModuleSpec[] = [
     exports: ["ContextBuilder", "ContextError", "project_instructions()"],
   },
   {
-    path: "tests/ (22 test suites)",
+    path: "src/harness/config.py",
+    layer: "Configuration",
+    visibility: "Public API",
+    responsibilities: ["Merge user settings, filtered project TOML, environment and flags. Validate budgets, retry limits and permissions."],
+    exports: ["load_config", "HarnessConfig", "LoadedConfig"],
+  },
+  {
+    path: "src/harness/observability.py and accounting.py",
+    layer: "Run diagnostics",
+    visibility: "Public API",
+    responsibilities: ["Correlate JSONL events by session and run, classify failures and estimate cost using cached and uncached token counts."],
+    exports: ["configure_logging", "bind_correlation", "classify_error", "lookup_pricing", "estimate_cost_usd"],
+  },
+  {
+    path: "tests/ (24 test suites)",
     layer: "Verification",
     visibility: "Test Suite",
     responsibilities: [
-      "325 tests covering context budgets, compaction, session replay, interrupted writes, branching, TUI/CLI/headless modes, UI-import isolation, LocalRuntime, built-in coding tools, permissions, agent loop, types, tools, providers, SSE parser, legacy client, and cross-provider contracts.",
+      "367 tests covering context budgets, compaction, session replay, interrupted writes, branching, TUI/CLI/headless modes, UI-import isolation, LocalRuntime, built-in coding tools, permissions, agent loop, types, tools, providers, SSE parser, legacy client, and cross-provider contracts.",
     ],
-    exports: ["325 collected tests"],
+    exports: ["367 collected tests"],
   },
 ];
 
@@ -243,10 +257,16 @@ export const ROADMAP_BRIDGE: RoadmapMilestone[] = [
   },
   {
     stage: "Stage 10",
-    title: "Configuration and logging",
-    status: "Next",
+    title: "Configuration, reliability and usage accounting",
+    status: "Completed",
     summary:
-      "Resolve layered TOML settings and provide logs for inspecting runs.",
+      "Filter project configuration, retry transient failures with jitter, correlate JSONL events and separate token counts from estimated costs.",
+  },
+  {
+    stage: "Stage 11",
+    title: "Hooks and skills",
+    status: "Next",
+    summary: "Explore project-specific workflows around agent actions.",
   },
   {
     stage: "Later",

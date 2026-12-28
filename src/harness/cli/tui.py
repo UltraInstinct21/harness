@@ -108,8 +108,14 @@ from harness.cli.tui_transcript import (
     make_render_block,
 )
 from harness.context import ContextBuilder, ContextError, ContextUsage
-from harness.permissions import ApprovalOutcome, PermissionMode, PermissionPolicy
+from harness.permissions import (
+    ApprovalOutcome,
+    PermissionMode,
+    PermissionPolicy,
+    PolicyAction,
+)
 from harness.provider import ModelProvider, ProviderError
+from harness.provider.base import ContextWindowProbe
 from harness.runtime import LocalRuntime
 from harness.runtime.base import reviewed_write
 from harness.session import SessionError
@@ -204,16 +210,26 @@ class HarnessTUI:
         runtime: LocalRuntime,
         tools: ToolRegistry,
         permission_mode: PermissionMode,
+        tool_overrides: Mapping[str, PolicyAction] | None = None,
         system: str | None = None,
         max_turns: int | None = None,
         max_tool_calls: int | None = None,
         max_duration_seconds: float | None = None,
         max_total_tokens: int | None = None,
+        max_tool_output_chars: int = 16_000,
         conversation: Conversation | None = None,
         state: AgentState | None = None,
         project: str | None = None,
         context_window: int | None = None,
+        model_windows: Mapping[str, int] | None = None,
+        compact_threshold: float = 0.85,
+        compact_target: float = 0.65,
         max_output_tokens: int | None = None,
+        max_provider_retries: int = 2,
+        retry_base_delay: float = 0.5,
+        max_retry_delay_seconds: float = 10.0,
+        retry_jitter: bool = True,
+        startup_warnings: tuple[str, ...] = (),
         history_secrets: tuple[str, ...] = (),
         provider_factories: Mapping[str, Callable[[], ModelProvider]] | None = None,
         max_transcript_lines: int = MAX_TRANSCRIPT_LINES,
@@ -226,11 +242,20 @@ class HarnessTUI:
         self._system = system
         self._project = project
         self._window = context_window
+        self._model_windows = dict(model_windows or {})
+        self._compact_threshold = compact_threshold
+        self._compact_target = compact_target
         self._output = max_output_tokens
         self._max_turns = max_turns
         self._max_tool_calls = max_tool_calls
         self._max_duration_seconds = max_duration_seconds
         self._max_total_tokens = max_total_tokens
+        self._max_tool_output_chars = max_tool_output_chars
+        self._max_provider_retries = max_provider_retries
+        self._retry_base_delay = retry_base_delay
+        self._max_retry_delay_seconds = max_retry_delay_seconds
+        self._retry_jitter = retry_jitter
+        self._tool_overrides = dict(tool_overrides or {})
 
         self._ctx = SessionContext(
             provider_name=provider_name,
@@ -241,6 +266,7 @@ class HarnessTUI:
             available_providers=frozenset({provider_name, *self._provider_factories}),
             policy=PermissionPolicy(
                 mode=permission_mode,
+                tool_overrides=self._tool_overrides,
                 approval_handler=self._request_approval,
             ),
             tools=tools,
@@ -314,6 +340,8 @@ class HarnessTUI:
         self._seed_welcome()
         if state and conversation and conversation.session_id:
             self._restore_transcript()
+        for warning in startup_warnings:
+            self._append_info(f"warning: {warning}")
 
     # ------------------------------------------------------------------
     # Properties & helpers preserving clean introspection/testing hooks
@@ -1024,6 +1052,7 @@ class HarnessTUI:
         self._ctx.state = AgentState()
         self._ctx.policy = PermissionPolicy(
             mode=self._ctx.policy.mode,
+            tool_overrides=self._ctx.policy.tool_overrides,
             approval_handler=self._ctx.approval_handler,
         )
         self._storage_failed = False
@@ -1062,6 +1091,7 @@ class HarnessTUI:
             self._ctx.recent_models.insert(0, saved.model)
         self._ctx.policy = PermissionPolicy(
             mode=self._ctx.policy.mode,
+            tool_overrides=self._ctx.policy.tool_overrides,
             approval_handler=self._ctx.approval_handler,
         )
         self._storage_failed = False
@@ -1297,12 +1327,20 @@ class HarnessTUI:
             system=self._system,
             project_instructions=self._project,
             context_window=self._window,
+            model_windows=self._model_windows,
+            compact_threshold=self._compact_threshold,
+            compact_target=self._compact_target,
             max_tokens=self._output,
+            max_provider_retries=self._max_provider_retries,
+            retry_base_delay=self._retry_base_delay,
+            max_retry_delay_seconds=self._max_retry_delay_seconds,
+            retry_jitter=self._retry_jitter,
             budget=ExecutionBudget(
                 max_turns=self._max_turns,
                 max_tool_calls=self._max_tool_calls,
                 max_duration_seconds=self._max_duration_seconds,
                 max_total_tokens=self._max_total_tokens,
+                max_tool_output_chars=self._max_tool_output_chars,
             ),
         )
 
@@ -2111,6 +2149,10 @@ class HarnessTUI:
     async def run(self) -> int:
         try:
             async with self._stack, self._providers[self._ctx.provider_name]:
+                provider = self._providers[self._ctx.provider_name]
+                if self._window is None and isinstance(provider, ContextWindowProbe):
+                    await provider.probe_context_window(self._ctx.model_id)
+                    self._refresh_context_usage()
                 result = await self._app.run_async()
                 if self._turn_task is not None and not self._turn_task.done():
                     self._turn_task.cancel()

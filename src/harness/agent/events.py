@@ -138,6 +138,7 @@ class RunFailedEvent(FrozenModel):
     run_id: str
     error: str
     retryable: bool = False
+    error_category: str | None = None
 
 
 AgentEvent = Annotated[

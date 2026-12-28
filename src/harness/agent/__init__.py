@@ -14,7 +14,7 @@ from harness.agent.events import (
     TurnStartedEvent,
     UsageUpdatedEvent,
 )
-from harness.agent.loop import Agent
+from harness.agent.loop import Agent, compute_retry_delay
 from harness.agent.state import AgentConfig, AgentState, ExecutionBudget, RunStatus
 
 __all__ = [
@@ -37,4 +37,5 @@ __all__ = [
     "ToolExecutionStartedEvent",
     "TurnStartedEvent",
     "UsageUpdatedEvent",
+    "compute_retry_delay",
 ]
