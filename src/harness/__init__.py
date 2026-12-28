@@ -31,6 +31,21 @@ from harness.config import (
     default_user_config_path,
     load_config,
 )
+from harness.extensions import (
+    ExtensionContext,
+    ExtensionKind,
+    ExtensionManager,
+    ExtensionManifest,
+    ExtensionTrustError,
+    TrustLevel,
+)
+from harness.hooks import (
+    HookContext,
+    HookDecision,
+    HookEvent,
+    HookHandle,
+    HookRegistry,
+)
 from harness.observability import (
     bind_correlation,
     classify_error,
@@ -66,6 +81,14 @@ from harness.provider import (
     openrouter_provider,
 )
 from harness.runtime import CommandResult, LocalRuntime, Runtime
+from harness.skills import (
+    LoadedSkill,
+    LoadSkillArgs,
+    SkillMetadata,
+    SkillRegistry,
+    default_user_skills_dir,
+    make_load_skill_tool,
+)
 from harness.tools import (
     AccumulatedResponse,
     MalformedToolCall,
@@ -75,6 +98,7 @@ from harness.tools import (
     accumulate_stream,
     create_builtin_tools,
     register_builtin_tools,
+    tool,
     truncate_head_tail,
 )
 from harness.types import (
@@ -114,10 +138,22 @@ __all__ = [
     "ContentBlock",
     "ContextLengthError",
     "ExecutionBudget",
+    "ExtensionContext",
+    "ExtensionKind",
+    "ExtensionManager",
+    "ExtensionManifest",
+    "ExtensionTrustError",
     "HarnessConfig",
+    "HookContext",
+    "HookDecision",
+    "HookEvent",
+    "HookHandle",
+    "HookRegistry",
     "InvalidRequestError",
     "LLMClient",
+    "LoadSkillArgs",
     "LoadedConfig",
+    "LoadedSkill",
     "LocalRuntime",
     "MalformedToolCall",
     "Message",
@@ -149,6 +185,8 @@ __all__ = [
     "RunStartedEvent",
     "RunStatus",
     "Runtime",
+    "SkillMetadata",
+    "SkillRegistry",
     "StopReason",
     "StreamAccumulator",
     "StreamError",
@@ -165,6 +203,7 @@ __all__ = [
     "ToolRegistry",
     "ToolResultBlock",
     "ToolSpec",
+    "TrustLevel",
     "TurnStartedEvent",
     "UnsupportedCapabilityError",
     "Usage",
@@ -179,12 +218,15 @@ __all__ = [
     "create_builtin_tools",
     "create_default_registry",
     "default_user_config_path",
+    "default_user_skills_dir",
     "estimate_cost_usd",
     "load_config",
     "lookup_pricing",
+    "make_load_skill_tool",
     "opencode_zen_free_provider",
     "opencode_zen_provider",
     "openrouter_provider",
     "register_builtin_tools",
+    "tool",
     "truncate_head_tail",
 ]

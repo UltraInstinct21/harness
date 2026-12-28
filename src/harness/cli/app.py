@@ -25,12 +25,15 @@ from harness.cli.sessions import Conversation, select
 from harness.cli.tui import HarnessTUI
 from harness.config import ProviderEndpointConfig, load_config
 from harness.context import project_instructions
+from harness.extensions import ExtensionContext, ExtensionManager, ExtensionTrustError
+from harness.hooks import HookRegistry
 from harness.observability import configure_logging
 from harness.permissions import PermissionPolicy
 from harness.provider import ProviderConfig, create_default_registry
 from harness.provider.base import ContextWindowProbe
 from harness.runtime import LocalRuntime
 from harness.session import JsonlSessionStore, SessionError
+from harness.skills import LoadedSkill, SkillRegistry, make_load_skill_tool
 from harness.tools import ToolRegistry, register_builtin_tools
 
 _API_KEY_ENV: dict[str, str] = {
@@ -301,6 +304,20 @@ def cli(
             help="Write structured JSONL logs to this file.",
         ),
     ] = None,
+    skill: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--skill",
+            help="Activate one or more discovered Markdown skills by name.",
+        ),
+    ] = None,
+    skills_dir: Annotated[
+        Path | None,
+        typer.Option(
+            "--skills-dir",
+            help="Additional directory to discover Markdown skills from.",
+        ),
+    ] = None,
     max_turns: Annotated[
         int | None,
         typer.Option(
@@ -528,6 +545,43 @@ def cli(
         on_todos_update=lambda items: setattr(state, "todos", items),
     )
 
+    hooks = HookRegistry()
+    extra_skill_dirs = (skills_dir.expanduser(),) if skills_dir is not None else ()
+    skill_registry = SkillRegistry.discover(
+        workspace=workspace_path,
+        extra_dirs=extra_skill_dirs,
+        env=os.environ,
+    )
+    extension_manager = ExtensionManager()
+    if cfg.extensions.enabled:
+        ext_ctx = ExtensionContext(
+            tools=tools,
+            hooks=hooks,
+            skills=skill_registry,
+            config=cfg,
+        )
+        try:
+            extension_manager.load_enabled_extensions(
+                cfg.extensions.enabled,
+                ext_ctx,
+                trusted=True,
+            )
+        except (ExtensionTrustError, ImportError, ValueError, TypeError) as exc:
+            renderer.render_error(f"Extension error: {exc}")
+            raise typer.Exit(code=EXIT_ERROR) from exc
+
+    if len(skill_registry) > 0:
+        tools.register(make_load_skill_tool(skill_registry), overwrite=True)
+
+    initial_active_skills: dict[str, LoadedSkill] = {}
+    for requested_skill in skill or ():
+        try:
+            loaded_skill = skill_registry.load(requested_skill)
+        except (KeyError, ValueError, OSError) as exc:
+            renderer.render_error(str(exc))
+            raise typer.Exit(code=EXIT_ERROR) from exc
+        initial_active_skills[loaded_skill.metadata.name.lower()] = loaded_skill
+
     # Support piped stdin as automatic headless mode when -p is omitted.
     headless_prompt = prompt
     if headless_prompt is None and not sys.stdin.isatty():
@@ -548,50 +602,58 @@ def cli(
             renderer.err_console.print(Text(f"  warning: {warning}", style="status.warn"))
 
         async def _run_once() -> int:
-            policy = PermissionPolicy(
-                mode=mode,
-                tool_overrides=tool_overrides,
-                approval_handler=None,
-            )
-            agent = Agent(
-                provider=model_provider,
-                config=AgentConfig(
-                    model=model_id,
-                    system=resolved_system,
-                    project_instructions=instructions,
-                    context_window=resolved_context_window,
-                    model_windows=dict(cfg.context.model_windows),
-                    compact_threshold=resolved_compact_threshold,
-                    compact_target=resolved_compact_target,
-                    max_tokens=resolved_max_output_tokens,
-                    max_provider_retries=cfg.retry.max_retries,
-                    retry_base_delay=cfg.retry.base_delay,
-                    max_retry_delay_seconds=cfg.retry.max_delay,
-                    retry_jitter=cfg.retry.jitter,
-                    budget=ExecutionBudget(
-                        max_turns=cfg.budget.max_turns,
-                        max_tool_calls=cfg.budget.max_tool_calls,
-                        max_duration_seconds=cfg.budget.max_duration_seconds,
-                        max_total_tokens=cfg.budget.max_total_tokens,
-                        max_tool_output_chars=cfg.budget.max_tool_output_chars,
-                    ),
-                ),
-                tools=tools,
-                permission_policy=policy,
-            )
-            conversation.prepare(state, provider_name, model_id)
-            async with model_provider:
-                if resolved_context_window is None and isinstance(
-                    model_provider, ContextWindowProbe
-                ):
-                    await model_provider.probe_context_window(model_id)
-                return await run_headless(
-                    agent,
-                    headless_prompt,
-                    state=state,
-                    conversation=conversation,
-                    output_format=output_fmt,
+            try:
+                policy = PermissionPolicy(
+                    mode=mode,
+                    tool_overrides=tool_overrides,
+                    approval_handler=None,
                 )
+                agent = Agent(
+                    provider=model_provider,
+                    config=AgentConfig(
+                        model=model_id,
+                        system=resolved_system,
+                        project_instructions=instructions,
+                        skill_instructions=tuple(
+                            s.render_prompt_block()
+                            for s in initial_active_skills.values()
+                        ),
+                        context_window=resolved_context_window,
+                        model_windows=dict(cfg.context.model_windows),
+                        compact_threshold=resolved_compact_threshold,
+                        compact_target=resolved_compact_target,
+                        max_tokens=resolved_max_output_tokens,
+                        max_provider_retries=cfg.retry.max_retries,
+                        retry_base_delay=cfg.retry.base_delay,
+                        max_retry_delay_seconds=cfg.retry.max_delay,
+                        retry_jitter=cfg.retry.jitter,
+                        budget=ExecutionBudget(
+                            max_turns=cfg.budget.max_turns,
+                            max_tool_calls=cfg.budget.max_tool_calls,
+                            max_duration_seconds=cfg.budget.max_duration_seconds,
+                            max_total_tokens=cfg.budget.max_total_tokens,
+                            max_tool_output_chars=cfg.budget.max_tool_output_chars,
+                        ),
+                    ),
+                    tools=tools,
+                    permission_policy=policy,
+                    hooks=hooks,
+                )
+                conversation.prepare(state, provider_name, model_id)
+                async with model_provider:
+                    if resolved_context_window is None and isinstance(
+                        model_provider, ContextWindowProbe
+                    ):
+                        await model_provider.probe_context_window(model_id)
+                    return await run_headless(
+                        agent,
+                        headless_prompt,
+                        state=state,
+                        conversation=conversation,
+                        output_format=output_fmt,
+                    )
+            finally:
+                await extension_manager.aclose()
 
         try:
             code = asyncio.run(_run_once())
@@ -632,6 +694,9 @@ def cli(
         max_retry_delay_seconds=cfg.retry.max_delay,
         retry_jitter=cfg.retry.jitter,
         startup_warnings=loaded.warnings,
+        hooks=hooks,
+        skills=skill_registry,
+        active_skills=initial_active_skills,
         conversation=conversation,
         state=state,
         history_secrets=store.secrets,
@@ -650,8 +715,15 @@ def cli(
         max_tool_output_chars=cfg.budget.max_tool_output_chars,
     )
     tui.bind_interactive_tools()
+
+    async def _run_tui() -> int:
+        try:
+            return await tui.run()
+        finally:
+            await extension_manager.aclose()
+
     try:
-        code = asyncio.run(tui.run())
+        code = asyncio.run(_run_tui())
     except KeyboardInterrupt:
         code = EXIT_CANCELLED
     raise typer.Exit(code=code)

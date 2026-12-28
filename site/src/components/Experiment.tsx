@@ -242,6 +242,18 @@ function simulate(
         ["Independent budget setting", "Project TOML → max_turns = 8"],
       ];
     }
+    case 13: {
+      const rejected = choice !== 0;
+      const decision = ["Allow the request", "Reject · Edit the template instead", "Hook raised an error → reject"][choice];
+      const policy = rejected ? "Skipped · the hook stopped the call"
+        : toggle ? "read_only → deny" : "workspace → allow";
+      return [
+        ["Proposed edit · generated/maths.py", "- return a - b\n+ return a + b"],
+        ["Before tool execution", decision],
+        ["Permission check", policy],
+        ["Simulated file", rejected || toggle ? "Unchanged · return a - b" : "Edited · return a + b"],
+      ];
+    }
   }
   throw new Error("Unknown experiment");
 }
@@ -261,6 +273,7 @@ const controls = [
   ["Branch A", "Branch B"],
   reservations.map(n => `${n} tokens`),
   ["Project asks for more", "Tighten policy", "Add environment", "Add CLI flag"],
+  ["Allow", "Reject", "Hook fails"],
 ];
 
 export function Experiment({ index }: { index: number }) {
@@ -280,6 +293,12 @@ export function Experiment({ index }: { index: number }) {
             if (index === 0) setStep(1);
           }}
         />
+        {index === 13 && (
+          <label>
+            <input type="checkbox" checked={toggle} onChange={e => setToggle(e.target.checked)} />{" "}
+            Read-only mode
+          </label>
+        )}
         {index === 5 && (
           <label>
             <input

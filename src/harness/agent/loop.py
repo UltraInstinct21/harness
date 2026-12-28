@@ -26,14 +26,18 @@ from harness.agent.events import (
 )
 from harness.agent.state import AgentConfig, AgentState, ExecutionBudget
 from harness.context import ContextBuilder, ContextError
+from harness.hooks import HookContext, HookRegistry
 from harness.observability import bind_correlation, classify_error
 from harness.permissions import PermissionPolicy
 from harness.provider.base import ModelProvider, ProviderError
 from harness.tools.accumulator import AccumulatedResponse, StreamAccumulator
+from harness.tools.base import Tool
 from harness.tools.registry import ToolRegistry
 from harness.types import (
     Message,
+    ModelRequest,
     TextDeltaEvent,
+    ToolCallBlock,
     ToolResultBlock,
     Usage,
 )
@@ -119,12 +123,30 @@ class Agent:
         *,
         tools: ToolRegistry | None = None,
         permission_policy: PermissionPolicy | None = None,
+        hooks: HookRegistry | None = None,
     ) -> None:
         self._provider = provider
         self._config = config
         # Empty registry by default -> works cleanly as a pure chat agent too
         self._tools = tools if tools is not None else ToolRegistry()
         self._permission_policy = permission_policy
+        self._hooks = hooks if hooks is not None else HookRegistry()
+
+    @property
+    def tools(self) -> ToolRegistry:
+        return self._tools
+
+    @property
+    def hooks(self) -> HookRegistry:
+        return self._hooks
+
+    def register_tool(self, tool: Tool, *, overwrite: bool = False) -> None:
+        """Register an external/custom ``Tool`` on this agent without editing core."""
+        self._tools.register(tool, overwrite=overwrite)
+
+    def unregister_tool(self, name: str) -> bool:
+        """Remove a registered tool by name."""
+        return self._tools.unregister(name)
 
     async def run(
         self,
@@ -172,10 +194,20 @@ class Agent:
         incomplete_turn_start: int | None = None
 
         state.messages.append(Message.user(prompt))
+        final_stop_reason: StopReason | None = None
         with bind_correlation(session_id=state.session_id, run_id=run_id):
             _logger.info(
                 "Agent run started",
                 extra={"event": "run_started", "model": self._config.model},
+            )
+            await self._hooks.emit(
+                HookContext(
+                    event="run_started",
+                    session_id=state.session_id,
+                    run_id=run_id,
+                    model=self._config.model,
+                    payload={"prompt": prompt},
+                )
             )
             yield RunStartedEvent(
                 run_id=run_id,
@@ -194,6 +226,7 @@ class Agent:
                         budget=budget,
                     )
                     if stop_reason is not None:
+                        final_stop_reason = stop_reason
                         state.status = "budget_exceeded"
                         run_metrics = metrics()
                         _logger.info(
@@ -227,10 +260,24 @@ class Agent:
 
                     # Build a bounded view before recording or charging a model turn.
                     prior_compacted = state.compacted_count
+                    builder = ContextBuilder.create(
+                        self._config, self._provider, self._tools.to_specs()
+                    )
                     try:
-                        request = ContextBuilder.create(
-                            self._config, self._provider, self._tools.to_specs()
-                        ).request(state)
+                        if builder.needs_compaction(state):
+                            compact_decision = await self._hooks.intercept(
+                                HookContext(
+                                    event="before_context_compaction",
+                                    session_id=state.session_id,
+                                    run_id=run_id,
+                                    turn=run_turns + 1,
+                                    model=self._config.model,
+                                    payload=state,
+                                )
+                            )
+                            if compact_decision.action != "reject":
+                                builder.compact(state)
+                        request = builder.build_request(state)
                     except ContextError as exc:
                         category = classify_error(exc)
                         state.status = "failed"
@@ -258,11 +305,56 @@ class Agent:
                                 "compacted_count": state.compacted_count,
                             },
                         )
+                        await self._hooks.emit(
+                            HookContext(
+                                event="after_context_compaction",
+                                session_id=state.session_id,
+                                run_id=run_id,
+                                turn=run_turns + 1,
+                                model=self._config.model,
+                                payload={
+                                    "compacted_count": state.compacted_count,
+                                    "total_messages": len(state.messages),
+                                },
+                            )
+                        )
                         yield ContextCompactedEvent(
                             run_id=run_id,
                             compacted_count=state.compacted_count,
                             total_messages=len(state.messages),
                         )
+
+                    req_decision = await self._hooks.intercept(
+                        HookContext(
+                            event="before_model_request",
+                            session_id=state.session_id,
+                            run_id=run_id,
+                            turn=run_turns + 1,
+                            model=self._config.model,
+                            payload=request,
+                        ),
+                        expected_type=ModelRequest,
+                    )
+                    if req_decision.action == "reject":
+                        state.status = "failed"
+                        _logger.error(
+                            "Model request rejected by hook",
+                            extra={
+                                "event": "run_failed",
+                                "turn": run_turns + 1,
+                                "error_category": "hook_rejected",
+                            },
+                        )
+                        yield RunFailedEvent(
+                            run_id=run_id,
+                            error=req_decision.reason,
+                            retryable=False,
+                            error_category="hook_rejected",
+                        )
+                        return
+                    if req_decision.action == "modify":
+                        request = req_decision.value
+
                     run_turns += 1
                     state.turns += 1
                     _logger.debug(
@@ -368,6 +460,16 @@ class Agent:
                             return
 
                     assert response is not None
+                    await self._hooks.emit(
+                        HookContext(
+                            event="after_model_response",
+                            session_id=state.session_id,
+                            run_id=run_id,
+                            turn=run_turns,
+                            model=self._config.model,
+                            payload=response,
+                        )
+                    )
 
                     # 5. Handle mid-stream ProviderErrorEvent
                     if response.error is not None:
@@ -420,6 +522,7 @@ class Agent:
 
                     # 8. Stop condition: no tool calls -> we're done!
                     if not has_tools:
+                        final_stop_reason = "completed"
                         state.status = "completed"
                         run_metrics = metrics()
                         _logger.info(
@@ -463,6 +566,7 @@ class Agent:
                             if incomplete_turn_start is not None:
                                 del state.messages[incomplete_turn_start:]
                                 incomplete_turn_start = None
+                            final_stop_reason = tool_stop
                             state.status = "budget_exceeded"
                             run_metrics = metrics()
                             _logger.info(
@@ -494,30 +598,64 @@ class Agent:
                             )
                             return
 
+                        active_call = call
+                        tool_decision = await self._hooks.intercept(
+                            HookContext(
+                                event="before_tool_execution",
+                                session_id=state.session_id,
+                                run_id=run_id,
+                                turn=run_turns,
+                                model=self._config.model,
+                                payload=active_call,
+                            ),
+                            expected_type=ToolCallBlock,
+                        )
+                        if tool_decision.action == "modify":
+                            active_call = tool_decision.value
+
                         if first_tool is None:
                             first_tool = time.monotonic() - started_at
                         yield ToolExecutionStartedEvent(
                             run_id=run_id,
                             turn=run_turns,
-                            tool_call=call,
+                            tool_call=active_call,
                         )
 
-                        result = await self._tools.execute(
-                            call,
-                            default_timeout=self._config.tool_timeout,
-                            permission_policy=self._permission_policy,
-                        )
+                        if tool_decision.action == "reject":
+                            result = ToolResultBlock(
+                                tool_call_id=active_call.id,
+                                content=tool_decision.reason,
+                                is_error=True,
+                            )
+                        else:
+                            result = await self._tools.execute(
+                                active_call,
+                                default_timeout=self._config.tool_timeout,
+                                permission_policy=self._permission_policy,
+                            )
                         result = _truncate_tool_result(
                             result, budget.max_tool_output_chars
                         )
+                        result = await self._hooks.transform(
+                            HookContext(
+                                event="after_tool_execution",
+                                session_id=state.session_id,
+                                run_id=run_id,
+                                turn=run_turns,
+                                model=self._config.model,
+                                payload=result,
+                                metadata={"tool_call": active_call},
+                            ),
+                            expected_type=ToolResultBlock,
+                        )
 
-                        state.apply_result(call, result)
+                        state.apply_result(active_call, result)
                         duration_ms: float | None = None
                         if result.details:
                             approval_time += (result.details.approval_ms or 0) / 1000
                             duration_ms = result.details.duration_ms
                             seconds = (duration_ms or 0) / 1000
-                            if call.name == "ask_user":
+                            if active_call.name == "ask_user":
                                 question_time += seconds
                             else:
                                 tool_time += seconds
@@ -530,7 +668,7 @@ class Agent:
                             extra={
                                 "event": "tool_completed",
                                 "turn": run_turns,
-                                "tool": call.name,
+                                "tool": active_call.name,
                                 "duration_ms": duration_ms,
                                 "is_error": result.failed,
                             },
@@ -539,7 +677,7 @@ class Agent:
                         yield ToolExecutionCompletedEvent(
                             run_id=run_id,
                             turn=run_turns,
-                            tool_name=call.name,
+                            tool_name=active_call.name,
                             result=result,
                         )
 
@@ -597,3 +735,20 @@ class Agent:
                     total_usage=state.total_usage,
                 )
                 raise
+            finally:
+                await self._hooks.emit(
+                    HookContext(
+                        event="run_completed",
+                        session_id=state.session_id,
+                        run_id=run_id,
+                        turn=run_turns,
+                        model=self._config.model,
+                        payload={
+                            "status": state.status,
+                            "stop_reason": final_stop_reason,
+                            "turns": run_turns,
+                            "tool_calls": run_tool_calls,
+                            "total_usage": state.total_usage,
+                        },
+                    )
+                )

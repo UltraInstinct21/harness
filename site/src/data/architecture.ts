@@ -14,7 +14,7 @@ export const MODULES: ModuleSpec[] = [
     responsibilities: [
       "Exposes the agent, message types, providers, tools, permissions and runtime without importing terminal UI libraries.",
     ],
-    exports: ["Agent", "LocalRuntime", "PermissionPolicy", "ModelProvider", "ToolRegistry", "... (87 symbols)"],
+    exports: ["Agent", "LocalRuntime", "PermissionPolicy", "ModelProvider", "ToolRegistry", "... (105 symbols)"],
   },
   {
     path: "src/harness/cli/ (app, tui, render, commands, theme, headless, review)",
@@ -104,7 +104,7 @@ export const MODULES: ModuleSpec[] = [
       "ToolRegistry enforces PermissionPolicy before running tools, offloads sync handlers via asyncio.to_thread, normalizes recoverable failures into ToolResultBlock(is_error=True), and lets CancelledError propagate.",
       "StreamAccumulator reassembles interleaved text deltas, parallel tool calls, and split usage into immutable AccumulatedResponse objects.",
     ],
-    exports: ["Tool", "ToolRegistry", "StreamAccumulator", "AccumulatedResponse", "MalformedToolCall", "accumulate_stream()"],
+    exports: ["tool", "Tool", "ToolRegistry", "StreamAccumulator", "AccumulatedResponse", "MalformedToolCall", "accumulate_stream()"],
   },
   {
     path: "src/harness/provider/ (base, exceptions, openai, anthropic, llama_cpp, zen, registry)",
@@ -160,13 +160,27 @@ export const MODULES: ModuleSpec[] = [
     exports: ["configure_logging", "bind_correlation", "classify_error", "lookup_pricing", "estimate_cost_usd"],
   },
   {
-    path: "tests/ (24 test suites)",
+    path: "src/harness/hooks.py and extensions.py",
+    layer: "Extension lifecycle",
+    visibility: "Public API",
+    responsibilities: ["Run ordered callbacks around agent actions. Load explicitly trusted Python modules and release resources in reverse registration order."],
+    exports: ["HookRegistry", "HookContext", "HookDecision", "ExtensionManager", "ExtensionContext"],
+  },
+  {
+    path: "src/harness/skills.py",
+    layer: "Skill discovery and loading",
+    visibility: "Public API",
+    responsibilities: ["Discover SKILL.md metadata and fetch bounded instructions on request. Active skills share the context budget with project guidance and history."],
+    exports: ["SkillRegistry", "LoadedSkill", "make_load_skill_tool"],
+  },
+  {
+    path: "tests/ (25 test suites)",
     layer: "Verification",
     visibility: "Test Suite",
     responsibilities: [
-      "367 tests covering context budgets, compaction, session replay, interrupted writes, branching, TUI/CLI/headless modes, UI-import isolation, LocalRuntime, built-in coding tools, permissions, agent loop, types, tools, providers, SSE parser, legacy client, and cross-provider contracts.",
+      "377 tests covering context budgets, compaction, session replay, interrupted writes, branching, TUI/CLI/headless modes, UI-import isolation, LocalRuntime, built-in coding tools, permissions, agent loop, types, tools, providers, SSE parser, legacy client, and cross-provider contracts.",
     ],
-    exports: ["367 collected tests"],
+    exports: ["377 collected tests"],
   },
 ];
 
@@ -264,15 +278,21 @@ export const ROADMAP_BRIDGE: RoadmapMilestone[] = [
   },
   {
     stage: "Stage 11",
-    title: "Hooks and skills",
+    title: "Hooks, custom tools and Markdown skills",
+    status: "Completed",
+    summary: "Extend the loop with ordered callbacks, typed tools and on-demand skills. Python extensions require explicit trust.",
+  },
+  {
+    stage: "Stage 12",
+    title: "MCP client tools",
     status: "Next",
-    summary: "Explore project-specific workflows around agent actions.",
+    summary: "Discover and call tools exposed by external MCP servers.",
   },
   {
     stage: "Later",
-    title: "MCP/ACP integrations",
+    title: "ACP integration",
     status: "Planned",
     summary:
-      "Connect external tool servers and agent clients.",
+      "Connect agent clients through ACP.",
   },
 ];

@@ -48,6 +48,7 @@ class AgentConfig(FrozenModel):
     compact_threshold: float = Field(default=0.85, gt=0.0, lt=1.0)
     compact_target: float = Field(default=0.65, gt=0.0, lt=1.0)
     project_instructions: str | None = None
+    skill_instructions: tuple[str, ...] = ()
     tool_timeout: float | None = Field(default=30.0, gt=0)
     max_provider_retries: int = Field(default=2, ge=0)
     max_retry_delay_seconds: float = Field(default=10.0, ge=0.0)

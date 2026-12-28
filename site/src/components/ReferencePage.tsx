@@ -123,7 +123,8 @@ export function ReferencePage({ theme }: { theme: "light" | "dark" }) {
         File tools check workspace paths by default. A shell command can reach
         beyond those paths. In headless mode there is nobody to approve a call,
         so requests that need confirmation are denied. Use <code>/tools</code>{" "}
-        to see the 11 default tools plus <code>ask_user</code> in the terminal.
+        to see the 11 default tools, <code>ask_user</code> in the terminal and{" "}
+        <code>load_skill</code> when skills are available.
       </p>
       <h2 className="section-heading">Configuration and logs</h2>
       <p>
@@ -146,6 +147,34 @@ export function ReferencePage({ theme }: { theme: "light" | "dark" }) {
         model time, tool execution and waits. <code>/usage</code> separates
         reported token counts from estimated cost. Unlisted models may show
         no price. <a href="#/guide/chapter-12-config-and-observability">Try changing the settings →</a>
+      </p>
+      <h2 className="section-heading">Skills and extensions</h2>
+      <p>
+        Save a short review checklist in <code>skills/review/SKILL.md</code>{" "}
+        before starting Harness. The CLI also checks <code>.harness/skills/</code>{" "}
+        and your user skills folder. Set <code>HARNESS_SKILLS_DIR</code> to
+        replace the user directory or <code>--skills-dir PATH</code> to add one.
+      </p>
+      <CodeBlock
+        title="skills/review/SKILL.md"
+        language="text"
+        theme={theme}
+        code={'---\nname: review\ndescription: Check a proposed math fix.\n---\nFind the source template before editing generated files.\nCheck that add(2, 3) returns 5.'}
+      />
+      <p>
+        List skills with <code>/skills</code>. Activate <code>/skill review</code>,
+        disable it with <code>/skill off review</code> or remove all active
+        skills with <code>/skill clear</code>. Repeat <code>--skill NAME</code>{" "}
+        at launch to activate several. A model can also request instructions
+        on demand with <code>load_skill</code>.
+      </p>
+      <p>
+        In Python, decorate a typed function with <code>@tool</code> and pass
+        it to <code>agent.register_tool</code>. Use <code>HookRegistry</code>{" "}
+        to observe or intercept calls. Only enable reviewed Python modules
+        through <code>[extensions].enabled</code> in trusted user TOML.
+        They run with your process privileges.{" "}
+        <a href="#/guide/chapter-13-hooks-and-skills">Try the hook experiment →</a>
       </p>
       <h2 className="section-heading">Limit a run</h2>
       <p>

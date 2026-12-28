@@ -130,7 +130,7 @@ export function StagesPage({
         )}
         {index === 8 && (
           <details>
-            <summary>Try the same decision with all 12 tools</summary>
+            <summary>Try the same decision with other tools</summary>
             <p>
               Compare grep and web_fetch. Both retrieve information, but one
               sends a network request. Switch to read_only and predict which

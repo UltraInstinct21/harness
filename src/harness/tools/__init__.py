@@ -4,7 +4,7 @@ from harness.tools.accumulator import (
     StreamAccumulator,
     accumulate_stream,
 )
-from harness.tools.base import Tool, truncate_head_tail
+from harness.tools.base import Tool, tool, truncate_head_tail
 from harness.tools.builtin import (
     EditFileArgs,
     EditOperation,
@@ -82,5 +82,6 @@ __all__ = [
     "make_web_fetch_tool",
     "make_write_file_tool",
     "register_builtin_tools",
+    "tool",
     "truncate_head_tail",
 ]
