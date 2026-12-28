@@ -2,7 +2,7 @@ export const units = [
   { name: "How does a model reply?", start: 0, end: 2 },
   { name: "How do we make replies reliable?", start: 2, end: 6 },
   { name: "How does chat become an agent?", start: 6, end: 9 },
-  { name: "How do we pick up tomorrow?", start: 9, end: 15 },
+  { name: "How do we pick up tomorrow?", start: 9, end: 16 },
 ];
 
 interface Lesson {
@@ -329,6 +329,26 @@ export const lessons: Lesson[] = [
       "It needs its own approval. The registry sees mcp__archive__read_file as a different tool. Use /mcp to check which server advertised each name.",
     bridge:
       "MCP lets Harness call another program. Now turn the question around. How could an editor start a conversation with Harness and display its progress? That is the next step with the Agent Client Protocol (ACP).",
+  },
+  {
+    id: "chapter-15-acp",
+    title: "Who approves an edit in the editor?",
+    opening:
+      "You open the failing add(2, 3) test in your editor. Harness wants to fix the template, then add a regression test. Both changes use edit_file. If you approve the first edit, should the second one run automatically?",
+    predict:
+      "In ask mode, choose how to answer the first request. Then move the second request to a new session in the same workspace. Which choice carries over?",
+    heading: "Keep the decision with the session",
+    why: "A terminal prompt would leave the editor waiting for input it cannot see. The Agent Client Protocol (ACP) lets the editor start Harness as a subprocess, display progress and send back your decision. The same permission policy still decides when to ask.",
+    change:
+      "When the policy needs approval, the adapter sends session/request_permission to the editor. Look at how it translates allow_always below. Harness remembers the tool name in the current session’s policy, so a different file can be edited under the same grant.",
+    excerpts: [[0, 147, 11]],
+    tradeoff:
+      "Session approval saves clicks during a multi-file fix. Choose Allow once when you want to inspect each proposed edit. Loading saved history creates a fresh policy, so replaying a conversation does not restore those grants.",
+    check: "You allowed edit_file for the session. Can the agent now run pytest through shell without asking?",
+    answer:
+      "No. In ask mode the shell needs its own decision. The grant covers edit_file, even across files, but it does not cover another tool.",
+    bridge:
+      "Trace the fix through the architecture. The editor sends a prompt over ACP, the loop calls the model, and the registry checks the requested tool. Which parts would change if you returned to the terminal?",
   },
 ];
 

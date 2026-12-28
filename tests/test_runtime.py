@@ -317,3 +317,27 @@ async def test_delete_and_move_file_safety(tmp_path: Path) -> None:
     # Cannot delete workspace root
     with pytest.raises(ValueError, match="workspace root"):
         await rt.delete_file(".")
+
+
+async def test_allow_outside_workspace_opt_in(tmp_path: Path) -> None:
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    external_file = outside / "config.txt"
+    external_file.write_text("v1\n", encoding="utf-8")
+
+    strict_rt = LocalRuntime(ws)
+    with pytest.raises(PermissionError, match="escapes workspace"):
+        await strict_rt.read_file(str(external_file))
+
+    open_rt = LocalRuntime(ws, allow_outside_workspace=True)
+    assert await open_rt.read_file(str(external_file)) == "v1\n"
+    await open_rt.write_file(str(external_file), "v2\n")
+    assert external_file.read_text(encoding="utf-8") == "v2\n"
+
+    listed = await open_rt.list_dir(str(outside))
+    assert any(entry.name == "config.txt" for entry in listed.entries)
+
+    await open_rt.delete_file(str(external_file))
+    assert not external_file.exists()

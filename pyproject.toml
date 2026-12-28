@@ -8,6 +8,7 @@ authors = [
 ]
 requires-python = ">=3.14"
 dependencies = [
+    "agent-client-protocol>=1.2.0",
     "dotenv>=0.9.9",
     "httpx>=0.29.0",
     "mcp>=2.4.1",
@@ -19,6 +20,7 @@ dependencies = [
 
 [project.scripts]
 harness = "harness.cli:main"
+harness-acp = "harness.acp.cli:main"
 harness-zen-proxy = "harness.provider.zen.proxy:main"
 
 [project.entry-points."pygments.styles"]

@@ -8740,7 +8740,7 @@ def tool(
   },
   {
     id: "chapter-14-mcp",
-    chapterNumber: "Part 14 (Current)",
+    chapterNumber: "Part 14",
     title: "External tools over MCP",
     tagline: "Route a tool call to a separate process.",
     testCount: 383,
@@ -8759,7 +8759,7 @@ def tool(
       "Only stdio servers are supported. A subprocess runs with the user’s privileges.",
       "A headless call that needs interactive approval is denied.",
     ],
-    bridgeToNext: "Stage 13 will explore connecting editor clients through ACP.",
+    bridgeToNext: "Stage 13 connects editor clients through ACP.",
     relatedDeepDive: { id: "mcp-discovery", label: "Why does trust start before the first tool call?" },
     files: [
       {
@@ -9594,6 +9594,969 @@ timeout = 15.0
     assert any(t.name == "mcp__demo__add" for t in seen_requests[0].tools)
     # Second request contains the remote MCP tool's result ("15")
     assert "15" in seen_requests[1].model_dump_json()
+`,
+      },
+    ],
+  },
+  {
+    id: "chapter-15-acp",
+    chapterNumber: "Part 15 (Current)",
+    title: "Editor sessions over ACP",
+    tagline: "Use the same agent loop from an editor.",
+    testCount: 391,
+    goal: "Stream progress and handle approvals without terminal input.",
+    summary: "Stage 13 adds harness-acp, a stdio adapter for the Agent Client Protocol.",
+    whatWasBuilt: [
+      "Translate agent events into text, tool progress and plan updates.",
+      "Route approval requests to the editor that owns the session.",
+      "Replay saved history and cancel an active prompt independently.",
+    ],
+    keyLearnings: [
+      { title: "Keep stdout clear", detail: "Every line must be a protocol message. Send diagnostics to stderr or a log file." },
+      { title: "Scope decisions", detail: "A session policy tracks grants by tool name. New sessions start with their own policy." },
+    ],
+    limitationsAtStage: [
+      "The adapter uses stdio and ignores additional directories and MCP server lists supplied by the editor.",
+    ],
+    bridgeToNext: "Compare the editor and terminal paths through the shared agent loop.",
+    relatedDeepDive: { id: "acp-sessions", label: "What survives when you cancel a prompt?" },
+    files: [
+      {
+        path: "src/harness/acp/mapping.py",
+        language: "python",
+        change: "added",
+        summary: "Translate events, decisions and stop reasons.",
+        code: `"""Pure translation helpers between Harness domain types and ACP schema objects."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any, Literal
+
+from acp import schema as acp_schema
+
+from harness.agent import (
+    AgentEvent,
+    AgentTextDeltaEvent,
+    StopReason,
+    ToolExecutionCompletedEvent,
+    ToolExecutionStartedEvent,
+)
+from harness.permissions import ApprovalOutcome, PermissionMode
+from harness.tools.workflow import TodoItem
+from harness.types import Message, TextBlock, ToolCallBlock, ToolResultBlock
+
+AcpToolKind = Literal[
+    "read",
+    "edit",
+    "delete",
+    "move",
+    "search",
+    "execute",
+    "think",
+    "fetch",
+    "switch_mode",
+    "other",
+]
+AcpStopReason = Literal[
+    "end_turn",
+    "max_tokens",
+    "max_turn_requests",
+    "refusal",
+    "cancelled",
+]
+
+_TOOL_KINDS: dict[str, AcpToolKind] = {
+    "read_file": "read",
+    "list_dir": "read",
+    "load_skill": "read",
+    "write_file": "edit",
+    "edit_file": "edit",
+    "delete_file": "delete",
+    "move_file": "move",
+    "glob": "search",
+    "grep": "search",
+    "shell": "execute",
+    "web_fetch": "fetch",
+    "todo_write": "think",
+    "ask_user": "other",
+}
+
+_MODE_DESCRIPTIONS: tuple[tuple[PermissionMode, str, str], ...] = (
+    ("read_only", "Read Only", "Read files only; writes and shell denied"),
+    ("ask", "Ask", "Ask before writes, shell commands, and external tools"),
+    ("workspace", "Workspace", "Allow workspace files; ask before shell and external tools"),
+    ("unrestricted", "Unrestricted", "Allow all tools without asking"),
+)
+
+VALID_ACP_MODES: frozenset[str] = frozenset(m[0] for m in _MODE_DESCRIPTIONS)
+
+
+def tool_kind_for(tool_name: str) -> AcpToolKind:
+    """Classify a Harness or MCP tool name into an ACP \`\`ToolKind\`\`."""
+    return _TOOL_KINDS.get(tool_name, "other")
+
+
+def tool_title(call: ToolCallBlock) -> str:
+    """Build a concise human-readable title for a tool invocation."""
+    if not call.arguments:
+        return call.name
+    parts: list[str] = []
+    for key, value in call.arguments.items():
+        rendered = repr(value)
+        if len(rendered) > 48:
+            rendered = rendered[:45] + "..."
+        parts.append(f"{key}={rendered}")
+    summary = ", ".join(parts)
+    title = f"{call.name}({summary})"
+    if len(title) > 120:
+        return title[:117] + "..."
+    return title
+
+
+def extract_prompt_text(prompt_blocks: Sequence[Any]) -> str:
+    """Flatten ACP prompt content blocks into a single user prompt string."""
+    parts: list[str] = []
+    for block in prompt_blocks:
+        if isinstance(block, acp_schema.TextContentBlock):
+            if block.text:
+                parts.append(block.text)
+        elif isinstance(block, acp_schema.EmbeddedResourceContentBlock):
+            res = block.resource
+            if isinstance(res, acp_schema.TextResourceContents):
+                parts.append(f"[resource: {res.uri}]\\n{res.text}")
+            else:
+                parts.append(f"[binary resource: {res.uri}]")
+        elif isinstance(block, acp_schema.ResourceContentBlock):
+            parts.append(f"[resource link: {block.uri} ({block.name})]")
+        elif isinstance(block, acp_schema.ImageContentBlock):
+            parts.append(f"[image attachment: {block.mime_type}]")
+        elif isinstance(block, acp_schema.AudioContentBlock):
+            parts.append(f"[audio attachment: {block.mime_type}]")
+    return "\\n\\n".join(parts).strip()
+
+
+def map_stop_reason(
+    reason: StopReason | None,
+    *,
+    cancelled: bool = False,
+) -> AcpStopReason:
+    """Translate a Harness \`\`StopReason\`\` into an ACP \`\`PromptResponse.stop_reason\`\`."""
+    if cancelled:
+        return "cancelled"
+    if reason in (None, "completed"):
+        return "end_turn"
+    if reason == "max_tokens":
+        return "max_tokens"
+    return "max_turn_requests"
+
+
+def build_permission_options() -> list[acp_schema.PermissionOption]:
+    """Return the standard ACP permission choices mapped to Harness ApprovalOutcomes."""
+    return [
+        acp_schema.PermissionOption(
+            option_id="allow_once",
+            name="Allow once",
+            kind="allow_once",
+        ),
+        acp_schema.PermissionOption(
+            option_id="allow_always",
+            name="Allow for session",
+            kind="allow_always",
+        ),
+        acp_schema.PermissionOption(
+            option_id="reject_once",
+            name="Deny",
+            kind="reject_once",
+        ),
+    ]
+
+
+def map_permission_outcome(
+    response: acp_schema.RequestPermissionResponse,
+) -> ApprovalOutcome:
+    """Convert an ACP \`\`RequestPermissionResponse\`\` into a Harness \`\`ApprovalOutcome\`\`."""
+    outcome = response.outcome
+    if isinstance(outcome, acp_schema.AllowedOutcome):
+        if outcome.option_id == "allow_once":
+            return "allow_once"
+        if outcome.option_id == "allow_always":
+            return "allow_session"
+    return "deny"
+
+
+def session_mode_state(current: PermissionMode) -> acp_schema.SessionModeState:
+    """Build ACP \`\`SessionModeState\`\` reflecting Harness permission modes."""
+    return acp_schema.SessionModeState(
+        current_mode_id=current,
+        available_modes=[
+            acp_schema.SessionMode(id=mode_id, name=label, description=desc)
+            for mode_id, label, desc in _MODE_DESCRIPTIONS
+        ],
+    )
+
+
+def todos_to_plan_update(todos: Sequence[TodoItem]) -> acp_schema.AgentPlanUpdate:
+    """Convert Harness \`\`TodoItem\`\` entries into an ACP \`\`AgentPlanUpdate\`\`."""
+    entries: list[acp_schema.PlanEntry] = []
+    for item in todos:
+        status: Literal["pending", "in_progress", "completed"]
+        if item.status == "in_progress":
+            status = "in_progress"
+        elif item.status == "completed":
+            status = "completed"
+        else:
+            status = "pending"
+        entries.append(
+            acp_schema.PlanEntry(
+                content=item.content,
+                priority="medium",
+                status=status,
+            )
+        )
+    return acp_schema.AgentPlanUpdate(session_update="plan", entries=entries)
+
+
+def event_to_session_updates(
+    event: AgentEvent,
+    *,
+    todos: Sequence[TodoItem] = (),
+) -> list[Any]:
+    """Translate a single Harness \`\`AgentEvent\`\` into zero or more ACP session updates."""
+    if isinstance(event, AgentTextDeltaEvent):
+        if not event.text:
+            return []
+        return [
+            acp_schema.AgentMessageChunk(
+                session_update="agent_message_chunk",
+                content=acp_schema.TextContentBlock(type="text", text=event.text),
+            )
+        ]
+
+    if isinstance(event, ToolExecutionStartedEvent):
+        call = event.tool_call
+        return [
+            acp_schema.ToolCallStart(
+                session_update="tool_call",
+                tool_call_id=call.id,
+                title=tool_title(call),
+                name=call.name,
+                kind=tool_kind_for(call.name),
+                status="in_progress",
+                raw_input=dict(call.arguments),
+            )
+        ]
+
+    if isinstance(event, ToolExecutionCompletedEvent):
+        res = event.result
+        updates: list[Any] = [
+            acp_schema.ToolCallProgress(
+                session_update="tool_call_update",
+                tool_call_id=res.tool_call_id,
+                name=event.tool_name,
+                kind=tool_kind_for(event.tool_name),
+                status="failed" if res.failed else "completed",
+                content=[
+                    acp_schema.ContentToolCallContent(
+                        type="content",
+                        content=acp_schema.TextContentBlock(
+                            type="text", text=res.content
+                        ),
+                    )
+                ],
+                raw_output=res.content,
+            )
+        ]
+        if event.tool_name == "todo_write" and not res.failed and todos:
+            updates.append(todos_to_plan_update(todos))
+        return updates
+
+    return []
+
+
+def history_to_session_updates(messages: Sequence[Message]) -> list[Any]:
+    """Convert persisted Harness conversation history into ACP replay updates."""
+    updates: list[Any] = []
+    call_names: dict[str, str] = {}
+
+    for msg in messages:
+        if msg.role == "user":
+            if msg.text:
+                updates.append(
+                    acp_schema.UserMessageChunk(
+                        session_update="user_message_chunk",
+                        content=acp_schema.TextContentBlock(type="text", text=msg.text),
+                    )
+                )
+        elif msg.role == "assistant":
+            for block in msg.content:
+                if isinstance(block, TextBlock) and block.text:
+                    updates.append(
+                        acp_schema.AgentMessageChunk(
+                            session_update="agent_message_chunk",
+                            content=acp_schema.TextContentBlock(
+                                type="text", text=block.text
+                            ),
+                        )
+                    )
+                elif isinstance(block, ToolCallBlock):
+                    call_names[block.id] = block.name
+                    updates.append(
+                        acp_schema.ToolCallStart(
+                            session_update="tool_call",
+                            tool_call_id=block.id,
+                            title=tool_title(block),
+                            name=block.name,
+                            kind=tool_kind_for(block.name),
+                            status="in_progress",
+                            raw_input=dict(block.arguments),
+                        )
+                    )
+        elif msg.role == "tool":
+            for block in msg.content:
+                if isinstance(block, ToolResultBlock):
+                    name = call_names.get(block.tool_call_id, "tool")
+                    updates.append(
+                        acp_schema.ToolCallProgress(
+                            session_update="tool_call_update",
+                            tool_call_id=block.tool_call_id,
+                            name=name,
+                            kind=tool_kind_for(name),
+                            status="failed" if block.failed else "completed",
+                            content=[
+                                acp_schema.ContentToolCallContent(
+                                    type="content",
+                                    content=acp_schema.TextContentBlock(
+                                        type="text", text=block.content
+                                    ),
+                                )
+                            ],
+                            raw_output=block.content,
+                        )
+                    )
+    return updates
+`,
+      },
+      {
+        path: "src/harness/acp/agent.py",
+        language: "python",
+        change: "added",
+        summary: "Manage session state, approvals, replay and cancellation.",
+        code: `"""ACP Agent adapter exposing Harness over the Agent Client Protocol."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Callable, Mapping
+from contextlib import aclosing
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, cast
+
+import acp
+from acp import schema as acp_schema
+from acp.interfaces import Client
+
+from harness.acp.mapping import (
+    VALID_ACP_MODES,
+    build_permission_options,
+    event_to_session_updates,
+    extract_prompt_text,
+    history_to_session_updates,
+    map_permission_outcome,
+    map_stop_reason,
+    session_mode_state,
+    tool_kind_for,
+    tool_title,
+)
+from harness.agent import (
+    Agent,
+    AgentConfig,
+    AgentState,
+    ExecutionBudget,
+    RunCancelledEvent,
+    RunCompletedEvent,
+    RunFailedEvent,
+)
+from harness.cli.sessions import Conversation
+from harness.config import HarnessConfig
+from harness.context import project_instructions
+from harness.hooks import HookRegistry
+from harness.permissions import (
+    ApprovalHandler,
+    ApprovalOutcome,
+    PermissionMode,
+    PermissionPolicy,
+    PolicyAction,
+)
+from harness.provider.base import ContextWindowProbe, ModelProvider
+from harness.runtime import LocalRuntime
+from harness.session import JsonlSessionStore, SessionError
+from harness.skills import SkillRegistry, make_load_skill_tool
+from harness.tools import ToolRegistry, register_builtin_tools
+from harness.types import ToolCallBlock
+
+_logger = logging.getLogger("harness.acp")
+
+
+@dataclass
+class _AcpSession:
+    session_id: str
+    cwd: Path
+    state: AgentState
+    conversation: Conversation
+    runtime: LocalRuntime
+    tools: ToolRegistry
+    skills: SkillRegistry
+    policy: PermissionPolicy
+    project_instructions: str | None
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    active_task: asyncio.Task[acp.PromptResponse] | None = None
+
+
+class HarnessAcpAgent(acp.Agent):
+    """ACP adapter keeping core Harness completely decoupled from ACP types."""
+
+    def __init__(
+        self,
+        *,
+        provider: ModelProvider | None = None,
+        provider_factory: Callable[[], ModelProvider] | None = None,
+        provider_name: str,
+        model_id: str,
+        config: HarnessConfig | None = None,
+        permission_mode: PermissionMode | None = None,
+        tool_overrides: Mapping[str, PolicyAction] | None = None,
+        sessions_dir: Path | None = None,
+        secrets: tuple[str, ...] = (),
+        hooks: HookRegistry | None = None,
+        allow_outside_workspace: bool = False,
+        extra_tools_registrar: Callable[[ToolRegistry], None] | None = None,
+    ) -> None:
+        if provider is None and provider_factory is None:
+            raise ValueError("Either provider or provider_factory must be provided.")
+        self._provider = provider
+        self._provider_factory = provider_factory
+        self._provider_entered = False
+        self._provider_name = provider_name
+        self._model_id = model_id
+        self._config = config if config is not None else HarnessConfig()
+        self._default_mode: PermissionMode = (
+            permission_mode
+            if permission_mode is not None
+            else self._config.permissions.mode
+        )
+        self._tool_overrides: dict[str, PolicyAction] = dict(
+            tool_overrides
+            if tool_overrides is not None
+            else self._config.permissions.tool_overrides
+        )
+        self._sessions_dir = sessions_dir or (
+            Path(self._config.sessions.dir) if self._config.sessions.dir else None
+        )
+        self._secrets = secrets
+        self._hooks = hooks if hooks is not None else HookRegistry()
+        self._allow_outside_workspace = allow_outside_workspace
+        self._extra_tools_registrar = extra_tools_registrar
+        self._conn: Client | None = None
+        self._sessions: dict[str, _AcpSession] = {}
+
+    def on_connect(self, conn: Client) -> None:
+        self._conn = conn
+
+    async def _ensure_provider(self) -> ModelProvider:
+        if self._provider is None:
+            assert self._provider_factory is not None
+            self._provider = self._provider_factory()
+        if not self._provider_entered and hasattr(self._provider, "__aenter__"):
+            await self._provider.__aenter__()
+            self._provider_entered = True
+        return self._provider
+
+    async def aclose(self) -> None:
+        """Close the active provider and cancel any lingering tasks."""
+        for session in self._sessions.values():
+            if session.active_task is not None and not session.active_task.done():
+                session.active_task.cancel()
+        if (
+            self._provider is not None
+            and self._provider_entered
+            and hasattr(self._provider, "__aexit__")
+        ):
+            await self._provider.__aexit__(None, None, None)
+            self._provider_entered = False
+
+    async def initialize(
+        self,
+        protocol_version: int,
+        client_capabilities: acp_schema.ClientCapabilities | None = None,
+        client_info: acp_schema.Implementation | None = None,
+        **kwargs: Any,
+    ) -> acp.InitializeResponse:
+        del protocol_version, client_capabilities, client_info, kwargs
+        return acp.InitializeResponse(
+            protocol_version=acp.PROTOCOL_VERSION,
+            agent_capabilities=acp_schema.AgentCapabilities(
+                load_session=True,
+                prompt_capabilities=acp_schema.PromptCapabilities(
+                    embedded_context=True
+                ),
+            ),
+            agent_info=acp_schema.Implementation(
+                name="harness",
+                title="Harness Coding Agent",
+                version="0.1.0",
+            ),
+        )
+
+    def _make_approval_handler(self, session_id: str) -> ApprovalHandler:
+        async def _request_remote_approval(call: ToolCallBlock) -> ApprovalOutcome:
+            if self._conn is None:
+                return "deny"
+            response = await self._conn.request_permission(
+                session_id=session_id,
+                tool_call=acp_schema.ToolCallUpdate(
+                    tool_call_id=call.id,
+                    title=tool_title(call),
+                    name=call.name,
+                    kind=tool_kind_for(call.name),
+                    status="pending",
+                    raw_input=dict(call.arguments),
+                ),
+                options=build_permission_options(),
+            )
+            return map_permission_outcome(response)
+
+        return _request_remote_approval
+
+    def _build_session(
+        self,
+        *,
+        workspace: Path,
+        conversation: Conversation,
+        state: AgentState,
+    ) -> _AcpSession:
+        runtime = LocalRuntime(
+            workspace, allow_outside_workspace=self._allow_outside_workspace
+        )
+        tools = register_builtin_tools(
+            ToolRegistry(),
+            runtime,
+            on_todos_update=lambda items: setattr(state, "todos", items),
+        )
+        skills = SkillRegistry.discover(workspace=workspace)
+        if len(skills) > 0:
+            tools.register(make_load_skill_tool(skills), overwrite=True)
+        if self._extra_tools_registrar is not None:
+            self._extra_tools_registrar(tools)
+
+        policy = PermissionPolicy(
+            mode=self._default_mode,
+            tool_overrides=self._tool_overrides,
+            approval_handler=self._make_approval_handler(state.session_id),
+        )
+        return _AcpSession(
+            session_id=state.session_id,
+            cwd=workspace,
+            state=state,
+            conversation=conversation,
+            runtime=runtime,
+            tools=tools,
+            skills=skills,
+            policy=policy,
+            project_instructions=project_instructions(workspace),
+        )
+
+    @staticmethod
+    def _validate_cwd(cwd: str) -> Path:
+        path = Path(cwd).expanduser().resolve()
+        if not path.is_dir():
+            raise acp.RequestError.invalid_params(
+                {"cwd": f"Workspace directory does not exist: {cwd}"}
+            )
+        return path
+
+    async def new_session(
+        self,
+        cwd: str,
+        additional_directories: list[str] | None = None,
+        mcp_servers: list[Any] | None = None,
+        system_prompt: Any = None,
+        config_options: list[Any] | None = None,
+        **kwargs: Any,
+    ) -> acp.NewSessionResponse:
+        del additional_directories, mcp_servers, system_prompt, config_options, kwargs
+        workspace = self._validate_cwd(cwd)
+        store = JsonlSessionStore.for_workspace(
+            workspace,
+            secrets=self._secrets,
+            base_dir=self._sessions_dir,
+        )
+        conversation = Conversation(store, workspace)
+        state = AgentState()
+        conversation.prepare(state, self._provider_name, self._model_id)
+        session = self._build_session(
+            workspace=workspace,
+            conversation=conversation,
+            state=state,
+        )
+        self._sessions[session.session_id] = session
+        return acp.NewSessionResponse(
+            session_id=session.session_id,
+            modes=session_mode_state(session.policy.mode),
+        )
+
+    async def load_session(
+        self,
+        cwd: str,
+        session_id: str,
+        mcp_servers: list[Any] | None = None,
+        additional_directories: list[str] | None = None,
+        system_prompt: Any = None,
+        config_options: list[Any] | None = None,
+        **kwargs: Any,
+    ) -> acp.LoadSessionResponse:
+        del mcp_servers, additional_directories, system_prompt, config_options, kwargs
+        workspace = self._validate_cwd(cwd)
+        store = JsonlSessionStore.for_workspace(
+            workspace,
+            secrets=self._secrets,
+            base_dir=self._sessions_dir,
+        )
+        try:
+            tree = store.load(session_id)
+            state = tree.resume()
+        except (SessionError, OSError) as exc:
+            raise acp.RequestError.session_not_found(session_id) from exc
+
+        conversation = Conversation(store, workspace, tree)
+        session = self._build_session(
+            workspace=workspace,
+            conversation=conversation,
+            state=state,
+        )
+        self._sessions[session.session_id] = session
+
+        if self._conn is not None:
+            for update in history_to_session_updates(state.messages):
+                await self._conn.session_update(
+                    session_id=session.session_id,
+                    update=update,
+                )
+
+        return acp.LoadSessionResponse(
+            modes=session_mode_state(session.policy.mode),
+        )
+
+    async def set_session_mode(
+        self,
+        mode_id: str,
+        session_id: str,
+        **kwargs: Any,
+    ) -> acp.SetSessionModeResponse:
+        del kwargs
+        session = self._sessions.get(session_id)
+        if session is None:
+            raise acp.RequestError.session_not_found(session_id)
+        norm = mode_id.strip().lower()
+        if norm not in VALID_ACP_MODES:
+            raise acp.RequestError.invalid_params(
+                {"mode_id": f"Unsupported mode {mode_id!r}"}
+            )
+        new_mode = cast(PermissionMode, norm)
+        session.policy = PermissionPolicy(
+            mode=new_mode,
+            tool_overrides=session.policy.tool_overrides,
+            approval_handler=self._make_approval_handler(session.session_id),
+        )
+        if self._conn is not None:
+            await self._conn.session_update(
+                session_id=session.session_id,
+                update=acp_schema.CurrentModeUpdate(
+                    session_update="current_mode_update",
+                    current_mode_id=new_mode,
+                ),
+            )
+        return acp.SetSessionModeResponse()
+
+    def _agent_config(self, session: _AcpSession) -> AgentConfig:
+        cfg = self._config
+        return AgentConfig(
+            model=self._model_id,
+            system=cfg.defaults.system,
+            project_instructions=session.project_instructions,
+            context_window=cfg.context.context_window,
+            model_windows=dict(cfg.context.model_windows),
+            compact_threshold=cfg.context.compact_threshold,
+            compact_target=cfg.context.compact_target,
+            max_tokens=cfg.context.max_output_tokens,
+            max_provider_retries=cfg.retry.max_retries,
+            retry_base_delay=cfg.retry.base_delay,
+            max_retry_delay_seconds=cfg.retry.max_delay,
+            retry_jitter=cfg.retry.jitter,
+            budget=ExecutionBudget(
+                max_turns=cfg.budget.max_turns,
+                max_tool_calls=cfg.budget.max_tool_calls,
+                max_duration_seconds=cfg.budget.max_duration_seconds,
+                max_total_tokens=cfg.budget.max_total_tokens,
+                max_tool_output_chars=cfg.budget.max_tool_output_chars,
+            ),
+        )
+
+    async def _execute_prompt(
+        self,
+        session: _AcpSession,
+        prompt_text: str,
+    ) -> acp.PromptResponse:
+        provider = await self._ensure_provider()
+        if self._config.context.context_window is None and isinstance(
+            provider, ContextWindowProbe
+        ):
+            await provider.probe_context_window(self._model_id)
+
+        agent = Agent(
+            provider=provider,
+            config=self._agent_config(session),
+            tools=session.tools,
+            permission_policy=session.policy,
+            hooks=self._hooks,
+        )
+        session.conversation.prepare(session.state, self._provider_name, self._model_id)
+
+        stop_reason = None
+        cancelled = False
+        try:
+            async with aclosing(agent.run(prompt_text, state=session.state)) as stream:
+                async for event in stream:
+                    session.conversation.record(event, session.state)
+                    if self._conn is not None:
+                        for update in event_to_session_updates(
+                            event, todos=session.state.todos
+                        ):
+                            await self._conn.session_update(
+                                session_id=session.session_id,
+                                update=update,
+                            )
+                    if isinstance(event, RunCompletedEvent):
+                        stop_reason = event.stop_reason
+                    elif isinstance(event, RunCancelledEvent):
+                        cancelled = True
+                    elif isinstance(event, RunFailedEvent):
+                        if self._conn is not None:
+                            await self._conn.session_update(
+                                session_id=session.session_id,
+                                update=acp_schema.AgentMessageChunk(
+                                    session_update="agent_message_chunk",
+                                    content=acp_schema.TextContentBlock(
+                                        type="text",
+                                        text=f"\\n[Error: {event.error}]",
+                                    ),
+                                ),
+                            )
+                        return acp.PromptResponse(stop_reason="end_turn")
+        except asyncio.CancelledError:
+            session.conversation.record(
+                RunCancelledEvent(
+                    run_id=session.state.run_id,
+                    turns=session.state.turns,
+                    total_usage=session.state.total_usage,
+                ),
+                session.state,
+            )
+            return acp.PromptResponse(stop_reason="cancelled")
+
+        return acp.PromptResponse(
+            stop_reason=map_stop_reason(stop_reason, cancelled=cancelled)
+        )
+
+    async def prompt(
+        self,
+        prompt: list[Any],
+        session_id: str,
+        **kwargs: Any,
+    ) -> acp.PromptResponse:
+        del kwargs
+        session = self._sessions.get(session_id)
+        if session is None:
+            raise acp.RequestError.session_not_found(session_id)
+
+        prompt_text = extract_prompt_text(prompt)
+        if not prompt_text:
+            return acp.PromptResponse(stop_reason="end_turn")
+
+        async with session.lock:
+            task = asyncio.create_task(self._execute_prompt(session, prompt_text))
+            session.active_task = task
+            try:
+                return await task
+            except asyncio.CancelledError:
+                return acp.PromptResponse(stop_reason="cancelled")
+            finally:
+                session.active_task = None
+
+    async def cancel(self, session_id: str, **kwargs: Any) -> None:
+        del kwargs
+        session = self._sessions.get(session_id)
+        if session is None:
+            return
+        task = session.active_task
+        if task is not None and not task.done():
+            _logger.info(
+                "Cancelling ACP session %s",
+                session_id,
+                extra={"event": "acp_cancel", "session_id": session_id},
+            )
+            task.cancel()
+`,
+      },
+      {
+        path: "src/harness/acp/cli.py",
+        language: "python",
+        change: "added",
+        summary: "Start the stdio adapter and configure logging.",
+        code: `"""Stdio CLI entry point (\`\`harness-acp\`\`) for running Harness as an ACP agent."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import sys
+from pathlib import Path
+from typing import Any, cast
+
+import acp
+from dotenv import load_dotenv
+from pydantic import ValidationError
+
+from harness.acp.agent import HarnessAcpAgent
+from harness.acp.mapping import VALID_ACP_MODES
+from harness.cli.app import _API_KEY_ENV, _provider_config, resolve_provider_and_model
+from harness.config import load_config
+from harness.observability import configure_logging
+from harness.permissions import PermissionMode
+from harness.provider import create_default_registry
+
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="harness-acp",
+        description="Run Harness as an Agent Client Protocol (ACP) stdio agent.",
+    )
+    parser.add_argument("--model", "-m", default=None, help="Model ID or provider/model.")
+    parser.add_argument("--provider", default=None, help="Explicit provider name.")
+    parser.add_argument(
+        "--permission-mode",
+        default=None,
+        choices=sorted(VALID_ACP_MODES),
+        help="Default permission mode for ACP sessions.",
+    )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="Path to user configuration TOML file.",
+    )
+    parser.add_argument(
+        "--log-level",
+        default=None,
+        choices=["DEBUG", "INFO", "WARNING", "ERROR"],
+        help="Structured log level (never written to stdout).",
+    )
+    parser.add_argument(
+        "--log-file",
+        type=Path,
+        default=None,
+        help="Write structured JSONL logs to this file.",
+    )
+    parser.add_argument(
+        "--allow-outside-workspace",
+        action="store_true",
+        help="Allow file tools to access paths outside each session cwd.",
+    )
+    return parser.parse_args(argv)
+
+
+async def _serve(args: argparse.Namespace) -> None:
+    load_dotenv()
+
+    cli_overrides: dict[str, Any] = {}
+    defaults_override: dict[str, Any] = {}
+    if args.provider is not None:
+        defaults_override["provider"] = args.provider
+    if args.model is not None:
+        defaults_override["model"] = args.model
+    if defaults_override:
+        cli_overrides["defaults"] = defaults_override
+    if args.permission_mode is not None:
+        cli_overrides["permissions"] = {"mode": args.permission_mode}
+    logging_override: dict[str, Any] = {}
+    if args.log_level is not None:
+        logging_override["level"] = args.log_level
+    if args.log_file is not None:
+        logging_override["file"] = str(args.log_file)
+    if logging_override:
+        cli_overrides["logging"] = logging_override
+
+    loaded = load_config(
+        user_config_path=args.config.expanduser() if args.config is not None else None,
+        env=os.environ,
+        cli_overrides=cli_overrides,
+    )
+    cfg = loaded.config
+
+    secrets = tuple(
+        os.environ.get(name, "").strip() for name in _API_KEY_ENV.values()
+    )
+    # stdout is strictly reserved for ACP JSON-RPC frames; log to file or stderr only.
+    configure_logging(
+        level=cfg.logging.level,
+        log_file=cfg.logging.file,
+        stderr=cfg.logging.stderr,
+        secrets=secrets,
+    )
+
+    provider_name, model_id, api_key = resolve_provider_and_model(
+        model_arg=cfg.defaults.model,
+        provider_arg=cfg.defaults.provider,
+        env=os.environ,
+    )
+    registry = create_default_registry()
+    provider = registry.create(
+        _provider_config(
+            provider_name,
+            api_key,
+            os.environ,
+            endpoint=cfg.providers.get(provider_name),
+            default_timeout=cfg.defaults.request_timeout,
+        )
+    )
+
+    acp_agent = HarnessAcpAgent(
+        provider=provider,
+        provider_name=provider_name,
+        model_id=model_id,
+        config=cfg,
+        permission_mode=cast(PermissionMode, cfg.permissions.mode),
+        secrets=secrets,
+        allow_outside_workspace=args.allow_outside_workspace,
+    )
+    try:
+        await acp.run_agent(acp_agent)
+    finally:
+        await acp_agent.aclose()
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = _parse_args(argv)
+    try:
+        asyncio.run(_serve(args))
+    except (ValueError, OSError, ValidationError) as exc:
+        print(f"harness-acp error: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
 `,
       },
     ],

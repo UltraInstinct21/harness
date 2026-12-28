@@ -497,7 +497,7 @@ assert raw_stream.closed is True`,
       },
       {
         id: "coverage-inventory",
-        heading: "Scaling from 27 Stage 2 tests to 383 tests across 26 suites",
+        heading: "Scaling from 27 Stage 2 tests to 391 tests across 27 suites",
         paragraphs: [
           "Use uv run pytest --collect-only -q to inspect the suite inventory. To run a single behavior in isolation, try uv run pytest tests/test_workflow_tools.py -q.",
         ],
@@ -571,8 +571,8 @@ assert raw_stream.closed is True`,
             ],
             [
               "tests/test_runtime.py",
-              "11 tests",
-              "LocalRuntime protocol check, atomic writes + POSIX mode preservation, missing/dir/binary/UTF-8/size errors, '..' and symlink traversal blocking, shell exit codes/cwd/output cap, process-group timeout killpg, and cancellation cleanup.",
+              "12 tests",
+              "LocalRuntime protocol check, explicit workspace opt-out, atomic writes + POSIX mode preservation, missing/dir/binary/UTF-8/size errors, '..' and symlink traversal blocking, shell exit codes/cwd/output cap, process-group timeout killpg, and cancellation cleanup.",
             ],
             [
               "tests/test_builtin_tools.py",
@@ -584,6 +584,7 @@ assert raw_stream.closed is True`,
               "7 tests",
               "read_only, workspace, ask (with async handler and session approval), headless non-blocking denial, unrestricted + tool_overrides, and ToolRegistry enforcement without invoking denied tools.",
             ],
+            ["tests/test_stage13.py", "7 tests", "ACP translation, remote approval, cancellation, replay and stdio interoperability."],
             ["tests/test_stage12.py", "6 tests", "MCP discovery, permissions, process isolation, result conversion and CLI integration."],
             ["tests/test_stage11.py", "10 tests", "Hook order and failures, permission checks, custom tools, skill discovery and trusted extension cleanup."],
             ["tests/test_stage10.py", "17 tests", "Configuration precedence, project restrictions, retry boundaries, logging, cost estimates and CLI wiring."],
@@ -1692,6 +1693,79 @@ env = sanitize_mcp_env(
 assert "OPENAI_API_KEY" not in env
 assert env["CUSTOM_TOKEN"] == "scoped-secret"
 print("Sanitized env keys:", sorted(env.keys()))
+`,
+        },
+      },
+    ],
+  },
+  {
+    id: "acp-sessions",
+    title: "What survives when you cancel a prompt?",
+    subtitle: "Follow a test run from an editor request to a cancelled turn and a resumed conversation.",
+    readingTime: "3 min read",
+    sourceFiles: ["src/harness/acp/agent.py", "src/harness/acp/mapping.py", "tests/test_stage13.py"],
+    lead: "The template edit finished, but the test command is hanging. You press Stop in the editor. Should the edit disappear? Should a second conversation stop too?",
+    sections: [
+      {
+        id: "two-directions",
+        heading: "Find the owner of the request",
+        paragraphs: [
+          "In the previous lesson Harness was an MCP client asking a server to run a tool. Here the editor is the client. It launches harness-acp, negotiates capabilities with initialize and opens a session with a working directory.",
+          "Each session has a lock to serialize its prompts and a reference to its active task. That gives Stop a precise target, even with two sessions in the same directory.",
+        ],
+        table: {
+          headers: ["Message", "Effect"],
+          rows: [
+            ["session/prompt", "Start a turn in the selected session."],
+            ["session/update", "Show text as it arrives. Match tool start and completion by call ID."],
+            ["session/request_permission", "Wait for an editor decision when policy requires approval."],
+            ["session/cancel", "Cancel this session’s active task. The prompt returns a cancelled stop reason."],
+          ],
+        },
+      },
+      {
+        id: "after-stop",
+        heading: "Separate conversation history from disk",
+        paragraphs: [
+          "The loop drops unfinished tool calls so the next model request has no dangling calls awaiting results. The completed template edit stays on disk. Ask the agent to inspect the diff and run a narrower test in the same session.",
+          "After a restart, session/load reads the saved conversation and replays updates to rebuild the editor view. Replaying a shell result displays its history without running the command again.",
+        ],
+      },
+      {
+        id: "translation",
+        heading: "Inspect the messages without an editor",
+        paragraphs: [
+          "Run this example from the repository root with uv run python. Predict the tool kind for read_file and the scope of allow_always, then compare the printed values. The adapter translates these events without contacting a model.",
+        ],
+        code: {
+          title: "Translate a text fragment, a tool call and an approval",
+          language: "python",
+          code: `import acp
+from acp import schema as acp_schema
+from harness.acp import (
+    event_to_session_updates,
+    map_permission_outcome,
+    map_stop_reason,
+)
+from harness.agent import AgentTextDeltaEvent, ToolExecutionStartedEvent
+from harness.types import ToolCallBlock
+
+chunk = event_to_session_updates(AgentTextDeltaEvent(run_id="r1", turn=1, text="Hello ACP"))[0]
+tool_start = event_to_session_updates(
+    ToolExecutionStartedEvent(
+        run_id="r1",
+        turn=1,
+        tool_call=ToolCallBlock(id="t1", name="read_file", arguments={"path": "README.md"}),
+    )
+)[0]
+outcome = map_permission_outcome(
+    acp.RequestPermissionResponse(
+        outcome=acp_schema.AllowedOutcome(outcome="selected", option_id="allow_always")
+    )
+)
+print(chunk.session_update, "->", chunk.content.text)
+print(tool_start.session_update, "->", tool_start.kind, tool_start.title)
+print("permission:", outcome, "| stop:", map_stop_reason("completed"))
 `,
         },
       },
