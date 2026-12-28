@@ -254,7 +254,9 @@ def handle_slash_command(
             )
         ctx.state = AgentState()
         ctx.policy = PermissionPolicy(
-            mode=ctx.policy.mode, approval_handler=ctx.approval_handler
+            mode=ctx.policy.mode,
+            tool_overrides=ctx.policy.tool_overrides,
+            approval_handler=ctx.approval_handler,
         )
         renderer.render_info("Started a new conversation.")
         return True
@@ -301,6 +303,8 @@ def handle_slash_command(
             turns=ctx.state.turns,
             tool_calls=ctx.state.tool_calls_executed,
             message_count=len(ctx.state.messages),
+            model=ctx.model_id,
+            metrics_by_turn=ctx.state.summaries,
         )
         return True
 
@@ -346,6 +350,7 @@ def handle_slash_command(
             return True
         ctx.policy = PermissionPolicy(
             mode=cast(PermissionMode, mode_name),
+            tool_overrides=ctx.policy.tool_overrides,
             approval_handler=ctx.approval_handler,
         )
         renderer.render_permissions(ctx.policy)
@@ -428,7 +433,9 @@ def _session_command(
     if saved.model not in ctx.recent_models:
         ctx.recent_models.insert(0, saved.model)
     ctx.policy = PermissionPolicy(
-        mode=ctx.policy.mode, approval_handler=ctx.approval_handler
+        mode=ctx.policy.mode,
+        tool_overrides=ctx.policy.tool_overrides,
+        approval_handler=ctx.approval_handler,
     )
     renderer.render_info(
         f"Session {tree.root.id} · entry {tree.active[:12]} · {len(state.messages)} messages"

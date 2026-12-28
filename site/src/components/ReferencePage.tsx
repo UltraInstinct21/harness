@@ -125,14 +125,45 @@ export function ReferencePage({ theme }: { theme: "light" | "dark" }) {
         so requests that need confirmation are denied. Use <code>/tools</code>{" "}
         to see the 11 default tools plus <code>ask_user</code> in the terminal.
       </p>
+      <h2 className="section-heading">Configuration and logs</h2>
+      <p>
+        Use <code>--config PATH</code> to select a user file or set{" "}
+        <code>HARNESS_CONFIG</code>. Project settings in the workspace root’s{" "}
+        <code>.harness.toml</code> can tighten the user permission mode.
+        Environment variables and explicit flags take priority. Keep API keys
+        in the environment. Project files cannot set provider endpoints,
+        session directories or log destinations.
+      </p>
+      <CodeBlock
+        title=".harness.toml"
+        language="toml"
+        theme={theme}
+        code={'[permissions]\nmode = "ask"\n\n[budget]\nmax_turns = 8'}
+      />
+      <p>
+        Use <code>--log-level INFO --log-file ~/.harness/run.jsonl</code> to
+        trace events by session and run ID. Check <code>/timing</code> for
+        model time, tool execution and waits. <code>/usage</code> separates
+        reported token counts from estimated cost. Unlisted models may show
+        no price. <a href="#/guide/chapter-12-config-and-observability">Try changing the settings →</a>
+      </p>
       <h2 className="section-heading">Limit a run</h2>
       <p>
         Run limits are optional. Try <code>--max-turns 6 --max-tool-calls 10</code>{" "}
         to cap model turns and tool executions independently. One turn can
         request several tools. Use <code>--max-duration</code> for elapsed
         seconds and <code>--max-total-tokens</code> for cumulative usage.
+        Set <code>--request-timeout</code> for a single provider request.
       </p>
       <h2 className="section-heading">Terminal and sessions</h2>
+      <p>
+        Press <kbd>Ctrl+P</kbd> to find commands. Use <kbd>Ctrl+T</kbd> or{" "}
+        <code>/todos</code> for the live checklist. Select a tool with
+        Alt+Up or Alt+Down. Press Ctrl+O to expand the latest tool, Ctrl+F
+        for retained output or Ctrl+R for raw details. Review changes with{" "}
+        <code>/diff</code>. After cancellation, <code>/retry</code> resubmits
+        the request. Previous file edits remain in place.
+      </p>
       <p>
         Press <kbd>Ctrl+X</kbd>, then <kbd>m</kbd> to select a model,{" "}
         <kbd>l</kbd> to browse sessions or <kbd>y</kbd> to copy the selection
@@ -154,10 +185,11 @@ export function ReferencePage({ theme }: { theme: "light" | "dark" }) {
         to leave 7,168 tokens for input, including instructions and tools.
       </p>
       <p>
+        The llama.cpp adapter can discover its window at startup.
         If the window is unknown, automatic compaction pauses until you supply
-        a limit. The default trigger is 85% of the input budget. In Python, set{" "}
-        <code>AgentConfig.compact_threshold</code> and a lower{" "}
-        <code>compact_target</code> (default 0.65) to tune retention.
+        a limit. The default trigger is 85% of the input budget. Set{" "}
+        <code>--compact-threshold</code> and a lower{" "}
+        <code>--compact-target</code> (default 0.65) to tune retention.
       </p>
       <p>
         <code>/compact</code> extracts older details locally. <code>/compact llm</code>{" "}

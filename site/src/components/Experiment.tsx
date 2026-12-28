@@ -223,6 +223,25 @@ function simulate(
           : "\nSummary of 1 + 2, then question 3 verbatim.")],
       ];
     }
+    case 12: {
+      const project = choice === 0 ? "unrestricted" : "read_only";
+      const mode = ["ask", "read_only", "workspace", "ask"][choice];
+      const source = ["User TOML", "Project TOML", "Environment", "CLI"][choice];
+      const layers = [
+        "Default       workspace",
+        "User TOML     ask",
+        "Project TOML  " + project + (choice === 0 ? " (ignored)" : ""),
+      ];
+      if (choice >= 2) layers.push("Environment   PERMISSION_MODE=workspace");
+      if (choice === 3) layers.push("CLI           --permission-mode ask");
+      return [
+        ["Permission layers · lowest to highest", layers.join("\n")],
+        ["Interactive edit_file · no tool overrides",
+          source + " wins → " + mode + "\n" +
+          (mode === "ask" ? "Ask before editing" : mode === "read_only" ? "Deny the edit" : "Allow the edit")],
+        ["Independent budget setting", "Project TOML → max_turns = 8"],
+      ];
+    }
   }
   throw new Error("Unknown experiment");
 }
@@ -241,6 +260,7 @@ const controls = [
   ["Human", "JSONL"],
   ["Branch A", "Branch B"],
   reservations.map(n => `${n} tokens`),
+  ["Project asks for more", "Tighten policy", "Add environment", "Add CLI flag"],
 ];
 
 export function Experiment({ index }: { index: number }) {

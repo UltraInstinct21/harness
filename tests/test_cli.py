@@ -150,12 +150,24 @@ def test_llama_cpp_provider_config_uses_base_url_and_supplied_api_key() -> None:
     config = _provider_config(
         "llama_cpp",
         api_key,
-        {"LLAMA_CPP_BASE_URL": "https://tunnel.example/v1"},
+        {
+            "LLAMA_CPP_BASE_URL": "https://tunnel.example/v1",
+            "LLAMA_CPP_TIMEOUT": "420",
+        },
     )
     assert config.provider == "llama_cpp"
     assert config.base_url == "https://tunnel.example/v1"
+    assert config.timeout == 420.0
     assert config.api_key is not None
     assert config.api_key.get_secret_value() == "notebook-key"
+
+    override = _provider_config(
+        "llama_cpp",
+        api_key,
+        {"LLAMA_CPP_TIMEOUT": "420"},
+        timeout=180.0,
+    )
+    assert override.timeout == 180.0
 
 
 def test_slash_commands(tmp_path: Path) -> None:

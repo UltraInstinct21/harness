@@ -45,10 +45,20 @@ class JsonlSessionStore:
         )
 
     @classmethod
-    def for_workspace(cls, workspace: Path, *, secrets: tuple[str, ...] = ()):
-        base = Path(
-            os.environ.get("HARNESS_SESSION_DIR")
-            or Path.home() / ".harness" / "sessions"
+    def for_workspace(
+        cls,
+        workspace: Path,
+        *,
+        secrets: tuple[str, ...] = (),
+        base_dir: Path | None = None,
+    ):
+        base = (
+            base_dir.expanduser()
+            if base_dir is not None
+            else Path(
+                os.environ.get("HARNESS_SESSION_DIR")
+                or Path.home() / ".harness" / "sessions"
+            )
         )
         key = hashlib.sha256(os.fsencode(workspace.resolve())).hexdigest()
         return cls(base / key, secrets=secrets)

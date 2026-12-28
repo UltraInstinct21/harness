@@ -100,6 +100,13 @@ class ModelProvider(Protocol):
 
 
 @runtime_checkable
+class ContextWindowProbe(Protocol):
+    """Optional capability for discovering a model's context window at startup."""
+
+    async def probe_context_window(self, model: str, /) -> int | None: ...
+
+
+@runtime_checkable
 class MetadataProvider(Protocol):
     """Optional protocol for providers that can report model capabilities."""
 

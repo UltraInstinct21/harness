@@ -15,7 +15,7 @@ export function ArchitectureDiagram() {
             <span className="arch-layer-path mono">src/harness/cli/</span>
           </div>
           <p className="arch-layer-desc">
-            The interactive TUI and headless runner share a recorder in{" "}
+            Both interfaces resolve configuration before startup and share a recorder in{" "}
             <code>cli/sessions.py</code>. It writes agent events as typed records
             through <code>harness.session</code> and restores the selected branch
             as <code>AgentState</code> before the next run.
@@ -38,8 +38,7 @@ export function ArchitectureDiagram() {
           </div>
           <p className="arch-layer-desc">
             Before each turn, <code>ContextBuilder</code> reserves space for the
-            reply and compacts older history when needed. The loop enforces
-            execution budgets, streams output and rolls back incomplete turns.
+            reply and compacts older history when needed. The loop tracks usage and timing, classifies errors and logs retries by run ID.
           </p>
         </div>
 
@@ -140,7 +139,7 @@ export function ArchitectureDiagram() {
       </div>
 
       <figcaption className="diagram-caption">
-        Five-layer architecture after Stage 9. Terminal UI dependencies (Typer,
+        Five-layer architecture after Stage 10. Terminal UI dependencies (Typer,
         Rich, Prompt Toolkit) stay strictly inside Layer 5, verified by an
         automated import-boundary test.
       </figcaption>

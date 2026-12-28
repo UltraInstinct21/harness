@@ -23,7 +23,7 @@ class ProviderConfig (FrozenModel):
     provider: str
     api_key: SecretStr | None = None
     base_url: str | None = None
-    timeout: float = Field(default=60.0, gt=0)
+    timeout: float | None = Field(default=None, gt=0)
     extra_headers: dict[str, str] = Field(default_factory=dict)
     
     
@@ -89,9 +89,10 @@ def _require_api_key(config: ProviderConfig) -> str:
 
 def _common_kwargs(config: ProviderConfig) -> dict[str, Any]:
     kwargs: dict[str, Any] = {
-        "timeout": config.timeout,
         "extra_headers": dict(config.extra_headers) if config.extra_headers else None,
     }
+    if config.timeout is not None:
+        kwargs["timeout"] = config.timeout
     if config.base_url is not None:
         kwargs["base_url"] = config.base_url
     return kwargs
@@ -135,7 +136,9 @@ def _create_openrouter(config: ProviderConfig) -> ModelProvider:
             provider_name="openrouter",
             **kwargs,
         )
-    return openrouter_provider(api_key, timeout=config.timeout)
+    if config.timeout is not None:
+        return openrouter_provider(api_key, timeout=config.timeout)
+    return openrouter_provider(api_key)
 
 
 def _create_anthropic(config: ProviderConfig) -> ModelProvider:

@@ -1,14 +1,21 @@
+import httpx
 import pytest
 from pydantic import SecretStr, ValidationError
 
+from harness.agent import AgentConfig
+from harness.context import ContextBuilder
 from harness.provider import (
     DEFAULT_LLAMA_CPP_BASE_URL,
+    DEFAULT_LLAMA_CPP_TIMEOUT,
     AnthropicProvider,
+    LlamaCppProvider,
+    MetadataProvider,
     ModelProvider,
     OpenAICompatibleProvider,
     ProviderConfig,
     ProviderRegistry,
     create_default_registry,
+    llama_cpp_provider,
 )
 from tests.providers import ScriptedProvider
 
@@ -129,6 +136,73 @@ async def test_llama_cpp_provider_accepts_api_key_and_custom_base_url() -> None:
         )
     )
     async with provider:
-        assert isinstance(provider, OpenAICompatibleProvider)
+        assert isinstance(provider, LlamaCppProvider)
+        assert isinstance(provider, MetadataProvider)
         assert str(provider._client.base_url).rstrip("/") == "https://example.test/v1"
         assert provider._client.headers["authorization"] == "Bearer server-secret"
+        assert provider._client.timeout == httpx.Timeout(DEFAULT_LLAMA_CPP_TIMEOUT)
+
+
+async def test_llama_cpp_provider_adds_ngrok_header_and_probes_live_context_window() -> None:
+    seen_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_urls.append(str(request.url))
+        assert request.headers.get("ngrok-skip-browser-warning") == "1"
+        return httpx.Response(
+            200,
+            json={"default_generation_settings": {"n_ctx": 32768}},
+        )
+
+    provider = llama_cpp_provider(
+        "secret",
+        base_url="https://demo.ngrok-free.app/v1",
+        transport=httpx.MockTransport(handler),
+    )
+    async with provider:
+        assert provider.metadata("qwen4-35b-l4").context_window is None
+        detected = await provider.probe_context_window()
+        assert detected == 32768
+        assert seen_urls == ["https://demo.ngrok-free.app/props"]
+        builder = ContextBuilder.create(
+            AgentConfig(model="qwen4-35b-l4"), provider, []
+        )
+        assert builder.window == 32768
+        assert builder.reserve == 8192
+        assert builder.budget == 24576
+
+
+async def test_llama_cpp_provider_falls_back_to_router_models_ctx_size() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/props":
+            return httpx.Response(
+                200,
+                json={"role": "router", "default_generation_settings": {"n_ctx": 0}},
+            )
+        if request.url.path == "/v1/models":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": "unsloth/Qwen4-35B-A3B-GGUF:UD-Q8_K_XL",
+                            "status": {
+                                "value": "loaded",
+                                "args": ["--ctx-size", "65536"],
+                            },
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(404)
+
+    provider = llama_cpp_provider(
+        "secret",
+        base_url="https://demo.ngrok-free.dev/v1",
+        transport=httpx.MockTransport(handler),
+    )
+    async with provider:
+        detected = await provider.probe_context_window(
+            "unsloth/Qwen4-35B-A3B-GGUF:UD-Q8_K_XL"
+        )
+        assert detected == 65536

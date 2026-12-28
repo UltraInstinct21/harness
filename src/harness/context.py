@@ -157,7 +157,7 @@ class ContextBuilder:
             window = known_context_window(config.model)
 
         if window is not None:
-            reserve: int | None = config.max_tokens or max(1, min(4096, window // 4))
+            reserve: int | None = config.max_tokens or max(1, min(8192, window // 4))
         else:
             reserve = config.max_tokens
 

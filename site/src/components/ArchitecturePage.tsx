@@ -11,8 +11,7 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
       <header className="article-header">
         <h1 className="page-title">Architecture and roadmap</h1>
         <p className="page-lead">
-          Follow a prompt through the five layers. Stage 9 selects what the
-          model sees while preserving the full conversation on disk.
+          Follow a prompt through the five layers. Trace the settings that govern a run, the requests it sends and the events it records.
         </p>
       </header>
 
@@ -116,7 +115,7 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
                 <td className="cell-primary">Quality &amp; Tests</td>
                 <td className="mono">pytest, ruff</td>
                 <td>
-                  325 tests across 22 suites with{" "}
+                  367 tests across 24 suites with{" "}
                   <code>asyncio_mode = "auto"</code>, temporary workspaces, and{" "}
                   <code>line-length = 88</code> formatting.
                 </td>
@@ -127,10 +126,10 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
       </section>
 
       <section className="content-section">
-        <h2 className="section-heading first">Roadmap: Stage 0 to Stage 10</h2>
+        <h2 className="section-heading first">Roadmap: Stage 0 to Stage 11</h2>
         <p>
-          The latest updates expand the tool registry and terminal controls.
-          Stage 10 will cover configuration and logging.
+          Stage 10 makes run settings, retries and cost estimates visible.
+          Stage 11 will explore hooks and skills.
         </p>
 
         <div className="table-wrap">
@@ -171,13 +170,13 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
 
         <p className="section-link-row">
           <a
-            href="#/deep-dives/context-budget"
+            href="#/deep-dives/diagnosing-a-run"
             onClick={(e) => {
               e.preventDefault();
-              onNavigate("#/deep-dives/context-budget");
+              onNavigate("#/deep-dives/diagnosing-a-run");
             }}
           >
-            Read Deep Dive 12 on context budgets and compaction
+            Read Deep Dive 13 on diagnosing slow runs
           </a>
         </p>
       </section>

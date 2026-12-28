@@ -6,11 +6,12 @@ import sys
 from collections.abc import Mapping
 from functools import partial
 from pathlib import Path
-from typing import Annotated, cast
+from typing import Annotated, Any
 
 import typer
 from dotenv import load_dotenv
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
+from rich.text import Text
 
 from harness.agent import Agent, AgentConfig, AgentState, ExecutionBudget
 from harness.cli.commands import VALID_PERMISSION_MODES
@@ -22,9 +23,12 @@ from harness.cli.headless import (
 from harness.cli.render import TerminalRenderer
 from harness.cli.sessions import Conversation, select
 from harness.cli.tui import HarnessTUI
+from harness.config import ProviderEndpointConfig, load_config
 from harness.context import project_instructions
-from harness.permissions import PermissionMode, PermissionPolicy
+from harness.observability import configure_logging
+from harness.permissions import PermissionPolicy
 from harness.provider import ProviderConfig, create_default_registry
+from harness.provider.base import ContextWindowProbe
 from harness.runtime import LocalRuntime
 from harness.session import JsonlSessionStore, SessionError
 from harness.tools import ToolRegistry, register_builtin_tools
@@ -113,15 +117,64 @@ def resolve_provider_and_model(
     return provider_name, model_id, api_key
 
 
+def _resolve_request_timeout(
+    provider_name: str,
+    timeout_arg: float | None,
+    env: Mapping[str, str],
+) -> float | None:
+    if timeout_arg is not None:
+        return timeout_arg
+    env_keys = (
+        ("LLAMA_CPP_TIMEOUT", "PROVIDER_TIMEOUT")
+        if provider_name == "llama_cpp"
+        else ("PROVIDER_TIMEOUT",)
+    )
+    for key in env_keys:
+        raw = env.get(key, "").strip()
+        if not raw:
+            continue
+        try:
+            value = float(raw)
+        except ValueError as exc:
+            raise ValueError(f"{key} must be a positive number, got {raw!r}.") from exc
+        if value <= 0:
+            raise ValueError(f"{key} must be greater than 0, got {raw!r}.")
+        return value
+    return None
+
+
+_VALID_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR"})
+
+
 def _provider_config(
-    provider_name: str, api_key: str, env: Mapping[str, str]
+    provider_name: str,
+    api_key: str,
+    env: Mapping[str, str],
+    *,
+    timeout: float | None = None,
+    endpoint: ProviderEndpointConfig | None = None,
+    default_timeout: float | None = None,
 ) -> ProviderConfig:
     base_url_env = _BASE_URL_ENV.get(provider_name)
-    base_url = env.get(base_url_env, "").strip() if base_url_env else ""
+    base_url = (env.get(base_url_env, "").strip() if base_url_env else "") or (
+        endpoint.base_url if endpoint is not None else None
+    )
+    resolved_timeout = _resolve_request_timeout(provider_name, timeout, env)
+    if resolved_timeout is None and endpoint is not None:
+        resolved_timeout = endpoint.timeout
+    if resolved_timeout is None:
+        resolved_timeout = default_timeout
+    extra_headers = (
+        dict(endpoint.extra_headers)
+        if endpoint is not None and endpoint.extra_headers
+        else {}
+    )
     return ProviderConfig(
         provider=provider_name,
         api_key=SecretStr(api_key),
         base_url=base_url or None,
+        timeout=resolved_timeout,
+        extra_headers=extra_headers,
     )
 
 
@@ -200,10 +253,52 @@ def cli(
             help="Override the model context window in tokens.",
         ),
     ] = None,
+    compact_threshold: Annotated[
+        float | None,
+        typer.Option(
+            "--compact-threshold",
+            help="Auto-compaction trigger ratio of input budget (0 < value < 1).",
+        ),
+    ] = None,
+    compact_target: Annotated[
+        float | None,
+        typer.Option(
+            "--compact-target",
+            help="Target input budget ratio retained after compaction (0 < value < compact-threshold).",
+        ),
+    ] = None,
     max_output_tokens: Annotated[
         int | None,
         typer.Option(
             "--max-output-tokens", min=1, help="Reserve tokens for each response."
+        ),
+    ] = None,
+    request_timeout: Annotated[
+        float | None,
+        typer.Option(
+            "--request-timeout",
+            help="HTTP timeout in seconds per model request (defaults to 300s for llama_cpp, 60s otherwise).",
+        ),
+    ] = None,
+    config: Annotated[
+        Path | None,
+        typer.Option(
+            "--config",
+            help="Path to user configuration TOML file.",
+        ),
+    ] = None,
+    log_level: Annotated[
+        str | None,
+        typer.Option(
+            "--log-level",
+            help="Structured log level: DEBUG, INFO, WARNING, or ERROR.",
+        ),
+    ] = None,
+    log_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--log-file",
+            help="Write structured JSONL logs to this file.",
         ),
     ] = None,
     max_turns: Annotated[
@@ -248,25 +343,123 @@ def cli(
         renderer.render_error(f"Invalid --output {output!r}. Choose 'text' or 'jsonl'.")
         raise typer.Exit(code=EXIT_ERROR)
 
-    raw_mode = (
-        (permission_mode or os.environ.get("PERMISSION_MODE") or "workspace")
-        .strip()
-        .lower()
-    )
-    if raw_mode not in VALID_PERMISSION_MODES:
+    if config is not None and not config.expanduser().is_file():
+        renderer.render_error(f"Configuration file not found: {config}")
+        raise typer.Exit(code=EXIT_ERROR)
+
+    if permission_mode is not None:
+        raw_perm = permission_mode.strip().lower()
+        if raw_perm not in VALID_PERMISSION_MODES:
+            renderer.render_error(
+                f"Invalid permission mode {raw_perm!r}. "
+                f"Choose from: {', '.join(sorted(VALID_PERMISSION_MODES))}"
+            )
+            raise typer.Exit(code=EXIT_ERROR)
+        permission_mode = raw_perm
+
+    if log_level is not None:
+        norm_level = log_level.strip().upper()
+        if norm_level not in _VALID_LOG_LEVELS:
+            renderer.render_error(
+                f"Invalid --log-level {log_level!r}. "
+                f"Choose from: {', '.join(sorted(_VALID_LOG_LEVELS))}"
+            )
+            raise typer.Exit(code=EXIT_ERROR)
+        log_level = norm_level
+
+    if compact_threshold is not None and not (0.0 < compact_threshold < 1.0):
         renderer.render_error(
-            f"Invalid permission mode {raw_mode!r}. "
-            f"Choose from: {', '.join(sorted(VALID_PERMISSION_MODES))}"
+            f"Invalid --compact-threshold {compact_threshold!r}. Must be between 0 and 1."
         )
         raise typer.Exit(code=EXIT_ERROR)
-    mode = cast(PermissionMode, raw_mode)
+    if compact_target is not None and not (0.0 < compact_target < 1.0):
+        renderer.render_error(
+            f"Invalid --compact-target {compact_target!r}. Must be between 0 and 1."
+        )
+        raise typer.Exit(code=EXIT_ERROR)
+    if request_timeout is not None and request_timeout <= 0:
+        renderer.render_error(
+            f"Invalid --request-timeout {request_timeout!r}. Must be greater than 0."
+        )
+        raise typer.Exit(code=EXIT_ERROR)
 
     workspace_path = (workspace or Path.cwd()).resolve()
+
+    cli_overrides: dict[str, Any] = {}
+    defaults_override: dict[str, Any] = {}
+    if provider is not None:
+        defaults_override["provider"] = provider
+    if model is not None:
+        defaults_override["model"] = model
+    if system is not None:
+        defaults_override["system"] = system
+    if request_timeout is not None:
+        defaults_override["request_timeout"] = request_timeout
+    if defaults_override:
+        cli_overrides["defaults"] = defaults_override
+
+    context_override: dict[str, Any] = {}
+    if context_window is not None:
+        context_override["context_window"] = context_window
+    if max_output_tokens is not None:
+        context_override["max_output_tokens"] = max_output_tokens
+    if compact_threshold is not None:
+        context_override["compact_threshold"] = compact_threshold
+    if compact_target is not None:
+        context_override["compact_target"] = compact_target
+    if context_override:
+        cli_overrides["context"] = context_override
+
+    budget_override: dict[str, Any] = {}
+    if max_turns is not None:
+        budget_override["max_turns"] = max_turns
+    if max_tool_calls is not None:
+        budget_override["max_tool_calls"] = max_tool_calls
+    if max_duration is not None:
+        budget_override["max_duration_seconds"] = max_duration
+    if max_total_tokens is not None:
+        budget_override["max_total_tokens"] = max_total_tokens
+    if budget_override:
+        cli_overrides["budget"] = budget_override
+
+    if permission_mode is not None:
+        cli_overrides["permissions"] = {"mode": permission_mode}
+
+    logging_override: dict[str, Any] = {}
+    if log_level is not None:
+        logging_override["level"] = log_level
+    if log_file is not None:
+        logging_override["file"] = str(log_file)
+    if logging_override:
+        cli_overrides["logging"] = logging_override
+
+    try:
+        loaded = load_config(
+            workspace=workspace_path,
+            user_config_path=config.expanduser() if config is not None else None,
+            env=os.environ,
+            cli_overrides=cli_overrides,
+        )
+    except (ValueError, OSError, ValidationError) as exc:
+        renderer.render_error(f"Configuration error: {exc}")
+        raise typer.Exit(code=EXIT_ERROR) from exc
+
+    cfg = loaded.config
+    mode = cfg.permissions.mode
+    tool_overrides = dict(cfg.permissions.tool_overrides)
+    resolved_system = cfg.defaults.system
+    resolved_context_window = cfg.context.context_window
+    resolved_compact_threshold = cfg.context.compact_threshold
+    resolved_compact_target = cfg.context.compact_target
+    resolved_max_output_tokens = cfg.context.max_output_tokens
+
+    sessions_dir = Path(cfg.sessions.dir) if cfg.sessions.dir else None
     store = JsonlSessionStore.for_workspace(
         workspace_path,
         secrets=tuple(
             os.environ.get(name, "").strip() for name in _API_KEY_ENV.values()
         ),
+        base_dir=sessions_dir,
     )
     try:
         if continue_session and session is not None:
@@ -281,14 +474,25 @@ def cli(
         conversation = Conversation(store, workspace_path, tree)
         state = tree.resume() if tree else AgentState()
         saved = conversation.model
-        if saved and not model:
-            model = saved.model
-            provider = provider or saved.provider
-        elif saved and model and not provider and "/" not in model:
-            provider = saved.provider
+        effective_model = model
+        effective_provider = provider
+        if saved and not effective_model:
+            effective_model = saved.model
+            effective_provider = effective_provider or saved.provider
+        elif (
+            saved
+            and effective_model
+            and not effective_provider
+            and "/" not in effective_model
+        ):
+            effective_provider = saved.provider
+        if effective_model is None:
+            effective_model = cfg.defaults.model
+        if effective_provider is None:
+            effective_provider = cfg.defaults.provider
         provider_name, model_id, api_key = resolve_provider_and_model(
-            model_arg=model,
-            provider_arg=provider,
+            model_arg=effective_model,
+            provider_arg=effective_provider,
             env=os.environ,
         )
     except (ValueError, OSError) as exc:
@@ -305,7 +509,14 @@ def cli(
     registry = create_default_registry()
     try:
         model_provider = registry.create(
-            _provider_config(provider_name, api_key, os.environ)
+            _provider_config(
+                provider_name,
+                api_key,
+                os.environ,
+                timeout=request_timeout,
+                endpoint=cfg.providers.get(provider_name),
+                default_timeout=cfg.defaults.request_timeout,
+            )
         )
     except ValueError as exc:
         renderer.render_error(str(exc))
@@ -324,23 +535,45 @@ def cli(
         if piped:
             headless_prompt = piped
 
+    # Configure structured logging: NEVER write to stderr in interactive TUI mode.
+    configure_logging(
+        level=cfg.logging.level,
+        log_file=cfg.logging.file,
+        stderr=cfg.logging.stderr and headless_prompt is not None,
+        secrets=store.secrets,
+    )
+
     if headless_prompt is not None:
+        for warning in loaded.warnings:
+            renderer.err_console.print(Text(f"  warning: {warning}", style="status.warn"))
 
         async def _run_once() -> int:
-            policy = PermissionPolicy(mode=mode, approval_handler=None)
+            policy = PermissionPolicy(
+                mode=mode,
+                tool_overrides=tool_overrides,
+                approval_handler=None,
+            )
             agent = Agent(
                 provider=model_provider,
                 config=AgentConfig(
                     model=model_id,
-                    system=system,
+                    system=resolved_system,
                     project_instructions=instructions,
-                    context_window=context_window,
-                    max_tokens=max_output_tokens,
+                    context_window=resolved_context_window,
+                    model_windows=dict(cfg.context.model_windows),
+                    compact_threshold=resolved_compact_threshold,
+                    compact_target=resolved_compact_target,
+                    max_tokens=resolved_max_output_tokens,
+                    max_provider_retries=cfg.retry.max_retries,
+                    retry_base_delay=cfg.retry.base_delay,
+                    max_retry_delay_seconds=cfg.retry.max_delay,
+                    retry_jitter=cfg.retry.jitter,
                     budget=ExecutionBudget(
-                        max_turns=max_turns,
-                        max_tool_calls=max_tool_calls,
-                        max_duration_seconds=max_duration,
-                        max_total_tokens=max_total_tokens,
+                        max_turns=cfg.budget.max_turns,
+                        max_tool_calls=cfg.budget.max_tool_calls,
+                        max_duration_seconds=cfg.budget.max_duration_seconds,
+                        max_total_tokens=cfg.budget.max_total_tokens,
+                        max_tool_output_chars=cfg.budget.max_tool_output_chars,
                     ),
                 ),
                 tools=tools,
@@ -348,6 +581,10 @@ def cli(
             )
             conversation.prepare(state, provider_name, model_id)
             async with model_provider:
+                if resolved_context_window is None and isinstance(
+                    model_provider, ContextWindowProbe
+                ):
+                    await model_provider.probe_context_window(model_id)
                 return await run_headless(
                     agent,
                     headless_prompt,
@@ -372,13 +609,29 @@ def cli(
             key = os.environ.get("OPENCODE_ZEN_SESSION_TOKEN", "").strip() or key
         if key or name in _KEYLESS_PROVIDERS:
             factories[name] = partial(
-                registry.create, _provider_config(name, key, os.environ)
+                registry.create,
+                _provider_config(
+                    name,
+                    key,
+                    os.environ,
+                    timeout=request_timeout,
+                    endpoint=cfg.providers.get(name),
+                    default_timeout=cfg.defaults.request_timeout,
+                ),
             )
     tui = HarnessTUI(
         provider_factories=factories,
         project=instructions,
-        context_window=context_window,
-        max_output_tokens=max_output_tokens,
+        context_window=resolved_context_window,
+        model_windows=cfg.context.model_windows,
+        compact_threshold=resolved_compact_threshold,
+        compact_target=resolved_compact_target,
+        max_output_tokens=resolved_max_output_tokens,
+        max_provider_retries=cfg.retry.max_retries,
+        retry_base_delay=cfg.retry.base_delay,
+        max_retry_delay_seconds=cfg.retry.max_delay,
+        retry_jitter=cfg.retry.jitter,
+        startup_warnings=loaded.warnings,
         conversation=conversation,
         state=state,
         history_secrets=store.secrets,
@@ -388,11 +641,13 @@ def cli(
         runtime=runtime,
         tools=tools,
         permission_mode=mode,
-        system=system,
-        max_turns=max_turns,
-        max_tool_calls=max_tool_calls,
-        max_duration_seconds=max_duration,
-        max_total_tokens=max_total_tokens,
+        tool_overrides=tool_overrides,
+        system=resolved_system,
+        max_turns=cfg.budget.max_turns,
+        max_tool_calls=cfg.budget.max_tool_calls,
+        max_duration_seconds=cfg.budget.max_duration_seconds,
+        max_total_tokens=cfg.budget.max_total_tokens,
+        max_tool_output_chars=cfg.budget.max_tool_output_chars,
     )
     tui.bind_interactive_tools()
     try:
