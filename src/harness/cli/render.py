@@ -31,6 +31,7 @@ from harness.cli.theme import (
     sanitize_terminal_text,
 )
 from harness.permissions import PermissionPolicy
+from harness.skills import SkillRegistry
 from harness.tools import AskUserArgs, ToolRegistry
 from harness.types import ToolCallBlock, Usage
 
@@ -351,6 +352,7 @@ class TerminalRenderer:
             ("/retry", "Resubmit the latest cancelled prompt"),
             ("/timing", "Inspect model, tool and approval timings"),
             ("/tools", "List available tools"),
+            ("/skill [name|off <name>|clear]", "List or activate Markdown skills"),
             ("/context", "Estimate input and reserved output tokens"),
             (
                 "/compact [llm]",
@@ -389,6 +391,32 @@ class TerminalRenderer:
 
         for spec in registry.to_specs():
             table.add_row(spec.name, spec.description)
+        self.console.print(table)
+
+    def render_skills(
+        self,
+        registry: SkillRegistry,
+        *,
+        active: frozenset[str] = frozenset(),
+    ) -> None:
+        skills = registry.list_skills()
+        if not skills:
+            self.render_info(
+                "No skills discovered. Add <name>/SKILL.md under skills/ or ~/.config/harness/skills/."
+            )
+            return
+        table = Table(
+            box=box.SIMPLE,
+            border_style="border",
+            header_style="accent",
+            show_edge=False,
+        )
+        table.add_column("Skill", style="primary", no_wrap=True)
+        table.add_column("Source", style="muted", no_wrap=True)
+        table.add_column("Description", style="secondary")
+        for skill in skills:
+            marker = "* " if skill.name.lower() in active else "  "
+            table.add_row(f"{marker}{skill.name}", skill.source, skill.description)
         self.console.print(table)
 
     def render_usage_summary(

@@ -4,10 +4,10 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, get_type_hints
 from uuid import uuid4
 
-from pydantic import BaseModel
+from pydantic import BaseModel, create_model
 
 from harness.types import ToolDetails, ToolSpec
 
@@ -118,3 +118,111 @@ class Tool:
 
         # 3. Normalize return value to str
         return _normalize_output(result)
+
+
+def _build_args_model_from_callable(
+    func: Callable[..., Any],
+    model_name: str,
+    *,
+    localns: dict[str, Any] | None = None,
+) -> tuple[type[BaseModel], bool]:
+    """Infer ``(args_model, takes_model_instance)`` from a Python callable."""
+    sig = inspect.signature(func)
+    try:
+        hints = get_type_hints(func, localns=localns)
+    except (NameError, TypeError, AttributeError):
+        hints = {}
+
+    params = list(sig.parameters.values())
+    if len(params) == 1:
+        first = params[0]
+        ann = hints.get(first.name, first.annotation)
+        if isinstance(ann, type) and issubclass(ann, BaseModel):
+            return ann, True
+
+    fields: dict[str, Any] = {}
+    for param in params:
+        if param.kind in (
+            inspect.Parameter.VAR_POSITIONAL,
+            inspect.Parameter.VAR_KEYWORD,
+        ):
+            raise TypeError(
+                f"@tool does not support *{param.name} or **{param.name} parameters; "
+                "use explicit typed parameters or a Pydantic BaseModel."
+            )
+        ann = hints.get(param.name, param.annotation)
+        if ann is inspect.Parameter.empty:
+            ann = Any
+        default = ... if param.default is inspect.Parameter.empty else param.default
+        fields[param.name] = (ann, default)
+
+    model = create_model(model_name, **fields)
+    return model, False
+
+
+def tool(
+    *,
+    name: str | None = None,
+    description: str | None = None,
+    args_model: type[BaseModel] | None = None,
+    timeout: float | None = None,
+    no_timeout: bool = False,
+) -> Callable[[Callable[..., Any]], Tool]:
+    """Decorator turning a sync or async Python function into a ``Tool``.
+
+    Supports both a single Pydantic ``BaseModel`` parameter and regular typed
+    keyword parameters (converted automatically into a Pydantic schema).
+    """
+
+    def _decorator(func: Callable[..., Any]) -> Tool:
+        tool_name = name or func.__name__
+        tool_desc = (description or inspect.getdoc(func) or tool_name).strip()
+
+        if args_model is not None:
+            resolved_model = args_model
+            takes_model = True
+        else:
+            caller_locals: dict[str, Any] | None = None
+            frame = inspect.currentframe()
+            try:
+                if frame is not None and frame.f_back is not None:
+                    caller_locals = dict(frame.f_back.f_locals)
+            finally:
+                del frame
+            resolved_model, takes_model = _build_args_model_from_callable(
+                func, f"{tool_name}_Args", localns=caller_locals
+            )
+
+        if takes_model:
+            handler: Callable[[Any], Any] = func
+        elif inspect.iscoroutinefunction(func):
+
+            async def _async_wrapper(validated: BaseModel) -> Any:
+                kwargs = {
+                    field_name: getattr(validated, field_name)
+                    for field_name in type(validated).model_fields
+                }
+                return await func(**kwargs)
+
+            handler = _async_wrapper
+        else:
+
+            def _sync_wrapper(validated: BaseModel) -> Any:
+                kwargs = {
+                    field_name: getattr(validated, field_name)
+                    for field_name in type(validated).model_fields
+                }
+                return func(**kwargs)
+
+            handler = _sync_wrapper
+
+        return Tool(
+            name=tool_name,
+            description=tool_desc,
+            args_model=resolved_model,
+            handler=handler,
+            timeout=timeout,
+            no_timeout=no_timeout,
+        )
+
+    return _decorator

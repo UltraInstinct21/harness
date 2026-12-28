@@ -16,6 +16,7 @@ from harness.cli.sessions import Conversation, resolve_id, select, tree_lines
 from harness.context import ContextBuilder, ContextError
 from harness.permissions import ApprovalHandler, PermissionMode, PermissionPolicy
 from harness.session import SessionError
+from harness.skills import LoadedSkill, SkillRegistry
 from harness.tools import ToolRegistry
 
 COMMAND_DESCRIPTIONS: dict[str, str] = {
@@ -36,6 +37,7 @@ COMMAND_DESCRIPTIONS: dict[str, str] = {
     "/timing": "Inspect response timings",
     "/retry": "Resubmit the latest cancelled prompt",
     "/tools": "List available tools",
+    "/skill": "List or activate a Markdown skill",
     "/context": "Estimate the active model input",
     "/compact": "Summarize older messages locally",
     "/usage": "Show session token usage",
@@ -75,6 +77,8 @@ class SessionContext:
     context_builder: Callable[[], ContextBuilder] | None = None
     available_providers: frozenset[str] = frozenset()
     recent_models: list[str] = field(default_factory=list)
+    skills: SkillRegistry | None = None
+    active_skills: dict[str, LoadedSkill] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.model_id and self.model_id not in self.recent_models:
@@ -87,6 +91,11 @@ class SessionContext:
                 candidates.append(item)
         return candidates
 
+    def skill_candidates(self) -> list[str]:
+        if self.skills is None:
+            return []
+        return [s.name for s in self.skills.list_skills()]
+
 
 class SlashCommandCompleter(Completer):
     """Context-aware completer for slash commands and their arguments."""
@@ -95,8 +104,10 @@ class SlashCommandCompleter(Completer):
         self,
         *,
         model_candidates: Callable[[], list[str]] | None = None,
+        skill_candidates: Callable[[], list[str]] | None = None,
     ) -> None:
         self._model_candidates = model_candidates
+        self._skill_candidates = skill_candidates
 
     def get_completions(
         self,
@@ -152,6 +163,18 @@ class SlashCommandCompleter(Completer):
                         display=candidate,
                         display_meta="model",
                     )
+            return
+
+        if cmd == "/skill" and self._skill_candidates is not None:
+            lowered = arg.lower()
+            for candidate in (*self._skill_candidates(), "clear"):
+                if candidate.lower().startswith(lowered):
+                    yield Completion(
+                        text=candidate,
+                        start_position=-len(arg),
+                        display=candidate,
+                        display_meta="skill" if candidate != "clear" else "deactivate all",
+                    )
 
 
 class SlashAutoSuggest(AutoSuggest):
@@ -161,8 +184,10 @@ class SlashAutoSuggest(AutoSuggest):
         self,
         *,
         model_candidates: Callable[[], list[str]] | None = None,
+        skill_candidates: Callable[[], list[str]] | None = None,
     ) -> None:
         self._model_candidates = model_candidates
+        self._skill_candidates = skill_candidates
 
     def get_suggestion(
         self,
@@ -178,7 +203,7 @@ class SlashAutoSuggest(AutoSuggest):
             for cmd in SLASH_COMMANDS:
                 if cmd.startswith(lowered) and cmd != lowered:
                     suffix = cmd[len(text) :]
-                    if cmd in ("/permissions", "/model"):
+                    if cmd in ("/permissions", "/model", "/skill"):
                         suffix += " "
                     return Suggestion(suffix)
             return None
@@ -202,6 +227,16 @@ class SlashAutoSuggest(AutoSuggest):
             )
             lowered = arg.lower()
             for candidate in candidates:
+                if (
+                    candidate.lower().startswith(lowered)
+                    and candidate.lower() != lowered
+                ):
+                    return Suggestion(candidate[len(arg) :])
+            return None
+
+        if cmd == "/skill" and self._skill_candidates is not None:
+            lowered = arg.lower()
+            for candidate in self._skill_candidates():
                 if (
                     candidate.lower().startswith(lowered)
                     and candidate.lower() != lowered
@@ -253,6 +288,7 @@ def handle_slash_command(
                 ctx.conversation.store, Path(ctx.conversation.workspace)
             )
         ctx.state = AgentState()
+        ctx.active_skills.clear()
         ctx.policy = PermissionPolicy(
             mode=ctx.policy.mode,
             tool_overrides=ctx.policy.tool_overrides,
@@ -263,6 +299,42 @@ def handle_slash_command(
 
     if cmd == "/tools":
         renderer.render_tools(ctx.tools)
+        return True
+
+    if cmd in ("/skill", "/skills"):
+        registry = ctx.skills
+        if registry is None:
+            renderer.render_info("No skills registry configured.")
+            return True
+        if not arg or arg.lower() == "list":
+            renderer.render_skills(registry, active=frozenset(ctx.active_skills))
+            return True
+        if arg.lower() == "clear":
+            count = len(ctx.active_skills)
+            ctx.active_skills.clear()
+            renderer.render_info(
+                f"Deactivated {count} skill(s)." if count else "No active skills."
+            )
+            return True
+        if arg.lower().startswith("off "):
+            target = arg[4:].strip().lower()
+            removed = ctx.active_skills.pop(target, None)
+            if removed is None:
+                renderer.render_error(f"Skill {target!r} is not currently active.")
+            else:
+                renderer.render_info(f"Deactivated skill '{removed.metadata.name}'.")
+            return True
+        try:
+            loaded = registry.load(arg)
+        except (KeyError, ValueError, OSError) as exc:
+            renderer.render_error(str(exc))
+            return True
+        ctx.active_skills[loaded.metadata.name.lower()] = loaded
+        trunc_note = " (truncated)" if loaded.truncated else ""
+        renderer.render_info(
+            f"Activated skill '{loaded.metadata.name}' "
+            f"({loaded.metadata.source}, {len(loaded.instructions)} chars{trunc_note})."
+        )
         return True
 
     if cmd in ("/context", "/compact"):

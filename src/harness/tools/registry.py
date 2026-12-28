@@ -64,6 +64,9 @@ class ToolRegistry:
     def get(self, name: str) -> Tool | None:
         return self._tools.get(name)
 
+    def unregister(self, name: str) -> bool:
+        return self._tools.pop(name, None) is not None
+
     def list_tools(self) -> list[str]:
         return sorted(self._tools.keys())
 

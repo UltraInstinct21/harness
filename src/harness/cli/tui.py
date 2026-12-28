@@ -108,6 +108,7 @@ from harness.cli.tui_transcript import (
     make_render_block,
 )
 from harness.context import ContextBuilder, ContextError, ContextUsage
+from harness.hooks import HookRegistry
 from harness.permissions import (
     ApprovalOutcome,
     PermissionMode,
@@ -120,6 +121,7 @@ from harness.runtime import LocalRuntime
 from harness.runtime.base import reviewed_write
 from harness.session import SessionError
 from harness.session.redaction import redact_text
+from harness.skills import LoadedSkill, SkillRegistry
 from harness.tools import (
     AskUserArgs,
     ToolRegistry,
@@ -230,6 +232,9 @@ class HarnessTUI:
         max_retry_delay_seconds: float = 10.0,
         retry_jitter: bool = True,
         startup_warnings: tuple[str, ...] = (),
+        hooks: HookRegistry | None = None,
+        skills: SkillRegistry | None = None,
+        active_skills: Mapping[str, LoadedSkill] | None = None,
         history_secrets: tuple[str, ...] = (),
         provider_factories: Mapping[str, Callable[[], ModelProvider]] | None = None,
         max_transcript_lines: int = MAX_TRANSCRIPT_LINES,
@@ -256,6 +261,7 @@ class HarnessTUI:
         self._max_retry_delay_seconds = max_retry_delay_seconds
         self._retry_jitter = retry_jitter
         self._tool_overrides = dict(tool_overrides or {})
+        self._hooks = hooks if hooks is not None else HookRegistry()
 
         self._ctx = SessionContext(
             provider_name=provider_name,
@@ -271,6 +277,8 @@ class HarnessTUI:
             ),
             tools=tools,
             approval_handler=self._request_approval,
+            skills=skills,
+            active_skills=dict(active_skills or {}),
         )
 
         self._scroll = ScrollState()
@@ -314,9 +322,13 @@ class HarnessTUI:
         self._input_buffer = Buffer(
             history=_load_history(history_secrets),
             completer=SlashCommandCompleter(
-                model_candidates=self._ctx.model_candidates
+                model_candidates=self._ctx.model_candidates,
+                skill_candidates=self._ctx.skill_candidates,
             ),
-            auto_suggest=SlashAutoSuggest(model_candidates=self._ctx.model_candidates),
+            auto_suggest=SlashAutoSuggest(
+                model_candidates=self._ctx.model_candidates,
+                skill_candidates=self._ctx.skill_candidates,
+            ),
             complete_while_typing=True,
             multiline=True,
         )
@@ -1326,6 +1338,9 @@ class HarnessTUI:
             model=self._ctx.model_id,
             system=self._system,
             project_instructions=self._project,
+            skill_instructions=tuple(
+                s.render_prompt_block() for s in self._ctx.active_skills.values()
+            ),
             context_window=self._window,
             model_windows=self._model_windows,
             compact_threshold=self._compact_threshold,
@@ -1398,6 +1413,7 @@ class HarnessTUI:
             config=self._config(),
             tools=self._ctx.tools,
             permission_policy=self._ctx.policy,
+            hooks=self._hooks,
         )
         self._activity.start("thinking")
         self._start_spinner()

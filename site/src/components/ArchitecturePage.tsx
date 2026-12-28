@@ -115,7 +115,7 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
                 <td className="cell-primary">Quality &amp; Tests</td>
                 <td className="mono">pytest, ruff</td>
                 <td>
-                  367 tests across 24 suites with{" "}
+                  377 tests across 25 suites with{" "}
                   <code>asyncio_mode = "auto"</code>, temporary workspaces, and{" "}
                   <code>line-length = 88</code> formatting.
                 </td>
@@ -126,10 +126,10 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
       </section>
 
       <section className="content-section">
-        <h2 className="section-heading first">Roadmap: Stage 0 to Stage 11</h2>
+        <h2 className="section-heading first">Roadmap: Stage 0 to Stage 12</h2>
         <p>
-          Stage 10 makes run settings, retries and cost estimates visible.
-          Stage 11 will explore hooks and skills.
+          Stage 11 adds hooks, tools and skills inside the harness. Stage 12
+          will explore external tools through MCP.
         </p>
 
         <div className="table-wrap">
@@ -170,13 +170,13 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
 
         <p className="section-link-row">
           <a
-            href="#/deep-dives/diagnosing-a-run"
+            href="#/deep-dives/extension-boundaries"
             onClick={(e) => {
               e.preventDefault();
-              onNavigate("#/deep-dives/diagnosing-a-run");
+              onNavigate("#/deep-dives/extension-boundaries");
             }}
           >
-            Read Deep Dive 13 on diagnosing slow runs
+            Read Deep Dive 14 on hook failures and extension trust
           </a>
         </p>
       </section>

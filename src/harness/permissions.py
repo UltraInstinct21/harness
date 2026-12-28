@@ -23,7 +23,7 @@ ApprovalHandler = Callable[
 ]
 
 DEFAULT_READ_ONLY_TOOLS: frozenset[str] = frozenset(
-    {"read_file", "list_dir", "glob", "grep", "todo_write", "ask_user"}
+    {"read_file", "list_dir", "glob", "grep", "todo_write", "ask_user", "load_skill"}
 )
 DEFAULT_WORKSPACE_WRITE_TOOLS: frozenset[str] = frozenset(
     {"write_file", "edit_file", "delete_file", "move_file"}

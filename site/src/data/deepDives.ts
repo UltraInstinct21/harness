@@ -497,7 +497,7 @@ assert raw_stream.closed is True`,
       },
       {
         id: "coverage-inventory",
-        heading: "Scaling from 27 Stage 2 tests to 367 tests across 24 suites",
+        heading: "Scaling from 27 Stage 2 tests to 377 tests across 25 suites",
         paragraphs: [
           "Use uv run pytest --collect-only -q to inspect the suite inventory. To run a single behavior in isolation, try uv run pytest tests/test_workflow_tools.py -q.",
         ],
@@ -584,6 +584,7 @@ assert raw_stream.closed is True`,
               "7 tests",
               "read_only, workspace, ask (with async handler and session approval), headless non-blocking denial, unrestricted + tool_overrides, and ToolRegistry enforcement without invoking denied tools.",
             ],
+            ["tests/test_stage11.py", "10 tests", "Hook order and failures, permission checks, custom tools, skill discovery and trusted extension cleanup."],
             ["tests/test_stage10.py", "17 tests", "Configuration precedence, project restrictions, retry boundaries, logging, cost estimates and CLI wiring."],
             ["tests/test_tui_review.py", "21 tests", "Live checklists, tool review, diffs and response timing."],
             ["tests/test_tui_improvements.py", "12 tests", "Terminal rendering, interaction and keybindings."],
@@ -1530,6 +1531,109 @@ print(f"Estimated Claude Sonnet 4 cost: \${estimate_cost_usd('anthropic/claude-s
           title: "Elapsed time includes human decisions",
           body: "Model average uses completion tokens divided by successful model request time, including initial latency. A long approval wait affects elapsed time without reducing that rate. Harness hides the rate when completion usage is incomplete.",
         },
+      },
+    ],
+  },
+  {
+    id: "extension-boundaries",
+    title: "What should happen when a hook fails?",
+    subtitle: "Follow a tool request from a typed Python function through interception, authorization and cleanup.",
+    readingTime: "4 min read",
+    sourceFiles: ["src/harness/hooks.py", "src/harness/skills.py", "src/harness/extensions.py", "tests/test_stage11.py"],
+    lead: "A broken timing callback should leave a test run alone. A broken check that protects generated files should stop the edit. The right response depends on what the callback controls.",
+    sections: [
+      {
+        id: "hook-order",
+        heading: "Find the last point where the action can stop",
+        paragraphs: [
+          "HookRegistry runs callbacks by priority, breaking ties in registration order. A modification becomes the input to the next callback. A rejection stops the chain. After execution, changing the returned text cannot reverse a write.",
+        ],
+        table: {
+          headers: ["Lifecycle event", "Purpose", "On callback error"],
+          rows: [
+            ["run_started, run_completed", "Observe entry and exit, including failure and cancellation.", "Log and continue."],
+            ["before_context_compaction", "Decide whether to summarize older messages.", "Skip compaction."],
+            ["after_context_compaction", "Inspect how many messages were covered.", "Log and continue."],
+            ["before_model_request", "Inspect, change or reject the request.", "Reject the turn."],
+            ["after_model_response", "Observe the accumulated answer.", "Log and continue."],
+            ["before_tool_execution", "Check or rewrite the proposed call.", "Reject the call."],
+            ["after_tool_execution", "Transform the result before history records it.", "Continue with the current result."],
+          ],
+        },
+        callout: {
+          kind: "trap",
+          title: "A result filter can fail",
+          body: "If a callback that scrubs tool output raises an exception, the original data may still enter history. Keep secrets out of tool results at the source.",
+        },
+      },
+      {
+        id: "local-tool",
+        heading: "Run a typed tool without contacting a model",
+        paragraphs: [
+          "Run this with uv run python from the repository root. The decorator derives the schema for x. The policy explicitly allows only the custom double tool as an override. The scripted provider supplies a fixed final answer, so watch the hook output to see the request.",
+          "Change HookDecision.allow() to HookDecision.reject('Blocked for this test') and inspect tool_execution_completed events. The scripted answer remains fixed even when the tool fails. This is why tests should check the actual result.",
+        ],
+        code: { title: "A scripted tool request", language: "python", code: `import asyncio
+from harness import Agent, AgentConfig, HookContext, HookDecision, HookRegistry, PermissionPolicy, tool
+from harness.types import (
+    MessageEndEvent,
+    ModelRequest,
+    TextDeltaEvent,
+    ToolCallDeltaEvent,
+    ToolCallEndEvent,
+    ToolCallStartEvent,
+)
+
+class ScriptedProvider:
+    name = "demo"
+    def __init__(self):
+        self.turn = 0
+    async def stream(self, request: ModelRequest):
+        self.turn += 1
+        if self.turn == 1:
+            yield ToolCallStartEvent(id="c1", name="double")
+            yield ToolCallDeltaEvent(id="c1", arguments_delta='{"x": 21}')
+            yield ToolCallEndEvent(id="c1")
+            yield MessageEndEvent(finish_reason="tool_use")
+        else:
+            yield TextDeltaEvent(text="The answer is 42.")
+            yield MessageEndEvent(finish_reason="stop")
+
+@tool(description="Double an integer")
+def double(x: int) -> str:
+    return str(x * 2)
+
+hooks = HookRegistry()
+
+@hooks.on("before_tool_execution")
+def audit_tool(ctx: HookContext) -> HookDecision:
+    print(f"[hook] about to run tool: {ctx.payload.name}({ctx.payload.arguments})")
+    return HookDecision.allow()
+
+async def main() -> None:
+    agent = Agent(
+        ScriptedProvider(),
+        AgentConfig(model="demo"),
+        permission_policy=PermissionPolicy(tool_overrides={"double": "allow"}),
+        hooks=hooks,
+    )
+    agent.register_tool(double)
+    async for event in agent.run("Double 21"):
+        if event.type == "tool_execution_completed":
+            print("Tool result:", event.result.content)
+        if event.type == "run_completed" and event.final_message:
+            print(event.final_message.text)
+
+asyncio.run(main())` },
+      },
+      {
+        id: "skill-trust",
+        heading: "Choose who gets to run code",
+        paragraphs: [
+          "The skill catalog puts names and descriptions in the load_skill tool definition. The model can request a body when relevant. Explicitly active skills enter the request as user-level guidance, which uses space on every turn.",
+          "A trusted Python extension can register tools, hooks and skills. Its register function runs synchronously when imported and can arrange synchronous or asynchronous cleanup. Shutdown runs those callbacks in reverse order so dependent resources close first.",
+          "Workspace TOML cannot enable executable extensions. Review the Python module before enabling it in user configuration. The tool permission policy governs registered calls, while the extension itself runs with process privileges.",
+        ],
       },
     ],
   },

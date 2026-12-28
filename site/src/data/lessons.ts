@@ -2,7 +2,7 @@ export const units = [
   { name: "How does a model reply?", start: 0, end: 2 },
   { name: "How do we make replies reliable?", start: 2, end: 6 },
   { name: "How does chat become an agent?", start: 6, end: 9 },
-  { name: "How do we pick up tomorrow?", start: 9, end: 13 },
+  { name: "How do we pick up tomorrow?", start: 9, end: 14 },
 ];
 
 interface Lesson {
@@ -288,7 +288,27 @@ export const lessons: Lesson[] = [
     answer:
       "The edit still needs approval. The project cannot loosen ask, and the flag overrides only the turn limit. The run gets three turns. In headless mode a call needing approval is denied.",
     bridge:
-      "The same test can now run under a shared project policy with an inspectable record of each attempt. What if the team wants to run a formatter after every approved edit? Stage 11 will explore hooks and skills.",
+      "The same test can now run under a shared project policy with an inspectable record of each attempt. What if our team wants to protect generated files from edits? Where can we put that rule so every interface sees it?",
+  },
+  {
+    id: "chapter-13-hooks-and-skills",
+    title: "Can a project rule stop an edit?",
+    opening:
+      "Our add function now lives in generated/maths.py. The one-line fix would pass the test, then disappear the next time we regenerate the file. We want the agent to edit the source template instead.",
+    predict:
+      "The model requests the same edit each time. Try each hook decision, then switch to read-only mode. Can an allow decision make the file writable?",
+    heading: "Check the proposed action before it runs",
+    why: "A Markdown skill can tell the model where the template lives. That helps it choose a better file, but the model may still request the wrong edit. A hook is a callback the harness runs at a defined point in the loop. A before_tool_execution hook can inspect the proposed path and reject the call with a reason.",
+    change:
+      "A rejection becomes an error result linked to the original call ID. The model can use that feedback to find the template. If the hook allows or changes the request, the registry still applies the permission policy to the resulting call.",
+    excerpts: [[0, 1, 12]],
+    tradeoff:
+      "Keep instructions in a skill, expose a new action as a typed tool, and use a hook when the program must make a decision at a particular moment. A Python extension can register all three, so enable only modules you trust to run with your account’s privileges.",
+    check: "If the hook that protects generated files crashes, does the edit go through?",
+    answer:
+      "No. A failing pre-execution check rejects the call. An observer that only records the outcome can fail without interrupting the run. A failure after a tool runs cannot undo the edit.",
+    bridge:
+      "We can now add a rule without changing the agent loop. What if the team’s tools live in a separate process? Stage 12 will explore how an MCP client can discover and call them.",
   },
 ];
 

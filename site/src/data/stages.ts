@@ -6785,7 +6785,7 @@ async def test_tui_context_and_llm(tmp_path, monkeypatch):
   },
   {
     id: "chapter-12-config-and-observability",
-    chapterNumber: "Part 12 (Current)",
+    chapterNumber: "Part 12",
     title: "Configuration, retries, logging and usage accounting",
     tagline: "Trace an agent run from the settings that controlled it to the usage it recorded.",
     testCount: 367,
@@ -7672,6 +7672,1069 @@ class UsageReport:
     turns: int
     tool_calls: int
     message_count: int`,
+      },
+    ],
+  },
+  {
+    id: "chapter-13-hooks-and-skills",
+    chapterNumber: "Part 13 (Current)",
+    title: "Lifecycle hooks, custom tools and Markdown skills",
+    tagline: "Extend one agent loop across multiple projects.",
+    testCount: 377,
+    goal: "Separate model guidance, executable actions and policy checks.",
+    summary: "Stage 11 exposes eight lifecycle events and a typed tool decorator. The CLI discovers skills at startup and loads Python extensions only from trusted user configuration.",
+    whatWasBuilt: [
+      "HookRegistry orders callbacks by priority and registration order.",
+      "The tool decorator derives an argument schema from typed parameters. Agent.register_tool adds the action to the registry.",
+      "SkillRegistry discovers descriptions and loads Markdown on demand. ExtensionManager closes registered resources in reverse order.",
+    ],
+    keyLearnings: [
+      { title: "Preserve permissions", detail: "After a hook rewrites a call, the registry still checks the resulting tool." },
+      { title: "Keep context small", detail: "A catalog helps the model choose instructions. Activated skill bodies count toward the input budget." },
+    ],
+    limitationsAtStage: [
+      "The loader bounds each SKILL.md read to 16,384 bytes. Check the truncation marker on long instructions.",
+      "Python callbacks run inside the process and can access its environment and files.",
+    ],
+    bridgeToNext: "Stage 12 explores external tools through MCP.",
+    relatedDeepDive: { id: "extension-boundaries", label: "What should happen when a hook fails?" },
+    files: [
+      {
+        path: "src/harness/agent/loop.py (excerpt)",
+        language: "python",
+        change: "modified",
+        summary: "A rejected call becomes a result. Other calls pass through the registry.",
+        code: `if tool_decision.action == "reject":
+    result = ToolResultBlock(
+        tool_call_id=active_call.id,
+        content=tool_decision.reason,
+        is_error=True,
+    )
+else:
+    result = await self._tools.execute(
+        active_call,
+        default_timeout=self._config.tool_timeout,
+        permission_policy=self._permission_policy,
+    )`,
+      },
+      {
+        path: "src/harness/hooks.py",
+        language: "python",
+        change: "added",
+        summary: "Ordered observers, interceptors and transformations.",
+        code: `"""Lifecycle hooks for observing, transforming, and guarding agent execution."""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import logging
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any, Literal, TypeVar
+
+_logger = logging.getLogger("harness.hooks")
+
+HookEvent = Literal[
+    "run_started",
+    "run_completed",
+    "before_model_request",
+    "after_model_response",
+    "before_tool_execution",
+    "after_tool_execution",
+    "before_context_compaction",
+    "after_context_compaction",
+]
+
+VALID_HOOK_EVENTS: frozenset[str] = frozenset(
+    {
+        "run_started",
+        "run_completed",
+        "before_model_request",
+        "after_model_response",
+        "before_tool_execution",
+        "after_tool_execution",
+        "before_context_compaction",
+        "after_context_compaction",
+    }
+)
+
+T = TypeVar("T")
+
+
+@dataclass(frozen=True, slots=True)
+class HookDecision:
+    """Result returned by an intercepting or transforming hook."""
+
+    action: Literal["allow", "modify", "reject"] = "allow"
+    value: Any = None
+    reason: str = ""
+
+    @classmethod
+    def allow(cls) -> HookDecision:
+        return cls(action="allow")
+
+    @classmethod
+    def modify(cls, value: Any) -> HookDecision:
+        return cls(action="modify", value=value)
+
+    @classmethod
+    def reject(cls, reason: str) -> HookDecision:
+        return cls(action="reject", reason=reason or "Rejected by hook.")
+
+
+@dataclass(frozen=True, slots=True)
+class HookContext:
+    """Immutable context passed to lifecycle hook callbacks."""
+
+    event: HookEvent
+    session_id: str
+    run_id: str
+    turn: int = 0
+    model: str | None = None
+    payload: Any = None
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+
+    def with_payload(self, payload: Any) -> HookContext:
+        return HookContext(
+            event=self.event,
+            session_id=self.session_id,
+            run_id=self.run_id,
+            turn=self.turn,
+            model=self.model,
+            payload=payload,
+            metadata=self.metadata,
+        )
+
+
+HookCallback = Callable[[HookContext], Any | Awaitable[Any]]
+
+
+@dataclass(frozen=True, slots=True)
+class HookHandle:
+    """Opaque handle returned when registering a hook, used for unregistration."""
+
+    event: HookEvent
+    name: str
+    priority: int
+    seq: int
+
+
+@dataclass(frozen=True, slots=True)
+class _RegisteredHook:
+    handle: HookHandle
+    callback: HookCallback
+
+
+async def _invoke_callback(callback: HookCallback, ctx: HookContext) -> Any:
+    result = callback(ctx)
+    if inspect.isawaitable(result):
+        return await result
+    return result
+
+
+class HookRegistry:
+    """Registry and deterministic dispatcher for agent lifecycle hooks.
+
+    Semantics:
+    - \`\`emit\`\` (observational): fail-open; exceptions are logged and do not
+      abort execution.
+    - \`\`intercept\`\` (guard/transform): fail-closed; returning
+      \`\`HookDecision.reject(...)\`\` or raising an exception rejects execution.
+    - \`\`transform\`\` (post-execution transform): chains \`\`HookDecision.modify\`\`
+      updates in priority order and fails open on callback errors so completed
+      tool outputs are preserved.
+    """
+
+    def __init__(self) -> None:
+        self._hooks: dict[HookEvent, list[_RegisteredHook]] = {}
+        self._seq: int = 0
+
+    def register(
+        self,
+        event: HookEvent,
+        callback: HookCallback,
+        *,
+        name: str | None = None,
+        priority: int = 0,
+    ) -> HookHandle:
+        if event not in VALID_HOOK_EVENTS:
+            raise ValueError(f"Unknown hook event {event!r}.")
+        self._seq += 1
+        hook_name = name or getattr(callback, "__name__", f"hook_{self._seq}")
+        handle = HookHandle(
+            event=event,
+            name=hook_name,
+            priority=priority,
+            seq=self._seq,
+        )
+        entries = self._hooks.setdefault(event, [])
+        entries.append(_RegisteredHook(handle=handle, callback=callback))
+        entries.sort(key=lambda entry: (entry.handle.priority, entry.handle.seq))
+        return handle
+
+    def on(
+        self,
+        event: HookEvent,
+        *,
+        name: str | None = None,
+        priority: int = 0,
+    ) -> Callable[[HookCallback], HookCallback]:
+        """Decorator registering \`\`callback\`\` for \`\`event\`\`."""
+
+        def _decorator(callback: HookCallback) -> HookCallback:
+            self.register(event, callback, name=name, priority=priority)
+            return callback
+
+        return _decorator
+
+    def unregister(self, handle: HookHandle) -> bool:
+        entries = self._hooks.get(handle.event)
+        if not entries:
+            return False
+        for idx, entry in enumerate(entries):
+            if entry.handle == handle:
+                entries.pop(idx)
+                return True
+        return False
+
+    def clear(self, event: HookEvent | None = None) -> None:
+        if event is None:
+            self._hooks.clear()
+        else:
+            self._hooks.pop(event, None)
+
+    def has_hooks(self, event: HookEvent) -> bool:
+        return bool(self._hooks.get(event))
+
+    def list_hooks(self, event: HookEvent | None = None) -> list[str]:
+        if event is not None:
+            return [e.handle.name for e in self._hooks.get(event, ())]
+        names: list[str] = []
+        for ev in sorted(self._hooks):
+            names.extend(f"{ev}:{e.handle.name}" for e in self._hooks[ev])
+        return names
+
+    async def emit(self, ctx: HookContext) -> None:
+        """Dispatch an observational event (fail-open)."""
+        entries = list(self._hooks.get(ctx.event, ()))
+        for entry in entries:
+            try:
+                await _invoke_callback(entry.callback, ctx)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 — observational hooks fail open
+                _logger.warning(
+                    "Observational hook '%s' failed for event '%s': %s",
+                    entry.handle.name,
+                    ctx.event,
+                    exc,
+                    extra={"event": "hook_error"},
+                )
+
+    async def intercept(
+        self,
+        ctx: HookContext,
+        *,
+        expected_type: type[T] | None = None,
+    ) -> HookDecision:
+        """Dispatch an intercepting/transforming event (fail-closed)."""
+        entries = list(self._hooks.get(ctx.event, ()))
+        current_payload = ctx.payload
+        modified = False
+
+        for entry in entries:
+            try:
+                outcome = await _invoke_callback(
+                    entry.callback, ctx.with_payload(current_payload)
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 — guard hooks fail closed
+                _logger.warning(
+                    "Intercept hook '%s' raised for event '%s': %s",
+                    entry.handle.name,
+                    ctx.event,
+                    exc,
+                    extra={"event": "hook_error"},
+                )
+                return HookDecision.reject(
+                    f"Hook '{entry.handle.name}' failed: {exc}"
+                )
+
+            if outcome is None:
+                continue
+            if isinstance(outcome, HookDecision):
+                if outcome.action == "reject":
+                    return outcome
+                if outcome.action == "modify":
+                    if expected_type is not None and not isinstance(
+                        outcome.value, expected_type
+                    ):
+                        return HookDecision.reject(
+                            f"Hook '{entry.handle.name}' returned invalid payload type "
+                            f"{type(outcome.value).__name__} (expected {expected_type.__name__})."
+                        )
+                    current_payload = outcome.value
+                    modified = True
+            elif expected_type is not None and isinstance(outcome, expected_type):
+                current_payload = outcome
+                modified = True
+            else:
+                return HookDecision.reject(
+                    f"Hook '{entry.handle.name}' returned unsupported value of type "
+                    f"{type(outcome).__name__}."
+                )
+
+        if modified:
+            return HookDecision.modify(current_payload)
+        return HookDecision.allow()
+
+    async def transform(
+        self,
+        ctx: HookContext,
+        *,
+        expected_type: type[T] | None = None,
+    ) -> Any:
+        """Dispatch a post-execution transform event (fail-open, returns final payload)."""
+        entries = list(self._hooks.get(ctx.event, ()))
+        current_payload = ctx.payload
+
+        for entry in entries:
+            try:
+                outcome = await _invoke_callback(
+                    entry.callback, ctx.with_payload(current_payload)
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 — post-execution transforms fail open
+                _logger.warning(
+                    "Transform hook '%s' failed for event '%s': %s",
+                    entry.handle.name,
+                    ctx.event,
+                    exc,
+                    extra={"event": "hook_error"},
+                )
+                continue
+
+            if outcome is None:
+                continue
+            if isinstance(outcome, HookDecision):
+                if outcome.action == "modify" and (
+                    expected_type is None or isinstance(outcome.value, expected_type)
+                ):
+                    current_payload = outcome.value
+            elif expected_type is not None and isinstance(outcome, expected_type):
+                current_payload = outcome
+
+        return current_payload`,
+      },
+      {
+        path: "src/harness/skills.py",
+        language: "python",
+        change: "added",
+        summary: "Discover skill metadata and load bounded Markdown instructions.",
+        code: `"""Markdown-based skill discovery, metadata indexing, and on-demand loading."""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from harness.tools.base import Tool
+
+SkillSource = Literal["user", "workspace", "custom"]
+
+MAX_SKILL_BYTES = 16_384
+MAX_SKILL_RESOURCES = 50
+
+_FRONTMATTER_RE = re.compile(r"\\A---[ \\t]*\\r?\\n(.*?)\\r?\\n---[ \\t]*(?:\\r?\\n|\\Z)", re.DOTALL)
+
+
+@dataclass(frozen=True, slots=True)
+class SkillMetadata:
+    """Lightweight catalog metadata parsed from a skill's \`\`SKILL.md\`\`."""
+
+    name: str
+    description: str
+    path: Path
+    root: Path
+    source: SkillSource
+    resources: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class LoadedSkill:
+    """Full on-demand instructions for an activated skill."""
+
+    metadata: SkillMetadata
+    instructions: str
+    truncated: bool = False
+
+    def render_prompt_block(self) -> str:
+        """Format skill instructions with explicit source and trust framing."""
+        header = (
+            f"Skill '{self.metadata.name}' ({self.metadata.source} instructions). "
+            "Follow only where consistent with the task, system instructions, and permissions."
+        )
+        parts = [header, "", self.instructions]
+        if self.metadata.resources:
+            parts.append("")
+            parts.append(
+                "Supporting resources in "
+                f"{self.metadata.root}: "
+                + ", ".join(self.metadata.resources)
+            )
+        return "\\n".join(parts)
+
+
+def default_user_skills_dir(
+    env: Mapping[str, str] | None = None,
+    *,
+    platform: str | None = None,
+) -> Path:
+    """Return the platform-appropriate user skills directory."""
+    env_map = env if env is not None else os.environ
+    explicit = env_map.get("HARNESS_SKILLS_DIR", "").strip()
+    if explicit:
+        return Path(explicit).expanduser()
+
+    plat = platform if platform is not None else sys.platform
+    if plat == "darwin":
+        return Path.home() / "Library" / "Application Support" / "harness" / "skills"
+    if plat == "win32":
+        appdata = env_map.get("APPDATA", "").strip()
+        base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
+        return base / "harness" / "skills"
+
+    xdg = env_map.get("XDG_CONFIG_HOME", "").strip()
+    base = Path(xdg).expanduser() if xdg else Path.home() / ".config"
+    return base / "harness" / "skills"
+
+
+def parse_skill_markdown(
+    text: str,
+    *,
+    fallback_name: str,
+) -> tuple[str, str, str]:
+    """Parse \`\`(name, description, body)\`\` from a \`\`SKILL.md\`\` document."""
+    name = fallback_name.strip()
+    description = ""
+    body = text
+
+    match = _FRONTMATTER_RE.match(text)
+    if match:
+        frontmatter = match.group(1)
+        body = text[match.end() :]
+        for raw_line in frontmatter.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or ":" not in line:
+                continue
+            key, _, val = line.partition(":")
+            key_norm = key.strip().lower()
+            val_clean = val.strip().strip('"').strip("'").strip()
+            if key_norm == "name" and val_clean:
+                name = val_clean
+            elif key_norm == "description" and val_clean:
+                description = val_clean
+
+    body = body.strip()
+    if not description:
+        for line in body.splitlines():
+            stripped = line.strip().lstrip("#").strip()
+            if stripped:
+                description = stripped[:160]
+                break
+    if not description:
+        description = f"Skill '{name}'"
+
+    return name, description, body
+
+
+def _discover_resources(skill_dir: Path) -> tuple[str, ...]:
+    """List regular non-symlink supporting files inside \`\`skill_dir\`\`."""
+    root = skill_dir.resolve()
+    found: list[str] = []
+    for entry in sorted(root.rglob("*")):
+        if len(found) >= MAX_SKILL_RESOURCES:
+            break
+        if entry.is_symlink() or not entry.is_file():
+            continue
+        if entry.name == "SKILL.md" and entry.parent == root:
+            continue
+        try:
+            rel = entry.resolve().relative_to(root)
+        except ValueError:
+            continue
+        if any(part.startswith(".") for part in rel.parts):
+            continue
+        found.append(rel.as_posix())
+    return tuple(found)
+
+
+def _read_bounded_utf8(path: Path, max_bytes: int = MAX_SKILL_BYTES) -> tuple[str, bool]:
+    with path.open("rb") as fh:
+        raw = fh.read(max_bytes + 1)
+    truncated = len(raw) > max_bytes
+    text = raw[:max_bytes].decode("utf-8", errors="replace")
+    if truncated:
+        text = text.rstrip() + "\\n\\n[truncated]"
+    return text, truncated
+
+
+class SkillRegistry:
+    """Discovers skill metadata lazily and loads full instructions only on demand."""
+
+    def __init__(self) -> None:
+        self._skills: dict[str, SkillMetadata] = {}
+
+    def register(self, metadata: SkillMetadata, *, overwrite: bool = True) -> None:
+        key = metadata.name.strip().lower()
+        if key in self._skills and not overwrite:
+            return
+        self._skills[key] = metadata
+
+    def add_directory(
+        self,
+        directory: Path,
+        *,
+        source: SkillSource = "custom",
+        overwrite: bool = True,
+    ) -> list[SkillMetadata]:
+        """Discover immediate \`\`<subdir>/SKILL.md\`\` entries inside \`\`directory\`\`."""
+        if not directory.is_dir() or directory.is_symlink():
+            return []
+
+        discovered: list[SkillMetadata] = []
+        base = directory.resolve()
+        for child in sorted(base.iterdir(), key=lambda p: p.name):
+            if child.is_symlink() or not child.is_dir():
+                continue
+            skill_file = child / "SKILL.md"
+            if skill_file.is_symlink() or not skill_file.is_file():
+                continue
+            try:
+                raw_text, _ = _read_bounded_utf8(skill_file, max_bytes=4096)
+            except OSError:
+                continue
+            name, description, _ = parse_skill_markdown(
+                raw_text, fallback_name=child.name
+            )
+            meta = SkillMetadata(
+                name=name,
+                description=description,
+                path=skill_file.resolve(),
+                root=child.resolve(),
+                source=source,
+                resources=_discover_resources(child),
+            )
+            self.register(meta, overwrite=overwrite)
+            discovered.append(meta)
+        return discovered
+
+    @classmethod
+    def discover(
+        cls,
+        *,
+        workspace: Path | None = None,
+        user_dir: Path | None = None,
+        extra_dirs: Sequence[Path] = (),
+        env: Mapping[str, str] | None = None,
+    ) -> SkillRegistry:
+        """Discover skills across user, workspace, and optional extra directories."""
+        registry = cls()
+        resolved_user = user_dir if user_dir is not None else default_user_skills_dir(env)
+        registry.add_directory(resolved_user, source="user", overwrite=True)
+
+        if workspace is not None:
+            ws = workspace.resolve()
+            registry.add_directory(ws / "skills", source="workspace", overwrite=True)
+            registry.add_directory(
+                ws / ".harness" / "skills", source="workspace", overwrite=True
+            )
+
+        for directory in extra_dirs:
+            registry.add_directory(directory, source="custom", overwrite=True)
+
+        return registry
+
+    def list_skills(self) -> list[SkillMetadata]:
+        return sorted(self._skills.values(), key=lambda s: s.name.lower())
+
+    def get(self, name: str) -> SkillMetadata | None:
+        return self._skills.get(name.strip().lower())
+
+    def __len__(self) -> int:
+        return len(self._skills)
+
+    def __contains__(self, name: str) -> bool:
+        return name.strip().lower() in self._skills
+
+    def load(self, name: str) -> LoadedSkill:
+        """Load the full instructions for \`\`name\`\` on demand."""
+        meta = self.get(name)
+        if meta is None:
+            available = ", ".join(s.name for s in self.list_skills()) or "<none>"
+            raise KeyError(f"Unknown skill {name!r}. Available skills: {available}")
+        if meta.path.is_symlink() or not meta.path.is_file():
+            raise ValueError(f"Skill file for {meta.name!r} is no longer readable.")
+
+        raw_text, truncated = _read_bounded_utf8(meta.path, max_bytes=MAX_SKILL_BYTES)
+        _, _, body = parse_skill_markdown(raw_text, fallback_name=meta.name)
+        return LoadedSkill(metadata=meta, instructions=body, truncated=truncated)
+
+    def format_catalog(self) -> str:
+        """Return a compact metadata-only index suitable for display or tool docs."""
+        skills = self.list_skills()
+        if not skills:
+            return "No skills discovered."
+        return "\\n".join(
+            f"- {s.name} ({s.source}): {s.description}" for s in skills
+        )
+
+
+class LoadSkillArgs(BaseModel):
+    """Arguments for dynamically loading a skill's instructions on demand."""
+
+    name: str = Field(
+        min_length=1,
+        description="Name of the skill to load from the available skills list.",
+    )
+
+
+def make_load_skill_tool(
+    registry: SkillRegistry,
+    *,
+    on_activate: Callable[[LoadedSkill], None] | None = None,
+) -> Tool:
+    """Create the read-only \`\`load_skill\`\` tool for dynamic model skill loading."""
+    skills = registry.list_skills()
+    if skills:
+        listing = "; ".join(f"{s.name} ({s.description})" for s in skills)
+        description = (
+            "Load the full instructions of a specialized Markdown skill on demand. "
+            f"Available skills: {listing}"
+        )
+    else:
+        description = (
+            "Load the full instructions of a specialized Markdown skill on demand."
+        )
+
+    def _handle(args: LoadSkillArgs) -> str:
+        try:
+            loaded = registry.load(args.name)
+        except (KeyError, ValueError, OSError) as exc:
+            raise ValueError(str(exc)) from exc
+        if on_activate is not None:
+            on_activate(loaded)
+        return loaded.render_prompt_block()
+
+    return Tool(
+        name="load_skill",
+        description=description,
+        args_model=LoadSkillArgs,
+        handler=_handle,
+    )`,
+      },
+      {
+        path: "src/harness/extensions.py",
+        language: "python",
+        change: "added",
+        summary: "Explicit Python trust and reverse-order cleanup.",
+        code: `"""Extension trust model and explicit loader for Python extensions."""
+
+from __future__ import annotations
+
+import importlib
+import inspect
+import logging
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from harness.config import HarnessConfig
+from harness.hooks import HookRegistry
+from harness.skills import SkillRegistry
+from harness.tools.registry import ToolRegistry
+
+_logger = logging.getLogger("harness.extensions")
+
+ExtensionKind = Literal["data", "markdown", "python", "process"]
+TrustLevel = Literal["untrusted", "trusted"]
+CleanupCallback = Callable[[], Any | Awaitable[Any]]
+
+
+class ExtensionTrustError(PermissionError):
+    """Raised when an executable extension is loaded without explicit user trust."""
+
+
+@dataclass(frozen=True, slots=True)
+class ExtensionManifest:
+    """Metadata describing a loaded or discovered extension and its trust tier."""
+
+    name: str
+    kind: ExtensionKind
+    source: str
+    trust: TrustLevel
+    description: str = ""
+
+
+@dataclass
+class ExtensionContext:
+    """Dependency-injected registration surface handed to trusted Python extensions."""
+
+    tools: ToolRegistry
+    hooks: HookRegistry
+    skills: SkillRegistry
+    config: HarnessConfig | None = None
+    _cleanups: list[CleanupCallback] = field(default_factory=list, repr=False)
+
+    def register_cleanup(self, callback: CleanupCallback) -> None:
+        """Register a sync or async teardown callback invoked when the session closes."""
+        self._cleanups.append(callback)
+
+
+class ExtensionManager:
+    """Loads explicitly trusted Python extensions and manages their lifecycle.
+
+    Trust tiers:
+    - \`\`data\`\`: validated configuration tables (lowest risk).
+    - \`\`markdown\`\`: \`\`AGENTS.md\`\` and \`\`SKILL.md\`\` instructions (prompt-injection
+      risk only; never weaken \`\`PermissionPolicy\`\`).
+    - \`\`python\`\`: executable Python modules running with full process privileges
+      (access to memory, filesystem, and env secrets). Requires \`\`trusted=True\`\`
+      and must never be auto-loaded from untrusted repository files.
+    - \`\`process\`\`: external processes (e.g. MCP servers) running with OS user
+      privileges behind an IPC boundary. Requires explicit configuration and
+      permission checks.
+    """
+
+    def __init__(self) -> None:
+        self._loaded: list[ExtensionManifest] = []
+        self._cleanups: list[CleanupCallback] = []
+
+    def list_loaded(self) -> list[ExtensionManifest]:
+        return list(self._loaded)
+
+    def load_python_extension(
+        self,
+        spec: str,
+        ctx: ExtensionContext,
+        *,
+        trusted: bool = False,
+    ) -> ExtensionManifest:
+        """Import and execute a trusted Python extension \`\`module[:register_fn]\`\`."""
+        cleaned = spec.strip()
+        if not cleaned:
+            raise ValueError("Extension spec must not be empty.")
+        if not trusted:
+            raise ExtensionTrustError(
+                f"Refusing to load executable Python extension {cleaned!r} without explicit trust. "
+                "Python extensions execute arbitrary code with full process privileges; "
+                "enable them only in trusted user configuration or pass trusted=True."
+            )
+
+        module_name, sep, attr_name = cleaned.partition(":")
+        entry_attr = attr_name.strip() if sep and attr_name.strip() else "register"
+        module = importlib.import_module(module_name.strip())
+        register_fn = getattr(module, entry_attr, None)
+        if not callable(register_fn):
+            raise TypeError(
+                f"Extension {cleaned!r} does not define a callable {entry_attr!r}."
+            )
+
+        before_cleanups = len(ctx._cleanups)
+        result = register_fn(ctx)
+        if inspect.isawaitable(result):
+            raise TypeError(
+                f"Extension {cleaned!r} register function must be synchronous."
+            )
+
+        self._cleanups.extend(ctx._cleanups[before_cleanups:])
+        manifest = ExtensionManifest(
+            name=cleaned,
+            kind="python",
+            source=cleaned,
+            trust="trusted",
+            description=(inspect.getdoc(register_fn) or inspect.getdoc(module) or "").splitlines()[0]
+            if (inspect.getdoc(register_fn) or inspect.getdoc(module))
+            else "",
+        )
+        self._loaded.append(manifest)
+        _logger.info(
+            "Loaded trusted Python extension '%s'",
+            cleaned,
+            extra={"event": "extension_loaded"},
+        )
+        return manifest
+
+    def load_enabled_extensions(
+        self,
+        specs: Sequence[str],
+        ctx: ExtensionContext,
+        *,
+        trusted: bool = False,
+    ) -> list[ExtensionManifest]:
+        return [
+            self.load_python_extension(spec, ctx, trusted=trusted) for spec in specs
+        ]
+
+    async def aclose(self) -> None:
+        """Run registered extension cleanup callbacks in reverse registration order."""
+        cleanups = list(reversed(self._cleanups))
+        self._cleanups.clear()
+        for callback in cleanups:
+            try:
+                result = callback()
+                if inspect.isawaitable(result):
+                    await result
+            except Exception as exc:  # noqa: BLE001 — isolate plugin teardown errors
+                _logger.warning(
+                    "Extension cleanup failed: %s",
+                    exc,
+                    extra={"event": "extension_cleanup_error"},
+                )`,
+      },
+      {
+        path: "src/harness/tools/base.py",
+        language: "python",
+        change: "modified",
+        summary: "Build a tool schema from a typed function or a Pydantic model.",
+        code: `import inspect
+import json
+import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, get_type_hints
+from uuid import uuid4
+
+from pydantic import BaseModel, create_model
+
+from harness.types import ToolDetails, ToolSpec
+
+# Both OpenAI and Anthropic restrict tool names to [a-zA-Z0-9_-], max 64 chars.
+_TOOL_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+DEFAULT_MAX_OUTPUT_CHARS = 16_000
+
+
+def truncate_head_tail(
+    text: str,
+    max_chars: int = DEFAULT_MAX_OUTPUT_CHARS,
+    *,
+    spill_dir: Path | None = None,
+    label: str = "output",
+) -> str:
+    """Keep the head (~60%) and tail (~40%) of oversized output with a clear marker.
+
+    When \`\`spill_dir\`\` is provided and truncation occurs, the full untruncated
+    text is written to a file inside \`\`spill_dir\`\` and its path is included in
+    the truncation marker.
+    """
+    if len(text) <= max_chars:
+        return text
+
+    saved_note = ""
+    if spill_dir is not None:
+        spill_dir.mkdir(parents=True, exist_ok=True)
+        spill_path = spill_dir / f"{label}-{uuid4().hex[:8]}.txt"
+        spill_path.write_text(text, encoding="utf-8")
+        saved_note = f"; full output saved to {spill_path}"
+
+    head_chars = int(max_chars * 0.6)
+    tail_chars = max_chars - head_chars
+    omitted = len(text) - max_chars
+    marker = f"\\n... [truncated {omitted} chars{saved_note}] ...\\n"
+
+    if tail_chars <= 0:
+        return text[:max_chars] + marker
+    return text[:head_chars] + marker + text[-tail_chars:]
+
+
+@dataclass(frozen=True, slots=True)
+class ToolOutput:
+    content: str
+    details: ToolDetails
+
+
+def _normalize_output(value: object) -> str:
+    """Convert a tool handler's return value into a string for ToolResultBlock."""
+    if isinstance(value, ToolOutput):
+        return value.content
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, BaseModel):
+        return value.model_dump_json()
+    if isinstance(value, (dict, list)):
+        return json.dumps(value)
+    return str(value)
+
+
+@dataclass(frozen=True, slots=True)
+class Tool:
+    """Executable tool wrapping a Pydantic argument schema and a sync/async handler."""
+
+    name: str
+    description: str
+    args_model: type[BaseModel]
+    handler: Callable[[Any], Any | Awaitable[Any]]
+    timeout: float | None = None
+    no_timeout: bool = False
+
+    def __post_init__(self) -> None:
+        # Validate invariants early at construction time, not mid-agent-run
+        if not _TOOL_NAME_RE.match(self.name):
+            raise ValueError(
+                f"Invalid tool name {self.name!r}: must match ^[a-zA-Z0-9_-]{{1,64}}$"
+            )
+        if not (
+            isinstance(self.args_model, type) and issubclass(self.args_model, BaseModel)
+        ):
+            raise TypeError("args_model must be a Pydantic BaseModel subclass")
+        if self.timeout is not None and self.timeout <= 0:
+            raise ValueError("timeout must be greater than 0")
+        if self.no_timeout and self.timeout is not None:
+            raise ValueError("Cannot set both timeout and no_timeout")
+
+    @property
+    def spec(self) -> ToolSpec:
+        """Build the provider-independent ToolSpec from args_model's JSON schema."""
+        return ToolSpec(
+            name=self.name,
+            description=self.description,
+            input_schema=self.args_model.model_json_schema(),
+        )
+
+    async def invoke(self, raw_args: dict[str, object]) -> str:
+        """Validate raw_args against args_model, execute handler, and return str output."""
+        # 1. Validate raw dict -> typed Pydantic model instance
+        #    (raises pydantic.ValidationError on missing/invalid fields)
+        validated = self.args_model.model_validate(raw_args)
+
+        # 2. Call handler (works for both sync \`def\` and async \`async def\`)
+        result = self.handler(validated)
+        if inspect.isawaitable(result):
+            result = await result
+
+        # 3. Normalize return value to str
+        return _normalize_output(result)
+
+
+def _build_args_model_from_callable(
+    func: Callable[..., Any],
+    model_name: str,
+    *,
+    localns: dict[str, Any] | None = None,
+) -> tuple[type[BaseModel], bool]:
+    """Infer \`\`(args_model, takes_model_instance)\`\` from a Python callable."""
+    sig = inspect.signature(func)
+    try:
+        hints = get_type_hints(func, localns=localns)
+    except (NameError, TypeError, AttributeError):
+        hints = {}
+
+    params = list(sig.parameters.values())
+    if len(params) == 1:
+        first = params[0]
+        ann = hints.get(first.name, first.annotation)
+        if isinstance(ann, type) and issubclass(ann, BaseModel):
+            return ann, True
+
+    fields: dict[str, Any] = {}
+    for param in params:
+        if param.kind in (
+            inspect.Parameter.VAR_POSITIONAL,
+            inspect.Parameter.VAR_KEYWORD,
+        ):
+            raise TypeError(
+                f"@tool does not support *{param.name} or **{param.name} parameters; "
+                "use explicit typed parameters or a Pydantic BaseModel."
+            )
+        ann = hints.get(param.name, param.annotation)
+        if ann is inspect.Parameter.empty:
+            ann = Any
+        default = ... if param.default is inspect.Parameter.empty else param.default
+        fields[param.name] = (ann, default)
+
+    model = create_model(model_name, **fields)
+    return model, False
+
+
+def tool(
+    *,
+    name: str | None = None,
+    description: str | None = None,
+    args_model: type[BaseModel] | None = None,
+    timeout: float | None = None,
+    no_timeout: bool = False,
+) -> Callable[[Callable[..., Any]], Tool]:
+    """Decorator turning a sync or async Python function into a \`\`Tool\`\`.
+
+    Supports both a single Pydantic \`\`BaseModel\`\` parameter and regular typed
+    keyword parameters (converted automatically into a Pydantic schema).
+    """
+
+    def _decorator(func: Callable[..., Any]) -> Tool:
+        tool_name = name or func.__name__
+        tool_desc = (description or inspect.getdoc(func) or tool_name).strip()
+
+        if args_model is not None:
+            resolved_model = args_model
+            takes_model = True
+        else:
+            caller_locals: dict[str, Any] | None = None
+            frame = inspect.currentframe()
+            try:
+                if frame is not None and frame.f_back is not None:
+                    caller_locals = dict(frame.f_back.f_locals)
+            finally:
+                del frame
+            resolved_model, takes_model = _build_args_model_from_callable(
+                func, f"{tool_name}_Args", localns=caller_locals
+            )
+
+        if takes_model:
+            handler: Callable[[Any], Any] = func
+        elif inspect.iscoroutinefunction(func):
+
+            async def _async_wrapper(validated: BaseModel) -> Any:
+                kwargs = {
+                    field_name: getattr(validated, field_name)
+                    for field_name in type(validated).model_fields
+                }
+                return await func(**kwargs)
+
+            handler = _async_wrapper
+        else:
+
+            def _sync_wrapper(validated: BaseModel) -> Any:
+                kwargs = {
+                    field_name: getattr(validated, field_name)
+                    for field_name in type(validated).model_fields
+                }
+                return func(**kwargs)
+
+            handler = _sync_wrapper
+
+        return Tool(
+            name=tool_name,
+            description=tool_desc,
+            args_model=resolved_model,
+            handler=handler,
+            timeout=timeout,
+            no_timeout=no_timeout,
+        )
+
+    return _decorator`,
       },
     ],
   },

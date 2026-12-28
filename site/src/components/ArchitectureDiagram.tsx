@@ -38,7 +38,7 @@ export function ArchitectureDiagram() {
           </div>
           <p className="arch-layer-desc">
             Before each turn, <code>ContextBuilder</code> reserves space for the
-            reply and compacts older history when needed. The loop tracks usage and timing, classifies errors and logs retries by run ID.
+            reply and compacts older history when needed. Hooks can inspect model requests and tool calls. The registry checks permissions after any tool rewrite.
           </p>
         </div>
 
@@ -139,7 +139,7 @@ export function ArchitectureDiagram() {
       </div>
 
       <figcaption className="diagram-caption">
-        Five-layer architecture after Stage 10. Terminal UI dependencies (Typer,
+        Five-layer architecture after Stage 11. Terminal UI dependencies (Typer,
         Rich, Prompt Toolkit) stay strictly inside Layer 5, verified by an
         automated import-boundary test.
       </figcaption>

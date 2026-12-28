@@ -12,6 +12,7 @@ const tools = [
   ["shell", "external", "Verify the change by running a test. Commands inherit your operating system permissions and can reach outside the workspace.", { command: "uv run pytest -q", timeout: 30 }],
   ["web_fetch", "external", "Retrieve a URL as Markdown, text or raw content. This sends a network request. Private hosts are blocked by default.", { url: "https://docs.pytest.org/", format: "markdown" }],
   ["todo_write", "read", "Replace the entire checklist. Supply every task you want to keep, each with a unique ID.", { todos: [{ id: "1", content: "Verify the fix", status: "in_progress" }] }],
+  ["load_skill", "read", "Load a discovered skill by name. Available when the CLI finds at least one skill. The instructions guide the model without granting permissions.", { name: "review" }],
   ["ask_user", "read", "Pause for clarification. In a library integration, supply a question handler to register this tool.", { question: "Which tests should I run?", options: ["Focused tests", "Full suite"] }],
 ] as const;
 

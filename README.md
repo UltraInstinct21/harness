@@ -63,6 +63,12 @@ Use `/tools` to inspect the active registry. The CLI includes 11 tools in headle
 | Research | `web_fetch` | Fetch an HTTP(S) resource as Markdown, plain text, or raw content. |
 | Coordinate | `todo_write`, `ask_user` | Replace the current checklist or pause for clarification. |
 
+### Skills and extensions
+
+Add instructions in `skills/<name>/SKILL.md` or `.harness/skills/<name>/SKILL.md`. Use `/skills` to list available skills, `/skill review` to activate one and `/skill clear` to clear active skills. Pass `--skill review` at launch for interactive or headless runs. When skills are available, the read-only `load_skill` tool lets the model request their instructions on demand.
+
+Use `@tool` and `agent.register_tool()` for custom actions. Lifecycle hooks can inspect, modify or reject calls before permission checks. Python extensions run with your process privileges. Enable only reviewed modules in trusted user configuration. See the [Stage 11 example](docs/dev-notes-11.md).
+
 ### Permissions and limits
 
 | `--permission-mode` | Explore, read and coordinate | Change and organize | Shell and web |
@@ -122,7 +128,7 @@ Saved branches share the same files. Switching branches restores conversation hi
 
 ## Architecture
 
-### Current implementation (Stages 0–10)
+### Current implementation (Stages 0–11)
 
 ```mermaid
 flowchart TD
@@ -141,6 +147,8 @@ flowchart TD
         ACC["StreamAccumulator (tools/accumulator.py)"]
         CTX["ContextBuilder (context.py)"]
         AGENT --> OBS["Run logs, timing and usage accounting"]
+        AGENT <--> HOOKS["HookRegistry (hooks.py)"]
+        SKILLS["Active Markdown skills"] --> CTX
         AGENT --> CTX
         CTX -- "History and summary" --> STATE
         AGENT <--> STATE
@@ -203,7 +211,7 @@ flowchart TD
 
 The CLI reads project guidance from the workspace root’s `AGENTS.md`. Before each model turn, Harness budgets for instructions, tools and the reply. With a known window, it starts compacting above 85% of the input budget and targets 65% for recent exchanges and fixed overhead. Library callers can tune these ratios with `AgentConfig.compact_threshold` and `AgentConfig.compact_target`. If the window is unknown, automatic compaction pauses. The full branch stays on disk.
 
-[Stage 9](docs/dev-notes-9.md) introduced context management. [Stage 10](docs/dev-notes-10.md) adds configuration, retry diagnostics and usage accounting. The [13-lesson course](https://ultrainstinct21.github.io/harness/#/guide/chapter-0-first-stream) walks through the implementation from the first streamed reply.
+[Stage 9](docs/dev-notes-9.md) introduced context management. [Stage 10](docs/dev-notes-10.md) adds configuration, retry diagnostics and usage accounting. The [14-lesson course](https://ultrainstinct21.github.io/harness/#/guide/chapter-0-first-stream) walks through the implementation from the first streamed reply.
 
 ### Intended architecture and cloud roadmap
 
@@ -221,7 +229,7 @@ flowchart TD
         SESS["Session Store & Branching Tree (Implemented)"]
         CTX["Context Builder & Compaction (Implemented)"]
         CFG["Layered TOML Config & Logging (Implemented)"]
-        HOOKS["Hooks & Skills Loader (Planned - Stage 11)"]
+        HOOKS["Hooks & Skills Loader (Implemented)"]
         CLI_I --> SESS
         CLI_H --> SESS
         LOOP --> CTX
