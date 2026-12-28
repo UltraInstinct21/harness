@@ -111,6 +111,7 @@ class LocalRuntime:
         *,
         max_file_bytes: int = 2 * 1024 * 1024,  # 2 MiB default read guard
         max_output_bytes: int = 256 * 1024,  # 256 KiB per stdout/stderr stream
+        allow_outside_workspace: bool = False,
     ) -> None:
         root = Path(workspace_root).resolve()
         if not root.exists() or not root.is_dir():
@@ -123,22 +124,27 @@ class LocalRuntime:
         self._workspace_root = root
         self._max_file_bytes = max_file_bytes
         self._max_output_bytes = max_output_bytes
+        self._allow_outside_workspace = allow_outside_workspace
 
     @property
     def workspace_root(self) -> Path:
         return self._workspace_root
 
     def resolve_path(self, path: str | Path) -> Path:
-        """Resolve a relative (or in-workspace) path and verify it stays inside workspace_root."""
+        """Resolve a path and enforce workspace confinement unless opted out."""
         if not str(path).strip():
             raise ValueError("Path must not be empty.")
         target = (self._workspace_root / path).resolve()
-        if not target.is_relative_to(self._workspace_root):
+        if not self._allow_outside_workspace and not target.is_relative_to(
+            self._workspace_root
+        ):
             raise PermissionError(f"Path escapes workspace: {path!r}")
         return target
 
     def _rel_posix(self, path: Path) -> str:
-        return path.relative_to(self._workspace_root).as_posix()
+        if path.is_relative_to(self._workspace_root):
+            return path.relative_to(self._workspace_root).as_posix()
+        return path.as_posix()
 
     # --- File Operations (offloaded to worker thread so event loop stays responsive) ---
 
@@ -777,10 +783,14 @@ class LocalRuntime:
         resolved = self.resolve_path(path)
         if resolved == self._workspace_root:
             raise ValueError("Cannot delete workspace root directory.")
+        if resolved == resolved.parent:
+            raise ValueError("Cannot delete filesystem root directory.")
 
         raw = self._workspace_root / path
         parent = raw.parent.resolve()
-        if not parent.is_relative_to(self._workspace_root):
+        if not self._allow_outside_workspace and not parent.is_relative_to(
+            self._workspace_root
+        ):
             raise PermissionError(f"Path escapes workspace: {path!r}")
 
         # Unlink in-workspace symlink directly without deleting its target

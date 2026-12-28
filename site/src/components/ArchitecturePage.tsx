@@ -115,7 +115,7 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
                 <td className="cell-primary">Quality &amp; Tests</td>
                 <td className="mono">pytest, ruff</td>
                 <td>
-                  383 tests across 26 suites with{" "}
+                  391 tests across 27 suites with{" "}
                   <code>asyncio_mode = "auto"</code>, temporary workspaces, and{" "}
                   <code>line-length = 88</code> formatting.
                 </td>
@@ -129,7 +129,7 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
         <h2 className="section-heading first">Roadmap: Stage 0 to Stage 13</h2>
         <p>
           Stage 12 connects Harness to external tools through MCP. Stage 13
-          will explore how editors can connect to Harness through ACP.
+          lets editors start Harness and manage sessions through ACP.
         </p>
 
         <div className="table-wrap">
@@ -170,13 +170,13 @@ export function ArchitecturePage({ onNavigate }: ArchitecturePageProps) {
 
         <p className="section-link-row">
           <a
-            href="#/deep-dives/mcp-discovery"
+            href="#/deep-dives/acp-sessions"
             onClick={(e) => {
               e.preventDefault();
-              onNavigate("#/deep-dives/mcp-discovery");
+              onNavigate("#/deep-dives/acp-sessions");
             }}
           >
-            Read Deep Dive 15 on MCP discovery and permissions
+            Read Deep Dive 16 on ACP cancellation and replay
           </a>
         </p>
       </section>

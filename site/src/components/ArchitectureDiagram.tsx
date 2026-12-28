@@ -4,21 +4,20 @@ export function ArchitectureDiagram() {
   return (
     <figure
       className="arch-diagram"
-      aria-label="Five-layer architecture of harness from CLI package down to shared WHATWG SSE wire framing"
+      aria-label="Five-layer architecture of harness from terminal and editor interfaces down to shared WHATWG SSE wire framing"
     >
       <div className="arch-stack">
         {/* Layer 5 */}
         <div className="arch-layer">
           <div className="arch-layer-head">
             <span className="arch-layer-num mono">L5</span>
-            <span className="arch-layer-name">CLI Package &amp; Monochrome TUI</span>
-            <span className="arch-layer-path mono">src/harness/cli/</span>
+            <span className="arch-layer-name">Terminal &amp; editor interfaces</span>
+            <span className="arch-layer-path mono">cli/ · acp/</span>
           </div>
           <p className="arch-layer-desc">
-            Both interfaces resolve configuration before startup and share a recorder in{" "}
-            <code>cli/sessions.py</code>. It writes agent events as typed records
-            through <code>harness.session</code> and restores the selected branch
-            as <code>AgentState</code> before the next run.
+            The terminal, headless CLI and ACP adapter consume the same agent events.
+            <code> harness-acp</code> sends progress and approval requests to
+            editors over stdio. Each editor session owns its state and policy.
           </p>
         </div>
 
@@ -139,7 +138,7 @@ export function ArchitectureDiagram() {
       </div>
 
       <figcaption className="diagram-caption">
-        Five-layer architecture after Stage 12. Terminal UI dependencies (Typer,
+        Five-layer architecture after Stage 13. Terminal UI dependencies (Typer,
         Rich, Prompt Toolkit) stay strictly inside Layer 5, verified by an
         automated import-boundary test.
       </figcaption>

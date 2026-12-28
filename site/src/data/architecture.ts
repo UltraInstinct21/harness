@@ -181,13 +181,20 @@ export const MODULES: ModuleSpec[] = [
     exports: ["McpManager", "McpServerInfo", "namespace_mcp_tool", "normalize_mcp_result", "sanitize_mcp_env"],
   },
   {
-    path: "tests/ (26 test suites)",
+    path: "src/harness/acp/",
+    layer: "Editor adapter",
+    visibility: "Public API",
+    responsibilities: ["Serve ACP over stdio, translate agent events, request approval and restore editor sessions."],
+    exports: ["HarnessAcpAgent", "event_to_session_updates", "map_permission_outcome", "history_to_session_updates"],
+  },
+  {
+    path: "tests/ (27 test suites)",
     layer: "Verification",
     visibility: "Test Suite",
     responsibilities: [
-      "383 tests covering MCP, extensions, context budgets, compaction, session replay, interrupted writes, branching, TUI/CLI/headless modes, UI-import isolation, LocalRuntime, built-in coding tools, permissions, agent loop, types, tools, providers, SSE parser, legacy client, and cross-provider contracts.",
+      "391 tests covering ACP, MCP, extensions, context budgets, compaction, session replay, interrupted writes, branching, TUI/CLI/headless modes, UI-import isolation, LocalRuntime, built-in coding tools, permissions, agent loop, types, tools, providers, SSE parser, legacy client, and cross-provider contracts.",
     ],
-    exports: ["383 collected tests"],
+    exports: ["391 collected tests"],
   },
 ];
 
@@ -298,8 +305,7 @@ export const ROADMAP_BRIDGE: RoadmapMilestone[] = [
   {
     stage: "Stage 13",
     title: "ACP integration",
-    status: "Next",
-    summary:
-      "Connect agent clients through ACP.",
+    status: "Completed",
+    summary: "Stream editor updates, request approvals, cancel prompts and replay saved sessions over stdio.",
   },
 ];

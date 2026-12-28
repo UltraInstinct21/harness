@@ -265,6 +265,19 @@ function simulate(
           : `Waiting for approval → ${server} server would receive read_file`],
       ];
     }
+    case 15: {
+      const remembered = choice === 1 && !toggle;
+      return [
+        ["Session A · edit_file on template.py", "ask → session/request_permission"],
+        ["Editor reply → Harness decision", [
+          "allow_once → allow this edit",
+          "allow_always → allow edit_file for session A",
+          "reject_once → deny this edit",
+        ][choice]],
+        [(toggle ? "Session B" : "Session A") + " · edit_file on test_maths.py",
+          remembered ? "Proceed with the session grant" : "Ask the editor for approval"],
+      ];
+    }
   }
   throw new Error("Unknown experiment");
 }
@@ -286,6 +299,7 @@ const controls = [
   ["Project asks for more", "Tighten policy", "Add environment", "Add CLI flag"],
   ["Allow", "Reject", "Hook fails"],
   ["Checkout", "Docs server", "Archive server"],
+  ["Allow once", "Allow for session", "Deny"],
 ];
 
 export function Experiment({ index }: { index: number }) {
@@ -305,10 +319,10 @@ export function Experiment({ index }: { index: number }) {
             if (index === 0) setStep(1);
           }}
         />
-        {(index === 13 || index === 14) && (
+        {[13, 14, 15].includes(index) && (
           <label>
             <input type="checkbox" checked={toggle} onChange={e => setToggle(e.target.checked)} />{" "}
-            Read-only mode
+            {index === 15 ? "New session for second edit" : "Read-only mode"}
           </label>
         )}
         {index === 5 && (

@@ -196,6 +196,30 @@ export function ReferencePage({ theme }: { theme: "light" | "dark" }) {
         call, and headless runs deny calls that need a prompt.{" "}
         <a href="#/guide/chapter-14-mcp">Try the MCP experiment →</a>
       </p>
+      <h2 className="section-heading">Connect an editor over ACP</h2>
+      <p>
+        Configure an ACP client to launch <code>harness-acp</code> from your
+        installed environment. From a repository checkout, use the following
+        launch command with a model you have configured.
+      </p>
+      <CodeBlock
+        title="Editor launch command"
+        language="bash"
+        theme={theme}
+        code="uv run harness-acp --model openai/gpt-4o --permission-mode ask"
+      />
+      <p>
+        The process waits for JSON-RPC messages on stdin. Keep stdout clear
+        for replies and use <code>--log-file</code> for diagnostics. The editor
+        displays approval requests, streams tool progress and can cancel a
+        prompt without closing the session.{" "}
+        <a href="#/guide/chapter-15-acp">Try the ACP experiment →</a>
+      </p>
+      <p>
+        File tools stay within the session directory by default.
+        The ACP flag <code>--allow-outside-workspace</code> removes that path
+        restriction for every session in the process, including writes and deletions.
+      </p>
       <h2 className="section-heading">Limit a run</h2>
       <p>
         Run limits are optional. Try <code>--max-turns 6 --max-tool-calls 10</code>{" "}
