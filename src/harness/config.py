@@ -24,7 +24,7 @@ _PERMISSION_RANK: dict[str, int] = {
 
 # Keys that an untrusted project .harness.toml is never allowed to set.
 _UNTRUSTED_TOP_LEVEL_KEYS: frozenset[str] = frozenset(
-    {"api_key", "api_keys", "providers", "sessions", "extensions"}
+    {"api_key", "api_keys", "providers", "sessions", "extensions", "mcp_servers"}
 )
 
 
@@ -91,6 +91,17 @@ class ExtensionsConfig(FrozenModel):
     enabled: list[str] = Field(default_factory=list)
 
 
+class McpServerConfig(FrozenModel):
+    """Trusted user-level stdio MCP server definition."""
+
+    command: str = Field(min_length=1)
+    args: list[str] = Field(default_factory=list)
+    env: dict[str, str] = Field(default_factory=dict)
+    cwd: str | None = None
+    timeout: float | None = Field(default=None, gt=0)
+    enabled: bool = True
+
+
 class HarnessConfig(FrozenModel):
     """Validated application configuration assembled across all precedence layers."""
 
@@ -103,6 +114,7 @@ class HarnessConfig(FrozenModel):
     sessions: SessionsConfig = Field(default_factory=SessionsConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     extensions: ExtensionsConfig = Field(default_factory=ExtensionsConfig)
+    mcp_servers: dict[str, McpServerConfig] = Field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

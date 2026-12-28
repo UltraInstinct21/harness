@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, get_type_hints
 from uuid import uuid4
 
-from pydantic import BaseModel, create_model
+from pydantic import BaseModel, ConfigDict, create_model
 
 from harness.types import ToolDetails, ToolSpec
 
@@ -53,6 +53,13 @@ def truncate_head_tail(
 class ToolOutput:
     content: str
     details: ToolDetails
+    is_error: bool = False
+
+
+class RawToolArgs(BaseModel):
+    """Permissive pass-through argument model for external JSON-schema tools (e.g. MCP)."""
+
+    model_config = ConfigDict(extra="allow")
 
 
 def _normalize_output(value: object) -> str:
@@ -80,6 +87,7 @@ class Tool:
     handler: Callable[[Any], Any | Awaitable[Any]]
     timeout: float | None = None
     no_timeout: bool = False
+    input_schema: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         # Validate invariants early at construction time, not mid-agent-run
@@ -98,11 +106,16 @@ class Tool:
 
     @property
     def spec(self) -> ToolSpec:
-        """Build the provider-independent ToolSpec from args_model's JSON schema."""
+        """Build the provider-independent ToolSpec from input_schema or args_model."""
+        schema = (
+            dict(self.input_schema)
+            if self.input_schema is not None
+            else self.args_model.model_json_schema()
+        )
         return ToolSpec(
             name=self.name,
             description=self.description,
-            input_schema=self.args_model.model_json_schema(),
+            input_schema=schema,
         )
 
     async def invoke(self, raw_args: dict[str, object]) -> str:

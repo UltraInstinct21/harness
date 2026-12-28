@@ -4,7 +4,7 @@ from harness.tools.accumulator import (
     StreamAccumulator,
     accumulate_stream,
 )
-from harness.tools.base import Tool, tool, truncate_head_tail
+from harness.tools.base import RawToolArgs, Tool, ToolOutput, tool, truncate_head_tail
 from harness.tools.builtin import (
     EditFileArgs,
     EditOperation,
@@ -55,6 +55,7 @@ __all__ = [
     "MalformedToolCall",
     "MoveFileArgs",
     "QuestionHandler",
+    "RawToolArgs",
     "ReadFileArgs",
     "ShellArgs",
     "StreamAccumulator",
@@ -62,6 +63,7 @@ __all__ = [
     "TodoStatus",
     "TodoWriteArgs",
     "Tool",
+    "ToolOutput",
     "ToolRegistry",
     "WebFetchArgs",
     "WriteFileArgs",

@@ -176,6 +176,26 @@ export function ReferencePage({ theme }: { theme: "light" | "dark" }) {
         They run with your process privileges.{" "}
         <a href="#/guide/chapter-13-hooks-and-skills">Try the hook experiment →</a>
       </p>
+      <h2 className="section-heading">Connect an MCP server</h2>
+      <p>
+        Replace the example path with a trusted stdio server executable in your
+        user config. Harness starts it at launch, before any tool prompts.
+        Project <code>.harness.toml</code> files cannot start servers.
+      </p>
+      <CodeBlock
+        title="~/.config/harness/config.toml (Linux)"
+        language="toml"
+        theme={theme}
+        code={'[mcp_servers.docs]\ncommand = "/path/to/docs-server"\ntimeout = 30.0'}
+      />
+      <p>
+        Restart Harness and run <code>/mcp</code> to see startup errors and
+        discovered names. If the server offers <code>search</code>, look for{" "}
+        <code>mcp__docs__search</code> in <code>/tools</code>. By default,
+        workspace and ask modes require approval, read-only mode denies the
+        call, and headless runs deny calls that need a prompt.{" "}
+        <a href="#/guide/chapter-14-mcp">Try the MCP experiment →</a>
+      </p>
       <h2 className="section-heading">Limit a run</h2>
       <p>
         Run limits are optional. Try <code>--max-turns 6 --max-tool-calls 10</code>{" "}

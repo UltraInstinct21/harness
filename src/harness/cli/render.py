@@ -1,7 +1,7 @@
 """Monochrome dark-mode Rich renderer for AgentEvents, Markdown, and CLI views."""
 
 import io
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from rich import box
@@ -30,6 +30,7 @@ from harness.cli.theme import (
     MONOCHROME_THEME,
     sanitize_terminal_text,
 )
+from harness.mcp import McpServerInfo
 from harness.permissions import PermissionPolicy
 from harness.skills import SkillRegistry
 from harness.tools import AskUserArgs, ToolRegistry
@@ -352,6 +353,7 @@ class TerminalRenderer:
             ("/retry", "Resubmit the latest cancelled prompt"),
             ("/timing", "Inspect model, tool and approval timings"),
             ("/tools", "List available tools"),
+            ("/mcp", "List connected MCP servers and discovered tools"),
             ("/skill [name|off <name>|clear]", "List or activate Markdown skills"),
             ("/context", "Estimate input and reserved output tokens"),
             (
@@ -417,6 +419,29 @@ class TerminalRenderer:
         for skill in skills:
             marker = "* " if skill.name.lower() in active else "  "
             table.add_row(f"{marker}{skill.name}", skill.source, skill.description)
+        self.console.print(table)
+
+    def render_mcp_servers(self, servers: Sequence[McpServerInfo]) -> None:
+        if not servers:
+            self.render_info(
+                "No MCP servers configured. Add [mcp_servers.<name>] in your user config.toml."
+            )
+            return
+        table = Table(
+            box=box.SIMPLE,
+            border_style="border",
+            header_style="accent",
+            show_edge=False,
+        )
+        table.add_column("Server", style="primary", no_wrap=True)
+        table.add_column("Status", style="muted", no_wrap=True)
+        table.add_column("Details", style="secondary")
+        for server in servers:
+            if server.error:
+                table.add_row(server.name, "error", sanitize_terminal_text(server.error))
+            else:
+                tools_summary = ", ".join(server.tools) if server.tools else "no tools"
+                table.add_row(server.name, f"connected ({len(server.tools)})", tools_summary)
         self.console.print(table)
 
     def render_usage_summary(

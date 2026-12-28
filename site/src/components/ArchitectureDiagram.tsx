@@ -72,12 +72,12 @@ export function ArchitectureDiagram() {
               <span className="arch-layer-name">Tools, Permissions &amp; Runtime</span>
             </div>
             <div className="arch-layer-subpath mono">
-              tools/, permissions.py, runtime/local.py
+              tools/, permissions.py, runtime/local.py, mcp/
             </div>
             <p className="arch-layer-desc">
               <code>PermissionPolicy</code> checks each tool call. File search,
               edits and shell commands use the local runtime. Web requests,
-              checklists and user questions have separate handlers.
+              checklists and user questions have separate handlers. MCP tools use the same registry and call server processes over stdio.
             </p>
           </div>
         </div>
@@ -139,7 +139,7 @@ export function ArchitectureDiagram() {
       </div>
 
       <figcaption className="diagram-caption">
-        Five-layer architecture after Stage 11. Terminal UI dependencies (Typer,
+        Five-layer architecture after Stage 12. Terminal UI dependencies (Typer,
         Rich, Prompt Toolkit) stay strictly inside Layer 5, verified by an
         automated import-boundary test.
       </figcaption>
