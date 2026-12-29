@@ -3,6 +3,7 @@
 import asyncio
 import os
 import sys
+import tempfile
 from collections.abc import Mapping
 from functools import partial
 from pathlib import Path
@@ -663,6 +664,8 @@ def cli(
     tools = register_builtin_tools(
         ToolRegistry(),
         runtime,
+        max_output_chars=cfg.budget.max_tool_output_chars,
+        spill_dir=Path(tempfile.gettempdir()) / "rath-spill",
         on_todos_update=lambda items: setattr(state, "todos", items),
     )
 

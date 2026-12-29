@@ -1207,3 +1207,41 @@ def test_zen_default_user_agent_version_is_current() -> None:
     version = default_opencode_version()
     assert opencode_free_headers()["User-Agent"] == f"opencode/latest/{version}/cli"
     assert tuple(int(p) for p in version.split(".")) >= (2, 6, 7)
+
+
+def test_llama_cpp_context_overflow_classified_as_context_length_error() -> None:
+    exc = _error_from_response(
+        400,
+        httpx.Headers(),
+        '{"error":{"type":"exceed_context_size_error","message":"request (68263 tokens) exceeds the available context size (65536 tokens), try increasing it"}}',
+        "llama_cpp",
+    )
+    assert isinstance(exc, ContextLengthError)
+
+
+def test_llama_cpp_parallel_slot_context_window_division() -> None:
+    from rath_cli.provider.llama_cpp import _extract_context_window_from_models
+
+    args_payload = {
+        "data": [
+            {
+                "id": "unsloth/Qwen4-35B-A3B-GGUF:UD-Q8_K_XL",
+                "status": {
+                    "args": ["--ctx-size", "131072", "-np", "2"],
+                },
+            }
+        ]
+    }
+    assert _extract_context_window_from_models(args_payload) == 65_536
+
+    preset_payload = {
+        "data": [
+            {
+                "id": "unsloth/Qwen4-35B-A3B-GGUF:UD-Q8_K_XL",
+                "status": {
+                    "preset": "ctx-size = 196608\nparallel = 3\n",
+                },
+            }
+        ]
+    }
+    assert _extract_context_window_from_models(preset_payload) == 65_536

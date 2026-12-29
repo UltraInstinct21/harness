@@ -340,7 +340,7 @@ class ShellArgs(BaseModel):
         default=None, description="Optional subdirectory inside the workspace."
     )
     timeout: float = Field(
-        default=30.0, gt=0, le=300.0, description="Timeout in seconds (max 300)."
+        default=120.0, gt=0, description="Timeout in seconds (default 120)."
     )
 
 
@@ -370,12 +370,14 @@ def _format_command_result(
 def make_shell_tool(
     runtime: Runtime,
     *,
-    max_timeout: float = 300.0,
+    max_timeout: float | None = None,
     max_output_chars: int = _DEFAULT_MAX_OUTPUT_CHARS,
     spill_dir: Path | None = None,
 ) -> Tool:
     async def _handle(args: ShellArgs) -> ToolOutput:
-        effective_timeout = min(args.timeout, max_timeout)
+        effective_timeout = (
+            min(args.timeout, max_timeout) if max_timeout is not None else args.timeout
+        )
         result = await runtime.execute(
             args.command,
             timeout=effective_timeout,
@@ -402,8 +404,10 @@ def make_shell_tool(
         ),
         args_model=ShellArgs,
         handler=_handle,
-        # Buffer above max_timeout so LocalRuntime handles process-group timeout first
-        timeout=max_timeout + 5.0,
+        # LocalRuntime enforces each command's exact process-group timeout;
+        # only cap at the Tool wrapper when max_timeout is explicitly configured.
+        timeout=(max_timeout + 5.0) if max_timeout is not None else None,
+        no_timeout=max_timeout is None,
     )
 
 
@@ -411,7 +415,7 @@ def create_builtin_tools(
     runtime: Runtime,
     *,
     max_output_chars: int = _DEFAULT_MAX_OUTPUT_CHARS,
-    shell_max_timeout: float = 300.0,
+    shell_max_timeout: float | None = None,
     spill_dir: Path | None = None,
     include_web_fetch: bool = True,
     web_transport: httpx.AsyncBaseTransport | None = None,
@@ -463,7 +467,7 @@ def register_builtin_tools(
     *,
     overwrite: bool = False,
     max_output_chars: int = _DEFAULT_MAX_OUTPUT_CHARS,
-    shell_max_timeout: float = 300.0,
+    shell_max_timeout: float | None = None,
     spill_dir: Path | None = None,
     include_web_fetch: bool = True,
     web_transport: httpx.AsyncBaseTransport | None = None,

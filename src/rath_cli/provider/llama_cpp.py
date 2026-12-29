@@ -74,6 +74,8 @@ def _extract_context_window_from_models(
         if isinstance(status, dict):
             args = status.get("args")
             if isinstance(args, list):
+                ctx_val: int | None = None
+                parallel_val = 1
                 for idx, arg in enumerate(args):
                     if arg in ("--ctx-size", "-c") and idx + 1 < len(args):
                         try:
@@ -81,18 +83,41 @@ def _extract_context_window_from_models(
                         except (TypeError, ValueError):
                             continue
                         if val > 0:
-                            return val
+                            ctx_val = val
+                    elif arg in ("--parallel", "-np") and idx + 1 < len(args):
+                        try:
+                            p_val = int(args[idx + 1])
+                        except (TypeError, ValueError):
+                            continue
+                        if p_val > 0:
+                            parallel_val = p_val
+                if ctx_val is not None:
+                    return max(1, ctx_val // parallel_val)
             preset = status.get("preset")
             if isinstance(preset, str):
+                ctx_val = None
+                parallel_val = 1
                 for line in preset.splitlines():
                     key, sep, raw_val = line.partition("=")
-                    if sep and key.strip() in ("ctx-size", "n-ctx", "n_ctx"):
+                    if not sep:
+                        continue
+                    norm_key = key.strip()
+                    if norm_key in ("ctx-size", "n-ctx", "n_ctx"):
                         try:
                             val = int(raw_val.strip())
                         except ValueError:
                             continue
                         if val > 0:
-                            return val
+                            ctx_val = val
+                    elif norm_key in ("parallel", "n-parallel", "np"):
+                        try:
+                            p_val = int(raw_val.strip())
+                        except ValueError:
+                            continue
+                        if p_val > 0:
+                            parallel_val = p_val
+                if ctx_val is not None:
+                    return max(1, ctx_val // parallel_val)
         meta = entry.get("meta")
         if isinstance(meta, dict):
             n_ctx = meta.get("n_ctx_train")

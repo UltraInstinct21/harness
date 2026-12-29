@@ -29,7 +29,8 @@ from rath_cli.context import ContextBuilder, ContextError
 from rath_cli.hooks import HookContext, HookRegistry
 from rath_cli.observability import bind_correlation, classify_error
 from rath_cli.permissions import PermissionPolicy
-from rath_cli.provider.base import ModelProvider, ProviderError
+from rath_cli.provider.base import ContextLengthError, ModelProvider, ProviderError
+from rath_cli.provider.catalog import parse_context_window_from_error
 from rath_cli.tools.accumulator import AccumulatedResponse, StreamAccumulator
 from rath_cli.tools.base import Tool, truncate_head_tail
 from rath_cli.tools.registry import ToolRegistry
@@ -205,6 +206,7 @@ class Agent:
         budget = self._config.budget
         run_turns = 0
         run_tool_calls = 0
+        consecutive_length_continuations = 0
         last_message: Message | None = None
 
         # Tracks where an in-progress tool-calling turn began so we can roll back
@@ -279,7 +281,10 @@ class Agent:
                     # Build a bounded view before recording or charging a model turn.
                     prior_compacted = state.compacted_count
                     builder = ContextBuilder.create(
-                        self._config, self._provider, self._tools.to_specs()
+                        self._config,
+                        self._provider,
+                        self._tools.to_specs(),
+                        learned_window=state.learned_context_window,
                     )
                     try:
                         if builder.needs_compaction(state):
@@ -387,7 +392,9 @@ class Agent:
 
                     # 4. Stream from provider with safe retries
                     response: AccumulatedResponse | None = None
-                    for attempt in range(self._config.max_provider_retries + 1):
+                    overflow_compacted = False
+                    attempt = 0
+                    while True:
                         acc = StreamAccumulator()
                         yielded_text = False
                         attempt_start = time.monotonic()
@@ -412,6 +419,50 @@ class Agent:
                             response = acc.build()
                             break  # stream succeeded!
                         except ProviderError as exc:
+                            # Reactive recovery: if the server rejects our prompt for
+                            # exceeding context length (e.g. token-dense code/JSON),
+                            # force-compact older history once and retry immediately.
+                            if (
+                                isinstance(exc, ContextLengthError)
+                                and not yielded_text
+                                and not overflow_compacted
+                            ):
+                                overflow_compacted = True
+                                parsed_limit = parse_context_window_from_error(exc.message)
+                                if parsed_limit is not None:
+                                    state.learned_context_window = (
+                                        parsed_limit
+                                        if state.learned_context_window is None
+                                        else min(state.learned_context_window, parsed_limit)
+                                    )
+                                    builder = ContextBuilder.create(
+                                        self._config,
+                                        self._provider,
+                                        self._tools.to_specs(),
+                                        learned_window=state.learned_context_window,
+                                    )
+                                prior_overflow_compacted = state.compacted_count
+                                try:
+                                    compacted_now = builder.compact(state, force=True)
+                                except ContextError:
+                                    compacted_now = False
+                                if compacted_now and state.compacted_count > prior_overflow_compacted:
+                                    request = builder.build_request(state)
+                                    _logger.warning(
+                                        "Context length rejected by provider; force-compacted and retrying",
+                                        extra={
+                                            "event": "context_compacted",
+                                            "turn": run_turns,
+                                            "compacted_count": state.compacted_count,
+                                        },
+                                    )
+                                    yield ContextCompactedEvent(
+                                        run_id=run_id,
+                                        compacted_count=state.compacted_count,
+                                        total_messages=len(state.messages),
+                                    )
+                                    continue
+
                             category = classify_error(exc)
                             can_retry = (
                                 exc.retryable
@@ -437,12 +488,13 @@ class Agent:
                                         f"(delay: {delay:g} seconds)."
                                     )
                                 else:
+                                    attempt += 1
                                     _logger.warning(
                                         "Provider retry scheduled",
                                         extra={
                                             "event": "retry_scheduled",
                                             "turn": run_turns,
-                                            "attempt": attempt + 1,
+                                            "attempt": attempt,
                                             "delay_seconds": round(delay, 3),
                                             "error_category": category,
                                         },
@@ -450,7 +502,7 @@ class Agent:
                                     yield RetryScheduledEvent(
                                         run_id=run_id,
                                         turn=run_turns,
-                                        attempt=attempt + 1,
+                                        attempt=attempt,
                                         delay_seconds=delay,
                                         error=exc.message,
                                     )
@@ -512,6 +564,10 @@ class Agent:
                     if response.usage is None or response.usage.completion_tokens is None:
                         complete = False
                     if response.usage is not None:
+                        if response.usage.prompt_tokens is not None:
+                            state.last_prompt_tokens = response.usage.prompt_tokens
+                            state.last_prompt_msg_count = len(state.messages)
+                            state.last_prompt_compacted_count = state.compacted_count
                         run_usage = run_usage.plus(response.usage)
                         total = state.record_usage(response.usage)
                         yield UsageUpdatedEvent(
@@ -529,8 +585,24 @@ class Agent:
                         # Remember index BEFORE appending assistant message w/ tool calls
                         incomplete_turn_start = len(state.messages)
 
-                    state.messages.append(response.message)
-                    last_message = response.message
+                    is_length_truncated = (
+                        not has_tools
+                        and response.finish_reason == "length"
+                        and consecutive_length_continuations
+                        < self._config.max_length_continuations
+                    )
+                    if is_length_truncated and not response.message.content:
+                        # Thinking models can exhaust max_tokens inside reasoning
+                        # without emitting text or tool calls; record a non-empty
+                        # placeholder to preserve role alternation for all providers.
+                        recorded_message = Message.assistant(
+                            "[Output truncated at token limit before emitting a response or tool call.]"
+                        )
+                    else:
+                        recorded_message = response.message
+
+                    state.messages.append(recorded_message)
+                    last_message = recorded_message
                     yield MessageCompletedEvent(
                         run_id=run_id,
                         turn=run_turns,
@@ -538,7 +610,37 @@ class Agent:
                         finish_reason=response.finish_reason,
                     )
 
-                    # 8. Stop condition: no tool calls -> we're done!
+                    # 8. Recover from output-length truncation instead of exiting early
+                    if is_length_truncated:
+                        consecutive_length_continuations += 1
+                        if not response.message.content:
+                            nudge = (
+                                "Your previous response hit the output token limit "
+                                "before emitting a tool call or final answer. Keep "
+                                "your reasoning concise and directly emit your next "
+                                "tool call or final answer."
+                            )
+                        else:
+                            nudge = (
+                                "Your previous response was truncated by the output "
+                                "token limit. Continue concisely from where you left "
+                                "off and complete any remaining tool calls or answer."
+                            )
+                        state.messages.append(Message.user(nudge))
+                        _logger.warning(
+                            "Response truncated at output token limit; continuing",
+                            extra={
+                                "event": "length_continuation",
+                                "turn": run_turns,
+                                "attempt": consecutive_length_continuations,
+                                "empty_content": not response.message.content,
+                            },
+                        )
+                        continue
+
+                    consecutive_length_continuations = 0
+
+                    # 8b. Stop condition: no tool calls -> we're done!
                     if not has_tools:
                         final_stop_reason = "completed"
                         state.status = "completed"

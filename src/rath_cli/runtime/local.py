@@ -682,7 +682,7 @@ class LocalRuntime:
                         truncated = True
                         break
                     p = Path(raw_path.decode("utf-8", errors="replace")).resolve()
-                    if p.is_relative_to(self._workspace_root):
+                    if self._allow_outside_workspace or p.is_relative_to(self._workspace_root):
                         matches.append(GrepMatch(path=self._rel_posix(p)))
             else:
                 while True:
@@ -701,7 +701,7 @@ class LocalRuntime:
                     except ValueError:
                         continue
                     p = Path(file_part).resolve()
-                    if not p.is_relative_to(self._workspace_root):
+                    if not self._allow_outside_workspace and not p.is_relative_to(self._workspace_root):
                         continue
                     if len(matches) >= max_results:
                         truncated = True

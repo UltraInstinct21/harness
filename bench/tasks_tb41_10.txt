@@ -1,0 +1,13 @@
+# Curated 10-task Terminal-Bench 4.1 CPU-only slice (all <= 4 GiB RAM, <= 4 CPUs)
+# Balanced across Software, Security, Operations, ML, Science, and Media.
+# First task (bun-sourcemap-leak) is also used for the 1-task --smoke test.
+bun-sourcemap-leak
+wal-recovery-ordering
+session-window-debug
+kv-live-surgery
+mvcc-lsm-compaction
+interleaved-vigenere
+cargo-flight-dispatch
+embedding-drift-monitor
+foodstuff-beta-activity
+music-harmony

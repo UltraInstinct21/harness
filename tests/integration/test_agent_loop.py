@@ -10,6 +10,7 @@ from rath_cli.agent import (
     AgentEvent,
     AgentState,
     AgentTextDeltaEvent,
+    ContextCompactedEvent,
     ExecutionBudget,
     MessageCompletedEvent,
     RunCancelledEvent,
@@ -23,11 +24,13 @@ from rath_cli.agent import (
 )
 from rath_cli.provider import (
     AuthenticationError,
+    ContextLengthError,
     ProviderUnavailableError,
     RateLimitError,
 )
 from rath_cli.tools import Tool, ToolRegistry
 from rath_cli.types import (
+    Message,
     MessageEndEvent,
     MessageStartEvent,
     ProviderErrorEvent,
@@ -427,3 +430,122 @@ async def test_default_budget_is_unlimited_turns_and_tool_calls() -> None:
     assert final.stop_reason == "completed"
     assert final.turns == 13
     assert state.tool_calls_executed == 12
+
+
+async def test_empty_length_truncation_continues_and_recovers() -> None:
+    provider = ScriptedProvider(
+        [
+            # Turn 1: thinking model exhausts max_tokens before emitting text/tool call
+            [
+                UsageEvent(usage=Usage(prompt_tokens=100, completion_tokens=8192, total_tokens=8292)),
+                MessageEndEvent(finish_reason="length"),
+            ],
+            # Turn 2: after continuation nudge, model emits a tool call
+            [
+                ToolCallStartEvent(id="c1", name="add"),
+                ToolCallDeltaEvent(id="c1", arguments_delta='{"a": 4, "b": 5}'),
+                ToolCallEndEvent(id="c1"),
+                MessageEndEvent(finish_reason="tool_use"),
+            ],
+            # Turn 3: final answer
+            [
+                TextDeltaEvent(text="The answer is 9."),
+                MessageEndEvent(finish_reason="stop"),
+            ],
+        ]
+    )
+    state = AgentState()
+    agent = Agent(provider, AgentConfig(model="qwen4"), tools=_make_add_registry())
+    events = await _collect(agent, "Add 4 and 5", state=state)
+
+    final = events[-1]
+    assert isinstance(final, RunCompletedEvent)
+    assert final.stop_reason == "completed"
+    assert final.turns == 3
+    assert final.final_message is not None
+    assert final.final_message.text == "The answer is 9."
+    assert state.tool_calls_executed == 1
+
+
+async def test_length_continuations_are_bounded() -> None:
+    provider = ScriptedProvider(
+        [
+            [MessageEndEvent(finish_reason="length")],
+            [MessageEndEvent(finish_reason="length")],
+            [MessageEndEvent(finish_reason="length")],
+        ]
+    )
+    agent = Agent(provider, AgentConfig(model="qwen4", max_length_continuations=2))
+    events = await _collect(agent, "think forever")
+    final = events[-1]
+    assert isinstance(final, RunCompletedEvent)
+    assert final.stop_reason == "completed"
+    assert final.turns == 3  # initial turn + 2 bounded continuations
+
+
+async def test_context_length_error_auto_compacts_and_retries() -> None:
+    provider = ScriptedProvider(
+        [
+            ContextLengthError(
+                "request (68263 tokens) exceeds the available context size (65536 tokens)",
+                provider="llama_cpp",
+                status_code=400,
+            ),
+            [
+                TextDeltaEvent(text="Recovered after compaction."),
+                MessageEndEvent(finish_reason="stop"),
+            ],
+        ]
+    )
+    state = AgentState(
+        messages=[
+            Message.user("old context " + "x" * 1200),
+            Message.assistant("old answer " + "y" * 1200),
+            Message.user("more context " + "z" * 1200),
+            Message.assistant("more answer " + "w" * 1200),
+        ]
+    )
+    agent = Agent(provider, AgentConfig(model="m", context_window=65_536))
+    events = await _collect(agent, "continue", state=state)
+
+    assert any(isinstance(e, ContextCompactedEvent) for e in events)
+    final = events[-1]
+    assert isinstance(final, RunCompletedEvent)
+    assert final.final_message is not None
+    assert final.final_message.text == "Recovered after compaction."
+    assert state.compacted_count > 0
+
+
+async def test_unknown_model_learns_context_window_from_error_and_recovers() -> None:
+    provider = ScriptedProvider(
+        [
+            ContextLengthError(
+                "request (68263 tokens) exceeds the available context size (65536 tokens)",
+                provider="openrouter",
+                status_code=400,
+            ),
+            [
+                TextDeltaEvent(text="Recovered with learned window."),
+                MessageEndEvent(finish_reason="stop"),
+            ],
+        ]
+    )
+    state = AgentState(
+        messages=[
+            Message.user("old context " + "x" * 1200),
+            Message.assistant("old answer " + "y" * 1200),
+            Message.user("more context " + "z" * 1200),
+            Message.assistant("more answer " + "w" * 1200),
+        ]
+    )
+    # Brand-new unknown model with no context_window configured anywhere
+    agent = Agent(provider, AgentConfig(model="acme/brand-new-99b"))
+    events = await _collect(agent, "continue", state=state)
+
+    assert state.learned_context_window == 65_536
+    assert any(isinstance(e, ContextCompactedEvent) for e in events)
+    final = events[-1]
+    assert isinstance(final, RunCompletedEvent)
+    assert final.final_message is not None
+    assert final.final_message.text == "Recovered with learned window."
+    assert state.compacted_count > 0

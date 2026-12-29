@@ -339,5 +339,13 @@ async def test_allow_outside_workspace_opt_in(tmp_path: Path) -> None:
     listed = await open_rt.list_dir(str(outside))
     assert any(entry.name == "config.txt" for entry in listed.entries)
 
+    grepped = await open_rt.grep("v2", path=str(outside))
+    assert len(grepped.matches) == 1
+    assert grepped.matches[0].path.endswith("config.txt")
+
+    grepped_files = await open_rt.grep("v2", path=str(outside), files_only=True)
+    assert len(grepped_files.matches) == 1
+    assert grepped_files.matches[0].path.endswith("config.txt")
+
     await open_rt.delete_file(str(external_file))
     assert not external_file.exists()

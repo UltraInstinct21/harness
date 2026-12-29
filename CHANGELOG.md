@@ -2,6 +2,20 @@
 
 All notable changes to **Rath** (`rath-cli`) are documented in this file.
 
+## [0.1.3] - 2026-12-29
+
+### Added
+- **Dynamic context-window discovery (`rath_cli.provider.catalog`):** Automatically resolves model context limits for new or unlisted models without hardcoding—probing live `/models` endpoints (OpenRouter `context_length` / `top_provider.context_length`, vLLM/SGLang `max_model_len`, OpenCode `limit.context`), falling back to a 24h locally cached `models.dev/api.json` index (offline-safe, opt-out via `RATH_DISABLE_MODELS_DEV=1`), and self-healing by parsing server-reported token limits from `ContextLengthError` messages into `AgentState.learned_context_window`.
+- **TUI dynamic probing on model switch:** Switching models in `/model` resets any stale learned context limit and asynchronously probes the newly selected provider/model.
+
+### Fixed
+- **Thinking-model length truncation recovery:** `Agent.run` now recovers from `finish_reason="length"` turns (including empty reasoning-only outputs) with bounded continuation nudges (`max_length_continuations=3`) instead of terminating prematurely.
+- **No artificial `max_tokens` cap on OpenAI-compatible servers:** `ContextBuilder.build_request` omits `max_tokens` unless explicitly configured (keeping `reserve` strictly for compaction budgeting) and raises Anthropic's `DEFAULT_MAX_TOKENS` from `4096` to `16384`.
+- **Live prompt-token compaction calibration & reactive recovery:** Calibrates context estimates against real provider `prompt_tokens`, classifies `llama.cpp` context overflow errors (`exceeds the available context size`, `exceed_context_size`, `context window`) as `ContextLengthError`, and force-compacts + retries on overflow.
+- **Parallel `llama.cpp` per-slot context detection:** Divides `--ctx-size` / `ctx-size` by `--parallel` / `-np` when probing `/v1/models`.
+- **Removed artificial tool/runtime caps & fixed `rg` outside-workspace grep:** Removed hard Pydantic `le=` caps on `run_shell` (`timeout`), `list_dir`, `glob`, and `grep`; fixed `_grep_rg` dropping matches when `allow_outside_workspace=True`; wired `budget.max_tool_output_chars` and spill directory into built-in tools; removed the default `tool_timeout` cap.
+- **Harbor Terminal-Bench 4.1 support:** Updated `bench/` scripts and `harbor_agent.py` for `terminal-bench/terminal-bench-cpu-only`, ATIF trajectory sanitization, and Harbor skills support.
+
 ## [0.1.2] - 2026-12-29
 
 ### Changed

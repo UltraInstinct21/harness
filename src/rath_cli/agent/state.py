@@ -49,11 +49,12 @@ class AgentConfig(FrozenModel):
     compact_target: float = Field(default=0.65, gt=0.0, lt=1.0)
     project_instructions: str | None = None
     skill_instructions: tuple[str, ...] = ()
-    tool_timeout: float | None = Field(default=30.0, gt=0)
+    tool_timeout: float | None = Field(default=None, gt=0)
     max_provider_retries: int = Field(default=2, ge=0)
     max_retry_delay_seconds: float = Field(default=10.0, ge=0.0)
     retry_base_delay: float = Field(default=0.5, ge=0.0)
     retry_jitter: bool = True
+    max_length_continuations: int = Field(default=3, ge=0)
     parallel_tool_execution: bool = True
     max_parallel_tools: int = Field(default=8, ge=1)
     budget: ExecutionBudget = Field(default_factory=ExecutionBudget)
@@ -84,6 +85,10 @@ class AgentState:
     cancelled: set[int] = field(default_factory=set)
     summaries: dict[int, RunMetrics] = field(default_factory=dict)
     last_usage: Usage | None = None
+    last_prompt_tokens: int | None = None
+    last_prompt_msg_count: int = 0
+    last_prompt_compacted_count: int = 0
+    learned_context_window: int | None = None
 
     def record_usage(self, usage: Usage | None) -> Usage:
         """Add one turn's token usage into ``total_usage`` and return the new total."""

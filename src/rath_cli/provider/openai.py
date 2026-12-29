@@ -15,11 +15,16 @@ from rath_cli.provider.base import (
     ProviderUnavailableError,
     RateLimitError,
 )
+from rath_cli.provider.catalog import (
+    extract_context_window_from_models_payload,
+    fetch_models_dev_context_window,
+)
 from rath_cli.sse import iter_sse_events
 from rath_cli.types import (
     Message,
     MessageEndEvent,
     MessageStartEvent,
+    ModelMetadata,
     ModelRequest,
     ProviderErrorEvent,
     StreamEvent,
@@ -162,6 +167,9 @@ def _error_from_response(
             "context_length" in text
             or "maximum context" in text
             or "too many tokens" in text
+            or "exceeds the available context size" in text
+            or "exceed_context_size" in text
+            or "context window" in text
         ):
             return ContextLengthError(message, provider=provider, status_code=status)
         return InvalidRequestError(message, provider=provider, status_code=status)
@@ -278,6 +286,7 @@ class OpenAICompatibleProvider:
         self._include_usage = include_usage
         self._free_model_shaping = free_model_shaping
         self._auto_free_lane = auto_free_lane
+        self._detected_context_windows: dict[str, int] = {}
         self._client = httpx.AsyncClient(
             base_url=base_url,
             headers={
@@ -291,6 +300,40 @@ class OpenAICompatibleProvider:
     @property
     def name(self) -> str:
         return self._name
+
+    def metadata(self, model: str) -> ModelMetadata:
+        return ModelMetadata(
+            model=model,
+            provider=self.name,
+            context_window=self._detected_context_windows.get(model),
+        )
+
+    async def probe_context_window(
+        self, model: str, *, timeout: float = 5.0
+    ) -> int | None:
+        """Discover ``model``'s context window from live ``/models`` or cached models.dev."""
+        cached = self._detected_context_windows.get(model)
+        if cached is not None:
+            return cached
+
+        try:
+            response = await self._client.get("/models", timeout=timeout)
+            if response.status_code == 200:
+                ctx = extract_context_window_from_models_payload(
+                    response.json(), model=model
+                )
+                if ctx is not None:
+                    self._detected_context_windows[model] = ctx
+                    return ctx
+        except (httpx.HTTPError, ValueError):
+            pass
+
+        ctx = await fetch_models_dev_context_window(
+            self.name, model, timeout=timeout
+        )
+        if ctx is not None:
+            self._detected_context_windows[model] = ctx
+        return ctx
 
     async def stream(self, request: ModelRequest) -> AsyncGenerator[StreamEvent]:
         body = _build_body(request, include_usage=self._include_usage)

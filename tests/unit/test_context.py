@@ -231,3 +231,44 @@ def test_configurable_percentage_thresholds():
     assert b.compact(state) is True
     assert state.compacted_count > 0
     assert "compacts at 40%" in b.report(state)
+
+
+def test_default_output_reserve_and_qwen4_window():
+    assert known_context_window("unsloth/Qwen4-35B-A3B-GGUF:UD-Q8_K_XL") == 262_144
+    b32 = ContextBuilder.create(AgentConfig(model="m", context_window=32_768), None, [])
+    b64 = ContextBuilder.create(AgentConfig(model="m", context_window=65_536), None, [])
+    b200 = ContextBuilder.create(AgentConfig(model="m", context_window=200_000), None, [])
+    assert b32.reserve == 8192
+    assert b64.reserve == 16_384
+    assert b200.reserve == 16_384
+    # Reserve is for compaction budgeting; build_request omits max_tokens unless configured.
+    assert b64.build_request(AgentState(messages=[Message.user("hi")])).max_tokens is None
+    explicit = ContextBuilder.create(
+        AgentConfig(model="m", context_window=65_536, max_tokens=4096), None, []
+    )
+    assert explicit.build_request(AgentState(messages=[Message.user("hi")])).max_tokens == 4096
+
+
+def test_live_prompt_token_calibration_triggers_compaction():
+    # Window 1000 -> reserve 250 -> budget 750 -> threshold 85% = 637.5 tokens.
+    # History alone estimates well below 637, but real prompt_tokens reports 700
+    # (as happens with token-dense JSON/MIDI/code).
+    b = builder(1000)
+    state = AgentState(
+        messages=[
+            Message.user("step 1"),
+            Message.assistant("ok 1"),
+            Message.user("step 2"),
+            Message.assistant("ok 2"),
+            Message.user("step 3"),
+        ]
+    )
+    assert b.needs_compaction(state) is False
+    state.last_prompt_tokens = 700
+    state.last_prompt_msg_count = len(state.messages)
+    state.last_prompt_compacted_count = 0
+
+    assert b.needs_compaction(state) is True
+    assert b.compact(state) is True
+    assert state.compacted_count > 0
+    assert state.last_prompt_tokens is None

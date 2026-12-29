@@ -62,7 +62,10 @@ def _parse_bool(value: Any, default: bool) -> bool:
 class HarnessAgent(BaseInstalledAgent):
     """Run the Harness CLI headlessly inside a Harbor task environment."""
 
-    capabilities: ClassVar[AgentCapabilities] = AgentCapabilities(atif=True)
+    capabilities: ClassVar[AgentCapabilities] = AgentCapabilities(
+        atif=True,
+        skills=True,
+    )
 
     _TRACE_FILENAME: ClassVar[str] = "harness_trace.jsonl"
     _STDERR_FILENAME: ClassVar[str] = "harness_stderr.log"
@@ -287,8 +290,15 @@ class HarnessAgent(BaseInstalledAgent):
         # Exit code 2 (EXIT_BUDGET) means a user-configured cap (e.g. --max-duration)
         # stopped the agent cleanly; allow Harbor to grade container state instead of
         # aborting with NonZeroAgentExitCodeError.
+        skills_setup = ""
+        if self.skills_dir:
+            skills_setup = (
+                f"mkdir -p ~/.config/rath/skills && "
+                f"cp -r {shlex.quote(self.skills_dir)}/* ~/.config/rath/skills/ 2>/dev/null || true; "
+            )
         command = (
             f'export PATH="/usr/local/bin:/root/.local/bin:$PATH"; '
+            f"{skills_setup}"
             f"{cli_cmd} < {shlex.quote(instruction_path)} "
             f"> {shlex.quote(trace_path)} 2> {shlex.quote(stderr_path)}; "
             f'rc=$?; if [ "$rc" -eq 2 ]; then exit 0; else exit "$rc"; fi'
@@ -417,6 +427,20 @@ class HarnessAgent(BaseInstalledAgent):
                 )
 
             obs_results = turn_observations.get(turn)
+            if obs_results:
+                valid_call_ids = {tc.tool_call_id for tc in tool_calls if tc.tool_call_id}
+                sanitized_obs: list[ObservationResult] = []
+                for obs in obs_results:
+                    if obs.source_call_id is not None and obs.source_call_id not in valid_call_ids:
+                        extra = {**(obs.extra or {}), "unmatched_call_id": obs.source_call_id}
+                        obs = ObservationResult(
+                            source_call_id=None,
+                            content=obs.content,
+                            extra=extra,
+                        )
+                    sanitized_obs.append(obs)
+                obs_results = sanitized_obs
+
             step_kwargs: dict[str, Any] = {
                 "step_id": len(steps) + 1,
                 "source": "agent",
@@ -440,6 +464,8 @@ class HarnessAgent(BaseInstalledAgent):
             total_completion_tokens=total_completion or None,
             total_steps=len(steps),
         )
+        meta["_total_prompt_tokens"] = total_prompt
+        meta["_total_completion_tokens"] = total_completion
         trajectory = Trajectory(
             schema_version="ATIF-v1.7",
             session_id=session_id,
@@ -459,23 +485,36 @@ class HarnessAgent(BaseInstalledAgent):
         if not events:
             return
 
-        trajectory, meta = self._convert_events_to_trajectory(events)
-        context.metadata = {**(context.metadata or {}), **meta}
-        if trajectory is None:
-            return
-
-        trajectory_path = self.logs_dir / "trajectory.json"
+        trajectory: Trajectory | None = None
+        meta: dict[str, Any] = {}
         try:
-            write_text_no_follow(
-                trajectory_path, format_trajectory_json(trajectory.to_json_dict())
+            trajectory, meta = self._convert_events_to_trajectory(events)
+        except Exception as exc:  # noqa: BLE001 — never fail a Harbor trial over ATIF formatting
+            self.logger.warning(
+                "Failed to convert Harness trace to ATIF trajectory: %s", exc
             )
-        except OSError as exc:
-            self.logger.debug("Failed to write trajectory file %s: %s", trajectory_path, exc)
+            meta = {"trajectory_error": str(exc)}
 
-        if trajectory.final_metrics:
-            fm = trajectory.final_metrics
-            in_tok = fm.total_prompt_tokens or 0
-            out_tok = fm.total_completion_tokens or 0
+        in_tok = int(meta.pop("_total_prompt_tokens", 0) or 0)
+        out_tok = int(meta.pop("_total_completion_tokens", 0) or 0)
+        context.metadata = {**(context.metadata or {}), **meta}
+
+        if trajectory is not None:
+            trajectory_path = self.logs_dir / "trajectory.json"
+            try:
+                write_text_no_follow(
+                    trajectory_path, format_trajectory_json(trajectory.to_json_dict())
+                )
+            except OSError as exc:
+                self.logger.debug(
+                    "Failed to write trajectory file %s: %s", trajectory_path, exc
+                )
+            if trajectory.final_metrics:
+                fm = trajectory.final_metrics
+                in_tok = fm.total_prompt_tokens or in_tok
+                out_tok = fm.total_completion_tokens or out_tok
+
+        if in_tok or out_tok:
             context.n_input_tokens = in_tok
             context.n_output_tokens = out_tok
             context.model_usage = {

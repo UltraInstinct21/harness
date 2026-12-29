@@ -353,6 +353,7 @@ class HarnessTUI:
         self._review = ReviewControl()
         self._todo_review = Review("Checklist", Text())
         self._diff_task: asyncio.Task[None] | None = None
+        self._probe_task: asyncio.Task[None] | None = None
         self._pending_tool_calls: dict[str, ToolCallBlock] = {}
         self._md_stream = IncrementalMarkdownStream()
         self._uncommitted_frozen: list[MarkdownSegment] = []
@@ -1105,8 +1106,14 @@ class HarnessTUI:
             except (OSError, SessionError) as exc:
                 self._append_error(str(exc))
                 return
+        changed = (
+            provider_name != self._ctx.provider_name
+            or model_id != self._ctx.model_id
+        )
         self._ctx.provider_name = provider_name
         self._ctx.model_id = model_id
+        if changed:
+            self._ctx.state.learned_context_window = None
         if model_id in self._ctx.recent_models:
             self._ctx.recent_models.remove(model_id)
         self._ctx.recent_models.insert(0, model_id)
@@ -1121,7 +1128,41 @@ class HarnessTUI:
             except (ValueError, OSError, ValidationError):
                 pass
         self._refresh_context_usage()
+        self._schedule_context_probe(provider_name, model_id)
         self._append_info(f"switched model to {provider_name}/{model_id}{saved_note}")
+
+    def _schedule_context_probe(self, provider_name: str, model_id: str) -> None:
+        if self._window is not None or not provider_name or not model_id:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        if self._probe_task is not None and not self._probe_task.done():
+            self._probe_task.cancel()
+
+        async def _probe() -> None:
+            try:
+                provider = self._current_provider()
+            except RuntimeError:
+                return
+            if not isinstance(provider, ContextWindowProbe):
+                return
+            try:
+                window = await provider.probe_context_window(model_id)
+            except asyncio.CancelledError:
+                return
+            except (ProviderError, OSError, ValueError, RuntimeError):
+                return
+            if (
+                window is not None
+                and self._ctx.provider_name == provider_name
+                and self._ctx.model_id == model_id
+            ):
+                self._refresh_context_usage()
+                self._invalidate()
+
+        self._probe_task = loop.create_task(_probe())
 
     def _open_model_dialog(self, *, preferred_provider: str | None = None) -> None:
         if self._is_busy():
@@ -2115,6 +2156,7 @@ class HarnessTUI:
             self._config(),
             self._providers.get(self._ctx.provider_name),
             self._ctx.tools.to_specs(),
+            learned_window=self._ctx.state.learned_context_window,
         )
 
     def _current_provider(self) -> ModelProvider:
@@ -2944,6 +2986,8 @@ class HarnessTUI:
         """Release timers and the background render thread pool."""
         if self._diff_task:
             self._diff_task.cancel()
+        if self._probe_task:
+            self._probe_task.cancel()
         self._cancel_leader(invalidate=False)
         self._stop_spinner()
         self._cancel_pending_renders()

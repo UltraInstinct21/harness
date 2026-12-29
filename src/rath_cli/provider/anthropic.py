@@ -15,10 +15,12 @@ from rath_cli.provider.base import (
     ProviderUnavailableError,
     RateLimitError,
 )
+from rath_cli.provider.catalog import fetch_models_dev_context_window
 from rath_cli.sse import iter_sse_events
 from rath_cli.types import (
     MessageEndEvent,
     MessageStartEvent,
+    ModelMetadata,
     ModelRequest,
     ProviderErrorEvent,
     StreamEvent,
@@ -35,7 +37,7 @@ from rath_cli.types import (
 )
 
 DEFAULT_ANTHROPIC_VERSION = "2023-06-01"
-DEFAULT_MAX_TOKENS = 4096
+DEFAULT_MAX_TOKENS = 16384
 
 _STOP_REASONS = {
     "end_turn": "stop",
@@ -408,6 +410,7 @@ class AnthropicProvider:
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._default_max_tokens = default_max_tokens
+        self._detected_context_windows: dict[str, int] = {}
         self._client = httpx.AsyncClient(
             base_url=base_url,
             headers={
@@ -423,6 +426,27 @@ class AnthropicProvider:
     @property
     def name(self) -> str:
         return "anthropic"
+
+    def metadata(self, model: str) -> ModelMetadata:
+        return ModelMetadata(
+            model=model,
+            provider=self.name,
+            context_window=self._detected_context_windows.get(model),
+        )
+
+    async def probe_context_window(
+        self, model: str, *, timeout: float = 5.0
+    ) -> int | None:
+        """Discover ``model``'s context window from cached models.dev."""
+        cached = self._detected_context_windows.get(model)
+        if cached is not None:
+            return cached
+        ctx = await fetch_models_dev_context_window(
+            self.name, model, timeout=timeout
+        )
+        if ctx is not None:
+            self._detected_context_windows[model] = ctx
+        return ctx
 
     async def stream(self, request: ModelRequest) -> AsyncGenerator[StreamEvent]:
         body = _build_body(request, default_max_tokens=self._default_max_tokens)

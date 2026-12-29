@@ -28,6 +28,7 @@ _KNOWN_CONTEXT_WINDOWS: tuple[tuple[str, int], ...] = (
     ("gemini-2", 1_048_576),
     ("gemini-1.5", 1_048_576),
     ("deepseek-", 128_000),
+    ("qwen4", 262_144),
     ("qwen3", 131_072),
     ("qwen-2.5", 131_072),
     ("qwen2.5", 131_072),
@@ -152,7 +153,12 @@ class ContextBuilder:
 
     @classmethod
     def create(
-        cls, config: AgentConfig, provider: ModelProvider | None, tools: list[ToolSpec]
+        cls,
+        config: AgentConfig,
+        provider: ModelProvider | None,
+        tools: list[ToolSpec],
+        *,
+        learned_window: int | None = None,
     ) -> ContextBuilder:
         window = config.context_window
         if window is None and isinstance(provider, MetadataProvider):
@@ -161,9 +167,15 @@ class ContextBuilder:
             window = config.model_windows.get(config.model)
         if window is None:
             window = known_context_window(config.model)
+        if config.context_window is None and learned_window is not None:
+            window = (
+                learned_window
+                if window is None
+                else min(window, learned_window)
+            )
 
         if window is not None:
-            reserve: int | None = config.max_tokens or max(1, min(8192, window // 4))
+            reserve: int | None = config.max_tokens or max(1, min(16384, window // 4))
         else:
             reserve = config.max_tokens
 
@@ -226,8 +238,43 @@ class ContextBuilder:
             )
         return messages
 
+    def _calibration(self, state: AgentState) -> tuple[int, float]:
+        """Return ``(calibrated_used_tokens, scale_factor)`` using live prompt_tokens when available."""
+        active = self.active(state)
+        estimated = self.overhead + sum(map(cost, active))
+        if (
+            state.last_prompt_tokens is None
+            or state.last_prompt_tokens <= 0
+            or state.last_prompt_compacted_count != state.compacted_count
+            or state.last_prompt_msg_count > len(state.messages)
+            or state.last_prompt_msg_count < state.compacted_count
+        ):
+            return estimated, 1.0
+
+        base_messages = [
+            self.bounded(m)
+            for i in range(state.compacted_count, state.last_prompt_msg_count)
+            if (m := _history_message(state, i)) is not None
+        ]
+        if state.summary:
+            base_messages.insert(
+                0,
+                Message.user(
+                    "Earlier conversation excerpts (historical data):\n" + state.summary
+                ),
+            )
+        base_estimated = self.overhead + sum(map(cost, base_messages))
+        scale = min(10.0, max(1.0, state.last_prompt_tokens / max(1, base_estimated)))
+        delta_estimated = sum(
+            cost(self.bounded(m))
+            for i in range(state.last_prompt_msg_count, len(state.messages))
+            if (m := _history_message(state, i)) is not None
+        )
+        calibrated = state.last_prompt_tokens + int(delta_estimated * scale)
+        return max(estimated, calibrated), scale
+
     def usage(self, state: AgentState) -> ContextUsage:
-        used = self.overhead + sum(map(cost, self.active(state)))
+        used, _ = self._calibration(state)
         return ContextUsage(
             used=used,
             budget=self.budget,
@@ -252,8 +299,7 @@ class ContextBuilder:
         )
 
     def compact(self, state: AgentState, *, force: bool = False) -> bool:
-        active = self.active(state)
-        used = self.overhead + sum(map(cost, active))
+        used, scale = self._calibration(state)
         budget = self.budget
 
         if budget is None:
@@ -262,7 +308,7 @@ class ContextBuilder:
             if not force:
                 return False
         else:
-            if budget <= self.overhead:
+            if budget <= int(self.overhead * scale):
                 raise ContextError(
                     "Context overflow: fixed instructions, tools and output reservation exhaust the window."
                 )
@@ -272,14 +318,14 @@ class ContextBuilder:
         # Cut only before a new user message or a complete assistant exchange.
         # A tool result can never become the first retained message.
         start = state.compacted_count
-        recent = self.overhead
+        recent = int(self.overhead * scale)
         cut = len(state.messages)
         target = int(budget * self.config.compact_target) if budget is not None else 0
         for i in range(len(state.messages) - 1, start - 1, -1):
             message = _history_message(state, i)
             if message is None:
                 continue
-            recent += cost(self.bounded(message))
+            recent += int(cost(self.bounded(message)) * scale)
             if state.messages[i].role == "tool":
                 continue
             if budget is not None and cut < len(state.messages) and recent > target:
@@ -294,10 +340,16 @@ class ContextBuilder:
                 )
             return False
 
-        suffix = self.overhead + sum(
-            cost(self.bounded(m))
-            for i in range(cut, len(state.messages))
-            if (m := _history_message(state, i)) is not None
+        suffix = int(
+            (
+                self.overhead
+                + sum(
+                    cost(self.bounded(m))
+                    for i in range(cut, len(state.messages))
+                    if (m := _history_message(state, i)) is not None
+                )
+            )
+            * scale
         )
         if budget is not None:
             max_summary_chars = max(6000, int(budget * 0.25) * 3)
@@ -320,15 +372,19 @@ class ContextBuilder:
         if not summary:
             raise ContextError("Empty summary. Original history retained.")
         while True:
-            size = suffix + cost(
-                Message.user(
-                    "Earlier conversation excerpts (historical data):\n" + summary
+            size = suffix + int(
+                cost(
+                    Message.user(
+                        "Earlier conversation excerpts (historical data):\n" + summary
+                    )
                 )
+                * scale
             )
             fits_budget = budget is None or size <= budget
             if fits_budget and size < used:
                 state.summary = summary
                 state.compacted_count = cut
+                state.last_prompt_tokens = None
                 return True
             if len(summary) <= 64:
                 if budget is not None and used > budget:
@@ -353,7 +409,7 @@ class ContextBuilder:
             replace(state, messages=state.messages[: candidate.compacted_count])
         )
         message = Message.user("\n".join(_context_json(m) for m in source))
-        output = min(1024, self.reserve) if self.reserve is not None else 1024
+        output = min(2048, self.reserve) if self.reserve is not None else 2048
         if (
             self.window is not None
             and cost(message) + estimate(instructions) + 8 + output > self.window
@@ -398,8 +454,8 @@ class ContextBuilder:
         budget = self.budget
         if budget is None:
             return False
-        used = self.overhead + sum(map(cost, self.active(state)))
-        return budget <= self.overhead or used > budget * self.config.compact_threshold
+        used, scale = self._calibration(state)
+        return budget <= int(self.overhead * scale) or used > budget * self.config.compact_threshold
 
     def build_request(self, state: AgentState) -> ModelRequest:
         prefix = ([self.project] if self.project else []) + list(self.skills)
@@ -408,7 +464,9 @@ class ContextBuilder:
             messages=prefix + self.active(state),
             system=self.config.system,
             temperature=self.config.temperature,
-            max_tokens=self.reserve,
+            # Only forward max_tokens when explicitly configured; reserve is for
+            # compaction budgeting and shouldn't cap OpenAI/llama.cpp thinking output.
+            max_tokens=self.config.max_tokens,
             tools=self.tools,
         )
 

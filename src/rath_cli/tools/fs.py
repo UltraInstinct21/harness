@@ -25,13 +25,13 @@ class ListDirArgs(BaseModel):
         default=".", min_length=1, description="Relative directory inside workspace."
     )
     depth: int = Field(
-        default=1, ge=1, le=4, description="Recursion depth (1-4)."
+        default=1, ge=1, description="Recursion depth (default 1)."
     )
     include_hidden: bool = Field(
         default=False, description="Include dotfiles and ignored directories."
     )
     max_entries: int = Field(
-        default=200, ge=1, le=500, description="Maximum entries to return."
+        default=200, ge=1, description="Maximum entries to return."
     )
 
 
@@ -90,7 +90,7 @@ class GlobArgs(BaseModel):
         default=False, description="Include hidden files and ignored directories."
     )
     max_results: int = Field(
-        default=200, ge=1, le=500, description="Maximum file paths to return."
+        default=200, ge=1, description="Maximum file paths to return."
     )
 
 
@@ -148,7 +148,7 @@ class GrepArgs(BaseModel):
         default=False, description="Return only matching file paths."
     )
     max_results: int = Field(
-        default=100, ge=1, le=300, description="Maximum matches to return."
+        default=100, ge=1, description="Maximum matches to return."
     )
 
 
