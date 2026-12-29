@@ -2,6 +2,21 @@
 
 All notable changes to **Rath** (`rath-cli`) are documented in this file.
 
+## [0.1.4] - 2026-12-29
+
+### Added
+- **3-tier hybrid context compaction & pinned prompt (`context.py`, `compact_mode`):**
+  - Always pins the original user task prompt (Message 0, bounded to ≤25% of usable budget for giant pastes) at the start of active messages across all compactions so long runs never lose their original specification and preserve KV-cache prefix stability.
+  - **Tier 1 watermark observation masking:** Batch-masks bulky older tool outputs (`> 600` chars) beyond the protected recent tail (last 2 tool exchanges + ~35% of budget) using a monotonic `masked_until` cursor with a 15% savings hysteresis gate—preserving KV cache, `tool_call_id` pairs, short outputs, and error clues.
+  - **Tier 2 anchored iterative compaction (`hybrid` / `llm` / `local`):** Tracks a deduplicated `Files modified:` artifact trail, prioritizes recent progress over ancient history, budgets overhead + pinned prompt + summary *inside* `compact_target` to eliminate thrashing, and upgrades `model_summary` to structured Factory/Claude-style sections with calibrated overflow-proof input bounding and automatic local fallback.
+  - Emergency observation masking fallback in reactive `ContextLengthError` recovery when a single giant tool output overflows context.
+- **Interactive TUI MCP server manager (`/mcp`, `Ctrl+X p`):** Add, inspect, reconnect, toggle, edit, and remove trusted MCP servers—supporting both local `stdio` commands and remote Streamable HTTP URLs—with live tool registration/unregistration and persistence to `~/.config/rath/config.toml`.
+- **Interactive TUI global & workspace skills manager (`/skills`, `/skill`, `Ctrl+X g`):** Create, edit, inspect, reload, promote workspace skills to global, remove, and import skills from local paths or Git URLs (exporting `create_global_skill`, `install_global_skill`, `remove_global_skill`, `validate_skill_name`).
+
+### Changed
+- **Compaction defaults:** Tuned defaults to `compact_threshold = 0.80` and `compact_target = 0.50` across CLI, TUI, ACP, and config for ~30% fresh headroom per compaction across any context window size.
+- **Harbor eval scripts:** Removed the default 600s Rath-side cap in `bench/run_bench.sh` (letting Harbor's `task.toml` timeout govern) and configured resilient `[retry]` backoff in `bench/harbor_agent.py`.
+
 ## [0.1.3] - 2026-12-29
 
 ### Added

@@ -1,6 +1,6 @@
 [project]
 name = "rath-cli"
-version = "0.1.3"
+version = "0.1.4"
 description = "Rath — You steer. Intelligence drives. Open-source, provider-agnostic coding agent harness built in Python."
 readme = "docs/pypi.md"
 license = "MIT"

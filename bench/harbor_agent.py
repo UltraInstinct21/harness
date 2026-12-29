@@ -164,7 +164,7 @@ class HarnessAgent(BaseInstalledAgent):
 
     @override
     def get_version_command(self) -> str | None:
-        return "command -v rath >/dev/null 2>&1 && echo 0.1.3"
+        return "command -v rath >/dev/null 2>&1 && echo 0.1.4"
 
     @override
     async def install(self, environment: BaseEnvironment) -> None:
