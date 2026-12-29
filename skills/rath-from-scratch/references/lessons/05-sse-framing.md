@@ -38,8 +38,9 @@ Show how a naive per-chunk parser completely explodes on 3-byte chunks while the
 
 ## 4. Scoped Implementation Exercise
 Ask the learner to implement `SSEEvent(event: str, data: str)` and `SSEParser` in `sse.py`:
-- `feed(text: str) -> list[SSEEvent]`
-- `finish() -> list[SSEEvent]` (flushes trailing line if appropriate, without inventing fake events)
+- `feed(text: str) -> list[SSEEvent]` (core text framing)
+- `finish() -> list[SSEEvent]` (flushes any trailing buffered line without inventing fake events)
+- An optional `feed_bytes(chunk: bytes) -> list[SSEEvent]` method (or outer byte-stream helper) using `codecs.getincrementaldecoder("utf-8")()` so raw HTTP byte chunks decode safely before calling `feed(text)`.
 - Handles `\n`, `\r\n`, `\r`, split `\r`+`\n` across chunks, `: comment` lines, `event:` names (default `"message"`), and multiple `data:` lines per event.
 
 **Acceptance check:** Write a parameterized `pytest` test that feeds `fixtures/openai_chat_sse.txt` (both LF and CRLF variants) in chunk sizes `[1, 2, 3, 5, 13, 64, 10000]` and asserts **every chunk size produces the exact same list of `SSEEvent`s**.

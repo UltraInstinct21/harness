@@ -10,12 +10,12 @@ All 18 lessons revolve around **one concrete task**: a Python file `maths.py` co
 
 Help the learner choose a track during onboarding (they can switch anytime):
 
-| Track | Lessons | Outcome | Best For |
+| Track (`--track`) | Lessons | Outcome | Best For |
 | :--- | :--- | :--- | :--- |
-| **Core Agent Track** | `01`–`09` | A working, multi-provider coding agent with streaming, SSE parsing, validated tools, budgeted agent loop, and permission gates. | Anyone who wants to understand what turns a chatbot into a real coding agent fast. |
-| **Production Harness Track** | `01`–`13` | Adds TUI + headless JSONL modes, parent-linked branched session persistence, context compaction, trust-filtered layered config, and structured observability. | Engineers building reliable daily-driver or CI agents. |
-| **Full Mastery Track** | `01`–`18` | Complete Rath architecture: hooks/skills, MCP external tools, ACP editor protocol, parallel read execution, and clean packaging/auth. | Learners aiming for deep systems mastery of modern coding agents. |
-| **Targeted Deep Dive** | Any subset | Jump straight to a topic (e.g., `05` SSE, `06` Providers, `11` Sessions, `12` Compaction, `15` MCP, `16` ACP) after verifying prerequisites. | Experienced devs fixing a specific gap or auditing their own harness. |
+| **Core Agent** (`core`) | `01`–`09` | A working, multi-provider coding agent with streaming, SSE parsing, validated tools, budgeted agent loop, and permission gates. | Anyone who wants to understand what turns a chatbot into a real coding agent fast. |
+| **Production Harness** (`production`) | `01`–`13` | Adds TUI + headless JSONL modes, parent-linked branched session persistence, context compaction, trust-filtered layered config, and structured observability. | Engineers building reliable daily-driver or CI agents. |
+| **Full Mastery** (`full`) | `01`–`18` | Complete Rath architecture: hooks/skills, MCP external tools, ACP editor protocol, parallel read execution, and clean packaging/auth. | Learners aiming for deep systems mastery of modern coding agents. |
+| **Targeted Deep Dive** (`custom`) | Any subset | Jump straight to a topic (e.g., `05` SSE, `06` Providers, `11` Sessions, `12` Compaction, `15` MCP, `16` ACP) after verifying prerequisites. | Experienced devs fixing a specific gap or auditing their own harness. |
 
 ---
 

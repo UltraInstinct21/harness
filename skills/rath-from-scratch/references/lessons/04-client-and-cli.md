@@ -3,6 +3,7 @@
 - **Unit:** II. Reliable Model Clients
 - **Driving question:** Why take printing out of the client?
 - **Interactive site:** `https://ultrainstinct21.github.io/rath-cli/#/guide/chapter-3-library-vs-cli`
+- **Fixture:** `assets/fixtures/openai_chat_sse.txt`
 - **Reference code (reveal only after attempt):** `docs/dev-notes-3.md`
 
 ## Learning Objectives

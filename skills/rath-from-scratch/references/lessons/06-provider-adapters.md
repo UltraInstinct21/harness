@@ -28,7 +28,7 @@ Show two real event payloads side by side (from our two fixtures):
 Feed both `fixtures/openai_chat_sse.txt` and `fixtures/anthropic_messages_sse.txt` through the learner's `SSEParser`. Print the raw `(event.event, event.data)` pairs side by side so they see the exact structural differences in:
 1. Where text lives (`choices[0].delta.content` vs `delta.text`).
 2. Where token usage lives (final chunk with empty `choices` vs split across `message_start` `input_tokens` and `message_delta` `output_tokens`!).
-3. How completion is signaled (`finish_reason: "stop"` + `[DONE]` vs `stop_reason: "end_turn"` + `message_stop`).
+3. How completion is signaled (`finish_reason: "stop"` arrives one chunk *before* `usage` and `[DONE]` in OpenAI, vs `stop_reason: "end_turn"` in `message_delta` followed by `message_stop` in Anthropic).
 
 ## 3. Core Concept & Tradeoff
 - **Mental model:** Introduce a small set of provider-agnostic domain events (`TextDeltaEvent`, `UsageEvent`, `MessageEndEvent`) and a `ModelProvider` **Protocol** (structural interface: any class implementing `stream(request) -> AsyncIterator[StreamEvent]` qualifies, with zero inheritance coupling). Each adapter translates its messy wire format at the edge, **once**.
@@ -45,8 +45,8 @@ Ask the learner to build:
    - Ends with a normalized `MessageEndEvent(stop_reason="stop")`.
 
 **Graduated Hints:**
-- *L1:* "Notice Anthropic reports `input_tokens` in `message_start` and `output_tokens` in `message_delta` — how can your normalizer report complete usage without losing `input_tokens`?"
-- *L2:* "Store `self._input_tokens = 0` on `AnthropicNormalizer` when `message_start` arrives, then combine it with `output_tokens` on `message_delta`."
+- *L1:* "Notice two ordering quirks in the fixtures: Anthropic splits `input_tokens` (`message_start`) from `output_tokens` (`message_delta`), while OpenAI sends `finish_reason: 'stop'` one chunk *before* `usage` and `[DONE]`. How do you keep both adapters ending cleanly with `[..., UsageEvent, MessageEndEvent]`?"
+- *L2:* "Buffer `self._input_tokens` on `AnthropicNormalizer` until `message_delta`, and buffer `self._stop_reason` on `OpenAINormalizer` until `[DONE]` (or `finish()`) so `MessageEndEvent` is emitted after `UsageEvent`."
 - *L3:* Outline the two `feed(sse_event) -> list[StreamEvent]` methods and the `Protocol` definition.
 
 ## 5. Deliberate Stress Test

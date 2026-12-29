@@ -287,6 +287,9 @@ def cmd_revisit(args: argparse.Namespace, workspace: Path) -> int:
         print(f"Added concept to revisit: {concept}")
     else:
         filtered = [c for c in items if c.lower() != concept.lower()]
+        if len(filtered) == len(items):
+            print(f"Concept not found in revisit list: {concept}")
+            return 1
         data["concepts_to_revisit"] = filtered
         _save(workspace, data)
         print(f"Resolved concept to revisit: {concept}")
@@ -302,6 +305,14 @@ def cmd_note(args: argparse.Namespace, workspace: Path) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    ws_parent = argparse.ArgumentParser(add_help=False)
+    ws_parent.add_argument(
+        "--workspace",
+        type=Path,
+        default=argparse.SUPPRESS,
+        help="Learner workspace directory (default: current working directory).",
+    )
+
     parser = argparse.ArgumentParser(
         description="Track progress through the Rath from Scratch 18-lesson course."
     )
@@ -313,34 +324,46 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_init = sub.add_parser("init", help="Initialize .rath-learning/progress.json")
+    p_init = sub.add_parser(
+        "init", parents=[ws_parent], help="Initialize .rath-learning/progress.json"
+    )
     p_init.add_argument("--track", choices=VALID_TRACKS, default="core")
     p_init.add_argument("--mode", choices=VALID_MODES, default="tutor")
     p_init.add_argument("--start", type=int, default=1)
     p_init.add_argument("--force", action="store_true")
 
-    p_status = sub.add_parser("status", help="Show current learning progress")
+    p_status = sub.add_parser(
+        "status", parents=[ws_parent], help="Show current learning progress"
+    )
     p_status.add_argument("--json", action="store_true")
 
-    p_start = sub.add_parser("start", help="Set active lesson number (1-18)")
+    p_start = sub.add_parser(
+        "start", parents=[ws_parent], help="Set active lesson number (1-18)"
+    )
     p_start.add_argument("lesson", type=int)
 
-    p_complete = sub.add_parser("complete", help="Mark a lesson completed")
+    p_complete = sub.add_parser(
+        "complete", parents=[ws_parent], help="Mark a lesson completed"
+    )
     p_complete.add_argument("lesson", type=int)
     p_complete.add_argument("--note", default="")
 
-    p_skip = sub.add_parser("skip", help="Mark a lesson skipped")
+    p_skip = sub.add_parser("skip", parents=[ws_parent], help="Mark a lesson skipped")
     p_skip.add_argument("lesson", type=int)
     p_skip.add_argument("--reason", default="")
 
-    p_mode = sub.add_parser("mode", help="Switch learning mode")
+    p_mode = sub.add_parser("mode", parents=[ws_parent], help="Switch learning mode")
     p_mode.add_argument("mode", choices=VALID_MODES)
 
-    p_rev = sub.add_parser("revisit", help="Add or resolve spaced-retrieval concepts")
+    p_rev = sub.add_parser(
+        "revisit", parents=[ws_parent], help="Add or resolve spaced-retrieval concepts"
+    )
     p_rev.add_argument("action", choices=("add", "resolve"))
     p_rev.add_argument("concept")
 
-    p_note = sub.add_parser("note", help="Append a reflection or note")
+    p_note = sub.add_parser(
+        "note", parents=[ws_parent], help="Append a reflection or note"
+    )
     p_note.add_argument("text")
 
     return parser

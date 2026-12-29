@@ -96,7 +96,7 @@ When a learner gets stuck, move **one rung at a time** — never jump to Level 4
 
 ## Resource Map
 
-Load files only when needed:
+Load files only when needed. Resolve all `references/`, `assets/`, and `scripts/` paths relative to this `SKILL.md`'s directory (`<skill_dir>`), not the learner's workspace root.
 
 - **Curriculum, Tracks & Site Links:** [references/curriculum.md](references/curriculum.md)
 - **Pedagogy, Placement Quiz & Review Rubrics:** [references/pedagogy.md](references/pedagogy.md)
