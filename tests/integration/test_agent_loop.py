@@ -549,3 +549,56 @@ async def test_unknown_model_learns_context_window_from_error_and_recovers() -> 
     assert final.final_message is not None
     assert final.final_message.text == "Recovered with learned window."
     assert state.compacted_count > 0
+
+
+async def test_reactive_overflow_on_single_giant_tool_output_recovers_via_masking() -> None:
+    class DumpArgs(BaseModel):
+        pass
+
+    async def dump_big(_args: DumpArgs) -> str:
+        return "LOG_HEAD\n" + "X" * 12_000
+
+    registry = ToolRegistry()
+    registry.register(
+        Tool(
+            name="dump_big",
+            description="Return a large log.",
+            args_model=DumpArgs,
+            handler=dump_big,
+            read_only=True,
+        )
+    )
+    provider = ScriptedProvider(
+        [
+            [
+                ToolCallStartEvent(id="c1", name="dump_big"),
+                ToolCallDeltaEvent(id="c1", arguments_delta="{}"),
+                ToolCallEndEvent(id="c1"),
+                MessageEndEvent(finish_reason="tool_use"),
+            ],
+            ContextLengthError(
+                "request (70000 tokens) exceeds the available context size (65536 tokens)",
+                provider="llama_cpp",
+                status_code=400,
+            ),
+            [
+                TextDeltaEvent(text="Recovered after emergency masking."),
+                MessageEndEvent(finish_reason="stop"),
+            ],
+        ]
+    )
+    state = AgentState()
+    agent = Agent(
+        provider,
+        AgentConfig(model="qwen4", context_window=65_536),
+        tools=registry,
+    )
+    events = await _collect(agent, "Inspect the huge log", state=state)
+
+    assert any(isinstance(e, ContextCompactedEvent) for e in events)
+    assert state.masked_until > 0
+    assert state.compacted_count == 0
+    final = events[-1]
+    assert isinstance(final, RunCompletedEvent)
+    assert final.final_message is not None
+    assert final.final_message.text == "Recovered after emergency masking."

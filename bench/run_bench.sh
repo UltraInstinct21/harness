@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Run Terminal-Bench 4.1 CPU-only (or another Harbor dataset) against Colab llama.cpp.
-# Defaults are tuned for Colab G4 (UD-Q8_K_XL, auto-probed 64k n_ctx) with a 10-minute (600s) cap
+# Defaults: UD-Q8_K_XL, auto-probed per-slot n_ctx, no Rath-side time cap (Harbor task.toml governs),
 # and overlapped container setup (-n 2 --n-concurrent-agents 1). Use --g4-2x for 2 parallel slots.
 #
 # Usage examples:
@@ -48,7 +48,7 @@ CONTEXT_WINDOW_SET="false"
 if [[ -n "$CONTEXT_WINDOW" ]]; then
   CONTEXT_WINDOW_SET="true"
 fi
-MAX_DURATION="${HARNESS_MAX_DURATION:-600}"
+MAX_DURATION="${HARNESS_MAX_DURATION:-}"
 N_CONCURRENT="${HARBOR_N_CONCURRENT:-2}"
 N_CONCURRENT_AGENTS="${HARBOR_N_CONCURRENT_AGENTS:-1}"
 ALLOW_OUTSIDE="true"
@@ -72,14 +72,14 @@ Selection modes (default: --smoke):
 
 Runtime options:
   --g4                      Preset: UD-Q8_K_XL, -n 2, 1 agent slot (matches qwen4-35b-high)
-  --g4-2x                   Preset: UD-Q8_K_XL, -n 3, 2 agent slots, 65536 ctx/slot (matches qwen4-35b-g4-2x)
+  --g4-2x                   Preset: UD-Q8_K_XL, -n 3, 2 agent slots (matches qwen4-35b-high-2x / g4-2x)
   --l4                      Preset: UD-IQ4_XS, -n 2, 1 agent slot (matches qwen4-35b-l4)
   --dataset ID              Harbor dataset (default: terminal-bench/terminal-bench-cpu-only)
   --agent NAME              Agent to run: rath (default) or a built-in Harbor agent (e.g. opencode)
   --model, -m ID            Model ID (default: unsloth/Qwen4-35B-A3B-GGUF:UD-Q8_K_XL; override via BENCH_MODEL or -m)
   --provider NAME           Harness provider (default: llama_cpp)
   --context-window TOKENS   Override Harness context window (default: auto-probed from llama.cpp /props)
-  --max-duration SECONDS    Per-task time cap in seconds (default: 600 = 10 min)
+  --max-duration SECONDS    Optional Rath-side per-task time cap in seconds (default: none; Harbor task.toml governs)
   --n-concurrent, -n N      Concurrent Harbor trials for setup/verify overlap (default: 2)
   --n-concurrent-agents N   Concurrent agent LLM streams (default: 1; use 2 with qwen4-35b-g4-2x)
   --job-name NAME           Explicit Harbor job directory name under jobs/
@@ -127,9 +127,6 @@ while [[ $# -gt 0 ]]; do
       MODEL="unsloth/Qwen4-35B-A3B-GGUF:UD-Q8_K_XL"
       N_CONCURRENT="3"
       N_CONCURRENT_AGENTS="2"
-      if [[ "$CONTEXT_WINDOW_SET" == "false" ]]; then
-        CONTEXT_WINDOW="65536"
-      fi
       shift
       ;;
     --l4)
@@ -223,7 +220,7 @@ if [[ "$DRY_RUN" != "true" && "$PROVIDER_NAME" == "llama_cpp" && -z "${LLAMA_CPP
   exit 1
 fi
 
-WHEEL_FILE="$REPO_ROOT/dist/rath_cli-0.1.0-py3-none-any.whl"
+WHEEL_FILE="$REPO_ROOT/dist/rath_cli-0.1.3-py3-none-any.whl"
 # Build a fresh wheel of the local rath-cli repo for fast (~10s) container installs
 if [[ "$AGENT" == "rath" && "$DRY_RUN" != "true" ]]; then
   echo "Building local rath-cli wheel for fast container installs..."

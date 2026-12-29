@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
+import shlex
 import shutil
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AsyncExitStack, aclosing
 from pathlib import Path
@@ -85,16 +87,27 @@ from rath_cli.cli.sessions import Conversation
 from rath_cli.cli.theme import PROMPT_STYLE, sanitize_terminal_text
 from rath_cli.cli.tui_clipboard import copy_to_clipboard
 from rath_cli.cli.tui_dialogs import (
+    MCP_ADD_SENTINEL,
+    MCP_RECONNECT_ALL_SENTINEL,
     NEW_SESSION_SENTINEL,
+    SKILL_CLEAR_SENTINEL,
+    SKILL_CREATE_SENTINEL,
+    SKILL_IMPORT_SENTINEL,
+    SKILL_RELOAD_SENTINEL,
     InputDialog,
     ModalDialog,
     PickerDialog,
     PickerOption,
     build_connect_provider_options,
     build_custom_model_option,
+    build_mcp_picker_options,
+    build_mcp_server_actions,
+    build_mcp_transport_options,
     build_model_picker_options,
     build_session_picker_options,
     build_settings_options,
+    build_skill_actions,
+    build_skills_picker_options,
 )
 from rath_cli.cli.tui_markdown import (
     IncrementalMarkdownStream,
@@ -125,13 +138,14 @@ from rath_cli.cli.tui_transcript import (
     make_render_block,
 )
 from rath_cli.config import (
+    McpServerConfig,
     ProviderEndpointConfig,
     default_user_config_path,
     save_user_config_updates,
 )
 from rath_cli.context import ContextBuilder, ContextError, ContextUsage
 from rath_cli.hooks import HookRegistry
-from rath_cli.mcp import McpManager
+from rath_cli.mcp import McpManager, McpServerInfo
 from rath_cli.observability import configure_logging
 from rath_cli.permissions import (
     ApprovalOutcome,
@@ -145,7 +159,17 @@ from rath_cli.runtime import LocalRuntime
 from rath_cli.runtime.base import reviewed_write
 from rath_cli.session import JsonlSessionStore, SessionError
 from rath_cli.session.redaction import redact_text
-from rath_cli.skills import LoadedSkill, SkillRegistry
+from rath_cli.skills import (
+    LoadedSkill,
+    SkillMetadata,
+    SkillRegistry,
+    create_global_skill,
+    default_user_skills_dir,
+    install_global_skill,
+    make_load_skill_tool,
+    remove_global_skill,
+    validate_skill_name,
+)
 from rath_cli.tools import (
     AskUserArgs,
     ToolRegistry,
@@ -163,6 +187,95 @@ REFLOW_DEBOUNCE_SECONDS = 0.04
 SYNC_PREVIEW_CHAR_LIMIT = 2048
 MAX_TRANSCRIPT_LINES = DEFAULT_MAX_TRANSCRIPT_LINES
 MAX_TRANSCRIPT_BLOCKS = DEFAULT_MAX_TRANSCRIPT_BLOCKS
+
+_MCP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def _validate_mcp_server_name(raw: str) -> str:
+    cleaned = raw.strip()
+    if not cleaned or not _MCP_NAME_RE.match(cleaned):
+        raise ValueError(
+            "Server name must be 1-64 characters starting with a letter or digit "
+            "(allowed: letters, digits, '.', '_', '-')."
+        )
+    return cleaned
+
+
+def _parse_mcp_command_line(raw: str) -> tuple[str, list[str]]:
+    cleaned = raw.strip()
+    if not cleaned:
+        raise ValueError("Command cannot be empty (e.g. 'uvx mcp-server-fetch').")
+    try:
+        tokens = shlex.split(cleaned)
+    except ValueError as exc:
+        raise ValueError(f"Invalid command quoting: {exc}") from exc
+    if not tokens:
+        raise ValueError("Command cannot be empty.")
+    return tokens[0], tokens[1:]
+
+
+def _parse_mcp_kv_pairs(raw: str, *, label: str) -> dict[str, str]:
+    cleaned = raw.strip()
+    if not cleaned:
+        return {}
+    result: dict[str, str] = {}
+    segments = [
+        part.strip()
+        for part in re.split(r"[\n;,]+", cleaned)
+        if part.strip()
+    ]
+    for seg in segments:
+        if "=" not in seg:
+            raise ValueError(
+                f"Invalid {label} entry {seg!r}. Use KEY=VALUE pairs separated by commas."
+            )
+        key, _, val = seg.partition("=")
+        k = key.strip()
+        if not k or any(ch.isspace() for ch in k):
+            raise ValueError(f"Invalid {label} key {k!r}.")
+        result[k] = val.strip()
+    return result
+
+
+def _format_mcp_kv_pairs(mapping: Mapping[str, str]) -> str:
+    return ", ".join(f"{k}={v}" for k, v in mapping.items())
+
+
+def _mcp_config_to_toml_update(
+    new_cfg: McpServerConfig | None,
+    prev_cfg: McpServerConfig | None = None,
+) -> dict[str, Any] | None:
+    if new_cfg is None:
+        return None
+    update: dict[str, Any] = {
+        "enabled": new_cfg.enabled,
+        "timeout": new_cfg.timeout,
+    }
+    if new_cfg.transport == "http":
+        update["url"] = new_cfg.url
+        update["command"] = None
+        update["args"] = None
+        update["env"] = None
+        update["cwd"] = None
+        headers_update: dict[str, Any] = dict(new_cfg.headers)
+        if prev_cfg is not None:
+            for old_key in prev_cfg.headers:
+                if old_key not in headers_update:
+                    headers_update[old_key] = None
+        update["headers"] = headers_update if headers_update else None
+    else:
+        update["command"] = new_cfg.command
+        update["args"] = list(new_cfg.args)
+        update["cwd"] = new_cfg.cwd
+        update["url"] = None
+        update["headers"] = None
+        env_update: dict[str, Any] = dict(new_cfg.env)
+        if prev_cfg is not None:
+            for old_key in prev_cfg.env:
+                if old_key not in env_update:
+                    env_update[old_key] = None
+        update["env"] = env_update if env_update else None
+    return update
 
 __all__ = [
     "MAX_TRANSCRIPT_BLOCKS",
@@ -254,8 +367,9 @@ class HarnessTUI:
         project: str | None = None,
         context_window: int | None = None,
         model_windows: Mapping[str, int] | None = None,
-        compact_threshold: float = 0.85,
-        compact_target: float = 0.65,
+        compact_threshold: float = 0.80,
+        compact_target: float = 0.50,
+        compact_mode: Literal["hybrid", "llm", "local"] = "hybrid",
         max_output_tokens: int | None = None,
         max_provider_retries: int = 2,
         retry_base_delay: float = 0.5,
@@ -265,7 +379,10 @@ class HarnessTUI:
         hooks: HookRegistry | None = None,
         skills: SkillRegistry | None = None,
         active_skills: Mapping[str, LoadedSkill] | None = None,
+        user_skills_dir: Path | None = None,
+        extra_skill_dirs: Sequence[Path] = (),
         mcp_manager: McpManager | None = None,
+        mcp_servers: Mapping[str, McpServerConfig] | None = None,
         user_config_path: Path | None = None,
         auth_store: AuthStore | None = None,
         provider_endpoints: dict[str, ProviderEndpointConfig] | None = None,
@@ -314,6 +431,7 @@ class HarnessTUI:
         self._model_windows = dict(model_windows or {})
         self._compact_threshold = compact_threshold
         self._compact_target = compact_target
+        self._compact_mode: Literal["hybrid", "llm", "local"] = compact_mode
         self._output = max_output_tokens
         self._max_turns = max_turns
         self._max_tool_calls = max_tool_calls
@@ -326,6 +444,17 @@ class HarnessTUI:
         self._retry_jitter = retry_jitter
         self._tool_overrides = dict(tool_overrides or {})
         self._hooks = hooks if hooks is not None else HookRegistry()
+        self._user_skills_dir = (
+            user_skills_dir.expanduser()
+            if user_skills_dir is not None
+            else default_user_skills_dir()
+        )
+        self._extra_skill_dirs: tuple[Path, ...] = tuple(
+            p.expanduser() for p in extra_skill_dirs
+        )
+        self._mcp_configs: dict[str, McpServerConfig] = dict(mcp_servers or {})
+        self._connecting_mcps: set[str] = set()
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
 
         self._ctx = SessionContext(
             provider_name=provider_name,
@@ -343,9 +472,9 @@ class HarnessTUI:
             ),
             tools=tools,
             approval_handler=self._request_approval,
-            skills=skills,
+            skills=skills if skills is not None else SkillRegistry(),
             active_skills=dict(active_skills or {}),
-            mcp_manager=mcp_manager,
+            mcp_manager=mcp_manager if mcp_manager is not None else McpManager(),
         )
 
         self._scroll = ScrollState()
@@ -1939,6 +2068,946 @@ class HarnessTUI:
         self._open_connect_dialog(focus_provider=provider_name)
 
     # ------------------------------------------------------------------
+    # Interactive MCP Server Manager (/mcp) & Global Skills Manager (/skill)
+    # ------------------------------------------------------------------
+
+    def _schedule_bg(self, coro: Coroutine[Any, Any, Any]) -> asyncio.Task[Any] | None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            coro.close()
+            return None
+        task = loop.create_task(coro)
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+        return task
+
+    def _refresh_open_mcp_dialog(self, *, focus_server: str | None = None) -> None:
+        if (
+            isinstance(self._active_dialog, PickerDialog)
+            and self._active_dialog.title.startswith("MCP Servers")
+        ):
+            self._open_mcp_dialog(focus_server=focus_server)
+
+    def _open_mcp_dialog(self, *, focus_server: str | None = None) -> None:
+        if self._is_busy():
+            self._status_note = "Draft saved · busy"
+            self._invalidate()
+            return
+        infos = (
+            self._ctx.mcp_manager.list_servers()
+            if self._ctx.mcp_manager is not None
+            else []
+        )
+        options = build_mcp_picker_options(
+            self._mcp_configs,
+            infos,
+            connecting=frozenset(self._connecting_mcps),
+        )
+        initial = ("server", focus_server) if focus_server is not None else None
+        dialog = PickerDialog(
+            title=f"MCP Servers ({self._user_config_path.name})",
+            options=options,
+            on_select=self._on_mcp_picker_selected,
+            on_cancel=self._close_dialog,
+            on_invalidate=self._invalidate,
+            footer_hint="↑/↓ move · Enter add/manage · Esc close",
+            initial_value=initial,
+        )
+        self._open_dialog(dialog)
+
+    def _on_mcp_picker_selected(self, selection: Any) -> None:
+        if selection == MCP_ADD_SENTINEL:
+            self._open_mcp_add_name_input()
+            return
+        if selection == MCP_RECONNECT_ALL_SENTINEL:
+            self._reconnect_all_mcps()
+            return
+        if isinstance(selection, tuple) and len(selection) == 2 and selection[0] == "server":
+            self._open_mcp_server_actions(str(selection[1]))
+
+    def _open_mcp_add_name_input(self) -> None:
+        def _submit_name(raw: str) -> str | None:
+            try:
+                name = _validate_mcp_server_name(raw)
+            except ValueError as exc:
+                return str(exc)
+            if name in self._mcp_configs:
+                return f"MCP server {name!r} already exists. Select it from the list to edit."
+            self._open_mcp_add_transport_picker(name)
+            return None
+
+        self._open_dialog(
+            InputDialog(
+                title="Add MCP Server (1/4 · Name)",
+                prompt_label="Name",
+                description=(
+                    "Short identifier for this MCP server (e.g. docs, github, fetch). "
+                    "Tools are namespaced as mcp__<name>__<tool>."
+                ),
+                on_submit=_submit_name,
+                on_cancel=self._open_mcp_dialog,
+                on_invalidate=self._invalidate,
+                footer_hint="Enter next · Esc back",
+            )
+        )
+
+    def _open_mcp_add_transport_picker(self, name: str) -> None:
+        self._open_dialog(
+            PickerDialog(
+                title=f"Add MCP '{name}' (2/4 · Transport)",
+                options=build_mcp_transport_options(),
+                on_select=lambda transport: self._open_mcp_add_target_input(
+                    name, str(transport)
+                ),
+                on_cancel=self._open_mcp_add_name_input,
+                on_invalidate=self._invalidate,
+                footer_hint="↑/↓ choose transport · Enter next · Esc back",
+            )
+        )
+
+    def _open_mcp_add_target_input(self, name: str, transport: str) -> None:
+        if transport == "http":
+            def _submit_url(raw: str) -> str | None:
+                cleaned = raw.strip()
+                if not cleaned.startswith(("http://", "https://")):
+                    return "Server URL must start with http:// or https://."
+                self._open_mcp_add_kv_input(name, transport="http", url=cleaned)
+                return None
+
+            self._open_dialog(
+                InputDialog(
+                    title=f"Add MCP '{name}' (3/4 · Server URL)",
+                    prompt_label="URL",
+                    description="Streamable HTTP MCP endpoint URL (e.g. https://mcp.example.com/mcp).",
+                    on_submit=_submit_url,
+                    on_cancel=lambda: self._open_mcp_add_transport_picker(name),
+                    on_invalidate=self._invalidate,
+                    footer_hint="Enter next · Esc back",
+                )
+            )
+            return
+
+        def _submit_cmd(raw: str) -> str | None:
+            try:
+                command, args = _parse_mcp_command_line(raw)
+            except ValueError as exc:
+                return str(exc)
+            self._open_mcp_add_kv_input(
+                name, transport="stdio", command=command, args=args
+            )
+            return None
+
+        self._open_dialog(
+            InputDialog(
+                title=f"Add MCP '{name}' (3/4 · Command)",
+                prompt_label="Cmd",
+                description=(
+                    "Full stdio command and arguments "
+                    "(e.g. uvx mcp-server-fetch or npx -y @modelcontextprotocol/server-github)."
+                ),
+                on_submit=_submit_cmd,
+                on_cancel=lambda: self._open_mcp_add_transport_picker(name),
+                on_invalidate=self._invalidate,
+                footer_hint="Enter next · Esc back",
+            )
+        )
+
+    def _open_mcp_add_kv_input(
+        self,
+        name: str,
+        *,
+        transport: str,
+        command: str | None = None,
+        args: list[str] | None = None,
+        url: str | None = None,
+    ) -> None:
+        is_http = transport == "http"
+        label = "HTTP headers" if is_http else "environment variables"
+        prompt = "Headers" if is_http else "Env"
+        example = (
+            "Authorization=Bearer tok, X-Org=acme"
+            if is_http
+            else "GITHUB_TOKEN=ghp_..., MODE=read"
+        )
+
+        def _submit_kv(raw: str) -> str | None:
+            try:
+                pairs = _parse_mcp_kv_pairs(raw, label=label)
+            except ValueError as exc:
+                return str(exc)
+            try:
+                cfg = (
+                    McpServerConfig(url=url, headers=pairs, enabled=True)
+                    if is_http
+                    else McpServerConfig(
+                        command=command,
+                        args=list(args or ()),
+                        env=pairs,
+                        enabled=True,
+                    )
+                )
+            except ValidationError as exc:
+                return str(exc)
+            err = self._save_mcp_server_config(name, cfg)
+            if err is not None:
+                return err
+            self._open_mcp_dialog(focus_server=name)
+            return None
+
+        self._open_dialog(
+            InputDialog(
+                title=f"Add MCP '{name}' (4/4 · Optional {prompt})",
+                prompt_label=prompt,
+                description=(
+                    f"Optional KEY=VALUE pairs separated by commas (e.g. {example}). "
+                    "Leave blank for none."
+                ),
+                on_submit=_submit_kv,
+                on_cancel=lambda: self._open_mcp_add_target_input(name, transport),
+                on_invalidate=self._invalidate,
+                footer_hint="Enter save & connect · Esc back",
+            )
+        )
+
+    def _save_mcp_server_config(
+        self,
+        name: str,
+        new_cfg: McpServerConfig | None,
+        *,
+        sync_live: bool = True,
+    ) -> str | None:
+        prev_cfg = self._mcp_configs.get(name)
+        update_val = _mcp_config_to_toml_update(new_cfg, prev_cfg)
+        try:
+            saved_path, _ = save_user_config_updates(
+                {"mcp_servers": {name: update_val}},
+                user_config_path=self._user_config_path,
+            )
+        except (ValueError, OSError, ValidationError) as exc:
+            return str(exc)
+
+        if new_cfg is None:
+            self._mcp_configs.pop(name, None)
+            self._status_note = f"Removed MCP '{name}'"
+            self._append_info(f"Removed MCP server '{name}' from {saved_path}.")
+        else:
+            self._mcp_configs[name] = new_cfg
+            for secret_val in (*new_cfg.env.values(), *new_cfg.headers.values()):
+                if len(secret_val) >= 8:
+                    self._register_saved_secret(secret_val)
+            action_word = "Saved" if prev_cfg is None else "Updated"
+            state_note = "connecting…" if new_cfg.enabled else "disabled"
+            self._status_note = f"{action_word} MCP '{name}' ({state_note})"
+            self._append_info(
+                f"{action_word} MCP server '{name}' ({new_cfg.transport}) -> {saved_path}."
+            )
+
+        if sync_live:
+            self._schedule_bg(self._sync_mcp_server_live(name, new_cfg))
+        return None
+
+    async def _sync_mcp_server_live(
+        self,
+        name: str,
+        cfg: McpServerConfig | None,
+    ) -> McpServerInfo | None:
+        manager = self._ctx.mcp_manager
+        if manager is None:
+            return None
+
+        if cfg is None or not cfg.enabled:
+            self._connecting_mcps.discard(name)
+            removed = await manager.disconnect_server(name, self._ctx.tools)
+            self._refresh_context_usage()
+            if removed:
+                self._status_note = f"Disconnected MCP '{name}'"
+                self._append_info(f"Disconnected MCP server '{name}'.")
+            self._refresh_open_mcp_dialog(
+                focus_server=name if cfg is not None else None
+            )
+            self._invalidate()
+            return None
+
+        self._connecting_mcps.add(name)
+        self._refresh_open_mcp_dialog(focus_server=name)
+        self._invalidate()
+        try:
+            info = await manager.reconnect_server(
+                name,
+                cfg,
+                self._ctx.tools,
+                default_cwd=self._runtime.workspace_root,
+            )
+        finally:
+            self._connecting_mcps.discard(name)
+
+        self._refresh_context_usage()
+        if info.error:
+            self._status_note = f"MCP '{name}' failed"
+            self._append_info(f"warning: MCP server '{name}' failed: {info.error}")
+        else:
+            count = len(info.tools)
+            unit = "tool" if count == 1 else "tools"
+            self._status_note = f"Connected MCP '{name}' ({count} {unit})"
+            self._append_info(
+                f"Connected MCP server '{name}' ({count} {unit}): "
+                + (", ".join(info.tools) if info.tools else "none")
+            )
+        self._refresh_open_mcp_dialog(focus_server=name)
+        self._invalidate()
+        return info
+
+    def _reconnect_all_mcps(self) -> None:
+        enabled_items = [
+            (name, cfg) for name, cfg in self._mcp_configs.items() if cfg.enabled
+        ]
+        if not enabled_items:
+            self._status_note = "No enabled MCP servers"
+            self._open_mcp_dialog()
+            return
+
+        async def _run_all() -> None:
+            for name, cfg in enabled_items:
+                await self._sync_mcp_server_live(name, cfg)
+
+        self._status_note = f"Reconnecting {len(enabled_items)} MCP server(s)…"
+        self._schedule_bg(_run_all())
+        self._open_mcp_dialog()
+
+    def _open_mcp_server_actions(self, name: str) -> None:
+        cfg = self._mcp_configs.get(name)
+        info = (
+            self._ctx.mcp_manager.get_info(name)
+            if self._ctx.mcp_manager is not None
+            else None
+        )
+        actions = build_mcp_server_actions(name, cfg, info)
+        if not actions:
+            self._open_mcp_dialog()
+            return
+
+        def _handle(action: str) -> None:
+            if action == "inspect":
+                self._inspect_mcp_server(name)
+            elif action == "reconnect":
+                current = self._mcp_configs.get(name)
+                if current is not None:
+                    self._schedule_bg(self._sync_mcp_server_live(name, current))
+                self._open_mcp_dialog(focus_server=name)
+            elif action == "toggle":
+                self._toggle_mcp_server(name)
+            elif action == "edit_target":
+                self._edit_mcp_server_target(name)
+            elif action == "edit_kv":
+                self._edit_mcp_server_kv(name)
+            elif action == "remove":
+                self._save_mcp_server_config(name, None)
+                self._open_mcp_dialog()
+            elif action == "disconnect":
+                self._schedule_bg(self._sync_mcp_server_live(name, None))
+                self._open_mcp_dialog()
+
+        self._open_dialog(
+            PickerDialog(
+                title=f"Manage MCP: {name}",
+                options=actions,
+                on_select=_handle,
+                on_cancel=lambda: self._open_mcp_dialog(focus_server=name),
+                on_invalidate=self._invalidate,
+                footer_hint="↑/↓ move · Enter select · Esc back",
+            )
+        )
+
+    def _inspect_mcp_server(self, name: str) -> None:
+        cfg = self._mcp_configs.get(name)
+        info = (
+            self._ctx.mcp_manager.get_info(name)
+            if self._ctx.mcp_manager is not None
+            else None
+        )
+        lines: list[str] = [f"Server: {name}"]
+        if cfg is not None:
+            lines.append(f"Transport: {cfg.transport}")
+            lines.append(f"Enabled: {'yes' if cfg.enabled else 'no'}")
+            if cfg.url:
+                lines.append(f"URL: {cfg.url}")
+                if cfg.headers:
+                    masked_headers = ", ".join(
+                        f"{k}={mask_secret(v)}" for k, v in cfg.headers.items()
+                    )
+                    lines.append(f"Headers: {masked_headers}")
+            else:
+                cmd_str = " ".join([cfg.command or "", *cfg.args]).strip()
+                lines.append(f"Command: {cmd_str}")
+                if cfg.env:
+                    masked_env = ", ".join(
+                        f"{k}={mask_secret(v)}" for k, v in cfg.env.items()
+                    )
+                    lines.append(f"Env: {masked_env}")
+            if cfg.timeout is not None:
+                lines.append(f"Timeout: {cfg.timeout}s")
+        if info is not None:
+            if info.server_name:
+                ver = f" {info.server_version}" if info.server_version else ""
+                lines.append(f"Remote identity: {info.server_name}{ver}")
+            if info.error:
+                lines.append(f"Status: error\n\n{info.error}")
+            else:
+                lines.append(f"Status: connected ({len(info.tools)} tool(s))")
+                if info.tools:
+                    lines.append("")
+                    lines.append("Discovered tools:")
+                    for tool_name in info.tools:
+                        lines.append(f"  - {tool_name}")
+        else:
+            lines.append("Status: disconnected")
+
+        self._close_dialog()
+        self._review.show(
+            Review(
+                f"MCP: {name}",
+                Text(sanitize_terminal_text("\n".join(lines))),
+            ),
+            full=True,
+        )
+        self._invalidate()
+
+    def _toggle_mcp_server(self, name: str) -> None:
+        cfg = self._mcp_configs.get(name)
+        if cfg is None:
+            self._open_mcp_dialog()
+            return
+        updated = cfg.model_copy(update={"enabled": not cfg.enabled})
+        self._save_mcp_server_config(name, updated)
+        self._open_mcp_dialog(focus_server=name)
+
+    def _edit_mcp_server_target(self, name: str) -> None:
+        cfg = self._mcp_configs.get(name)
+        if cfg is None:
+            self._open_mcp_dialog()
+            return
+
+        if cfg.transport == "http":
+            def _submit_url(raw: str) -> str | None:
+                cleaned = raw.strip()
+                if not cleaned.startswith(("http://", "https://")):
+                    return "Server URL must start with http:// or https://."
+                updated = cfg.model_copy(update={"url": cleaned})
+                err = self._save_mcp_server_config(name, updated)
+                if err is not None:
+                    return err
+                self._open_mcp_dialog(focus_server=name)
+                return None
+
+            self._open_dialog(
+                InputDialog(
+                    title=f"Edit URL for '{name}'",
+                    prompt_label="URL",
+                    description="Streamable HTTP endpoint URL (http:// or https://).",
+                    initial_value=cfg.url or "",
+                    on_submit=_submit_url,
+                    on_cancel=lambda: self._open_mcp_server_actions(name),
+                    on_invalidate=self._invalidate,
+                )
+            )
+            return
+
+        initial_cmd = shlex.join([cfg.command or "", *cfg.args]) if cfg.command else ""
+
+        def _submit_cmd(raw: str) -> str | None:
+            try:
+                command, args = _parse_mcp_command_line(raw)
+            except ValueError as exc:
+                return str(exc)
+            updated = cfg.model_copy(update={"command": command, "args": args})
+            err = self._save_mcp_server_config(name, updated)
+            if err is not None:
+                return err
+            self._open_mcp_dialog(focus_server=name)
+            return None
+
+        self._open_dialog(
+            InputDialog(
+                title=f"Edit Command for '{name}'",
+                prompt_label="Cmd",
+                description="Full stdio command and arguments.",
+                initial_value=initial_cmd,
+                on_submit=_submit_cmd,
+                on_cancel=lambda: self._open_mcp_server_actions(name),
+                on_invalidate=self._invalidate,
+            )
+        )
+
+    def _edit_mcp_server_kv(self, name: str) -> None:
+        cfg = self._mcp_configs.get(name)
+        if cfg is None:
+            self._open_mcp_dialog()
+            return
+
+        is_http = cfg.transport == "http"
+        label = "HTTP headers" if is_http else "environment variables"
+        prompt = "Headers" if is_http else "Env"
+        initial = _format_mcp_kv_pairs(cfg.headers if is_http else cfg.env)
+
+        def _submit_kv(raw: str) -> str | None:
+            try:
+                pairs = _parse_mcp_kv_pairs(raw, label=label)
+            except ValueError as exc:
+                return str(exc)
+            field_name = "headers" if is_http else "env"
+            updated = cfg.model_copy(update={field_name: pairs})
+            err = self._save_mcp_server_config(name, updated)
+            if err is not None:
+                return err
+            self._open_mcp_dialog(focus_server=name)
+            return None
+
+        self._open_dialog(
+            InputDialog(
+                title=f"Edit {prompt} for '{name}'",
+                prompt_label=prompt,
+                description="KEY=VALUE pairs separated by commas. Leave blank to clear all.",
+                initial_value=initial,
+                on_submit=_submit_kv,
+                on_cancel=lambda: self._open_mcp_server_actions(name),
+                on_invalidate=self._invalidate,
+            )
+        )
+
+    # ------------------------------------------------------------------
+    # Interactive Global & Workspace Skills Manager (/skill, /skills)
+    # ------------------------------------------------------------------
+
+    def _reload_skills(self) -> list[SkillMetadata]:
+        fresh = SkillRegistry.discover(
+            workspace=self._runtime.workspace_root,
+            user_dir=self._user_skills_dir,
+            extra_dirs=self._extra_skill_dirs,
+        )
+        if self._ctx.skills is None:
+            self._ctx.skills = fresh
+        else:
+            self._ctx.skills.replace_from(fresh)
+
+        if len(self._ctx.skills) > 0:
+            self._ctx.tools.register(
+                make_load_skill_tool(self._ctx.skills),
+                overwrite=True,
+            )
+        else:
+            self._ctx.tools.unregister("load_skill")
+
+        refreshed_active: dict[str, LoadedSkill] = {}
+        for key, prev in self._ctx.active_skills.items():
+            if self._ctx.skills.get(prev.metadata.name) is not None:
+                try:
+                    loaded = self._ctx.skills.load(prev.metadata.name)
+                except (KeyError, ValueError, OSError):
+                    continue
+                refreshed_active[key] = loaded
+        self._ctx.active_skills = refreshed_active
+        self._refresh_context_usage()
+        return self._ctx.skills.list_skills()
+
+    def _open_skills_dialog(self, *, focus_skill: str | None = None) -> None:
+        if self._is_busy():
+            self._status_note = "Draft saved · busy"
+            self._invalidate()
+            return
+        registry = self._ctx.skills
+        if registry is None:
+            registry = SkillRegistry()
+            self._ctx.skills = registry
+        options = build_skills_picker_options(
+            registry,
+            active_skills=frozenset(self._ctx.active_skills.keys()),
+            user_skills_dir=self._user_skills_dir,
+        )
+        initial = ("skill", focus_skill) if focus_skill is not None else None
+        dialog = PickerDialog(
+            title="Skills (Global & Workspace)",
+            options=options,
+            on_select=self._on_skills_picker_selected,
+            on_cancel=self._close_dialog,
+            on_invalidate=self._invalidate,
+            footer_hint="↑/↓ move · Enter add/manage · Esc close",
+            initial_value=initial,
+        )
+        self._open_dialog(dialog)
+
+    def _on_skills_picker_selected(self, selection: Any) -> None:
+        if selection == SKILL_CREATE_SENTINEL:
+            self._open_skill_create_name_input()
+            return
+        if selection == SKILL_IMPORT_SENTINEL:
+            self._open_skill_import_input()
+            return
+        if selection == SKILL_RELOAD_SENTINEL:
+            skills = self._reload_skills()
+            self._status_note = f"Reloaded {len(skills)} skill(s)"
+            self._append_info(f"Reloaded {len(skills)} skill(s) from disk.")
+            self._open_skills_dialog()
+            return
+        if selection == SKILL_CLEAR_SENTINEL:
+            count = len(self._ctx.active_skills)
+            self._ctx.active_skills.clear()
+            self._refresh_context_usage()
+            self._status_note = f"Deactivated {count} skill(s)"
+            self._append_info(f"Deactivated {count} active skill(s).")
+            self._open_skills_dialog()
+            return
+        if isinstance(selection, tuple) and len(selection) == 2 and selection[0] == "skill":
+            self._open_skill_actions(str(selection[1]))
+
+    def _open_skill_create_name_input(self) -> None:
+        def _submit_name(raw: str) -> str | None:
+            try:
+                slug = validate_skill_name(raw)
+            except ValueError as exc:
+                return str(exc)
+            if (self._user_skills_dir / slug).exists():
+                return (
+                    f"Global skill {slug!r} already exists. "
+                    "Select it from the list to edit."
+                )
+            self._open_skill_create_desc_input(slug)
+            return None
+
+        self._open_dialog(
+            InputDialog(
+                title="Create Global Skill (1/3 · Name)",
+                prompt_label="Name",
+                description=(
+                    f"Slug for the new global skill saved in {self._user_skills_dir} "
+                    "(e.g. pr-review, sql-style)."
+                ),
+                on_submit=_submit_name,
+                on_cancel=self._open_skills_dialog,
+                on_invalidate=self._invalidate,
+                footer_hint="Enter next · Esc back",
+            )
+        )
+
+    def _open_skill_create_desc_input(
+        self,
+        name: str,
+        *,
+        initial_description: str = "",
+        initial_instructions: str = "",
+        overwrite: bool = False,
+        on_back: Callable[[], None] | None = None,
+    ) -> None:
+        step_title = (
+            f"Edit Global Skill '{name}' (1/2 · Description)"
+            if overwrite
+            else f"Create Global Skill '{name}' (2/3 · Description)"
+        )
+
+        def _submit_desc(raw: str) -> str | None:
+            cleaned = " ".join(raw.splitlines()).strip()
+            if not cleaned:
+                return "Description cannot be empty."
+            self._open_skill_create_body_input(
+                name,
+                cleaned,
+                initial_instructions=initial_instructions,
+                overwrite=overwrite,
+            )
+            return None
+
+        self._open_dialog(
+            InputDialog(
+                title=step_title,
+                prompt_label="Desc",
+                description="Short one-line description shown in /skills and the load_skill tool.",
+                initial_value=initial_description,
+                on_submit=_submit_desc,
+                on_cancel=on_back or self._open_skill_create_name_input,
+                on_invalidate=self._invalidate,
+                footer_hint="Enter next · Esc back",
+            )
+        )
+
+    def _open_skill_create_body_input(
+        self,
+        name: str,
+        description: str,
+        *,
+        initial_instructions: str = "",
+        overwrite: bool = False,
+    ) -> None:
+        step_title = (
+            f"Edit Global Skill '{name}' (2/2 · Instructions)"
+            if overwrite
+            else f"Create Global Skill '{name}' (3/3 · Instructions)"
+        )
+
+        def _submit_body(raw: str) -> str | None:
+            cleaned = raw.strip()
+            if not cleaned:
+                return "Instructions cannot be empty."
+            try:
+                meta = create_global_skill(
+                    name,
+                    description,
+                    cleaned,
+                    skills_dir=self._user_skills_dir,
+                    overwrite=overwrite,
+                )
+            except (ValueError, OSError) as exc:
+                return str(exc)
+            self._reload_skills()
+            verb = "Updated" if overwrite else "Created"
+            self._status_note = f"{verb} global skill '{meta.name}'"
+            self._append_info(
+                f"{verb} global skill '{meta.name}' -> {meta.path}"
+            )
+            self._open_skills_dialog(focus_skill=meta.name)
+            return None
+
+        self._open_dialog(
+            InputDialog(
+                title=step_title,
+                prompt_label="Prompt",
+                description=(
+                    f"Markdown instructions for SKILL.md (saved to {self._user_skills_dir / name / 'SKILL.md'})."
+                ),
+                initial_value=initial_instructions,
+                on_submit=_submit_body,
+                on_cancel=lambda: self._open_skill_create_desc_input(
+                    name,
+                    initial_description=description,
+                    initial_instructions=initial_instructions,
+                    overwrite=overwrite,
+                ),
+                on_invalidate=self._invalidate,
+                footer_hint="Enter save · Esc back",
+            )
+        )
+
+    def _open_skill_import_input(self) -> None:
+        def _submit_source(raw: str) -> str | None:
+            cleaned = raw.strip()
+            if not cleaned:
+                return "Enter a local directory, SKILL.md file path, or Git URL."
+
+            is_git = cleaned.startswith(
+                ("https://", "http://", "ssh://", "git@", "github:")
+            )
+            if is_git:
+                async def _import_remote() -> None:
+                    try:
+                        installed = await asyncio.to_thread(
+                            install_global_skill,
+                            cleaned,
+                            skills_dir=self._user_skills_dir,
+                            overwrite=True,
+                        )
+                    except (ValueError, OSError, RuntimeError) as exc:
+                        self._status_note = "Skill import failed"
+                        self._append_info(f"warning: skill import failed: {exc}")
+                        self._invalidate()
+                        return
+                    self._reload_skills()
+                    names = ", ".join(m.name for m in installed)
+                    self._status_note = f"Imported {len(installed)} global skill(s)"
+                    self._append_info(
+                        f"Imported global skill(s): {names} -> {self._user_skills_dir}"
+                    )
+                    if (
+                        isinstance(self._active_dialog, PickerDialog)
+                        and self._active_dialog.title.startswith("Skills")
+                    ):
+                        self._open_skills_dialog(focus_skill=installed[0].name)
+                    self._invalidate()
+
+                task = self._schedule_bg(_import_remote())
+                if task is not None:
+                    self._status_note = "Importing skill from Git…"
+                    self._open_skills_dialog()
+                    return None
+
+            try:
+                installed = install_global_skill(
+                    cleaned,
+                    skills_dir=self._user_skills_dir,
+                    overwrite=True,
+                )
+            except (ValueError, OSError, RuntimeError) as exc:
+                return str(exc)
+
+            self._reload_skills()
+            names = ", ".join(m.name for m in installed)
+            self._status_note = f"Imported {len(installed)} global skill(s)"
+            self._append_info(
+                f"Imported global skill(s): {names} -> {self._user_skills_dir}"
+            )
+            self._open_skills_dialog(focus_skill=installed[0].name)
+            return None
+
+        self._open_dialog(
+            InputDialog(
+                title="Import Global Skill",
+                prompt_label="Source",
+                description=(
+                    "Local skill folder, SKILL.md path, or Git URL "
+                    "(e.g. ~/.agents/skills/my-skill or github:owner/repo)."
+                ),
+                on_submit=_submit_source,
+                on_cancel=self._open_skills_dialog,
+                on_invalidate=self._invalidate,
+                footer_hint="Enter import · Esc back",
+            )
+        )
+
+    def _open_skill_actions(self, skill_name: str) -> None:
+        registry = self._ctx.skills
+        meta = registry.get(skill_name) if registry is not None else None
+        if meta is None:
+            self._open_skills_dialog()
+            return
+        is_active = meta.name.lower() in self._ctx.active_skills
+        actions = build_skill_actions(meta, is_active=is_active)
+
+        def _handle(action: str) -> None:
+            if action == "toggle":
+                self._toggle_skill_active(meta.name)
+            elif action == "view":
+                self._inspect_skill(meta.name)
+            elif action == "edit":
+                self._open_skill_edit_dialog(meta.name)
+            elif action == "promote":
+                self._promote_skill_to_global(meta.name)
+            elif action == "remove":
+                self._remove_global_skill(meta.name)
+
+        self._open_dialog(
+            PickerDialog(
+                title=f"Manage Skill: {meta.name}",
+                options=actions,
+                on_select=_handle,
+                on_cancel=lambda: self._open_skills_dialog(focus_skill=meta.name),
+                on_invalidate=self._invalidate,
+                footer_hint="↑/↓ move · Enter select · Esc back",
+            )
+        )
+
+    def _toggle_skill_active(self, skill_name: str) -> None:
+        registry = self._ctx.skills
+        if registry is None:
+            return
+        key = skill_name.strip().lower()
+        if key in self._ctx.active_skills:
+            removed = self._ctx.active_skills.pop(key)
+            self._refresh_context_usage()
+            self._status_note = f"Deactivated skill '{removed.metadata.name}'"
+            self._append_info(f"Deactivated skill '{removed.metadata.name}'.")
+            self._open_skills_dialog(focus_skill=removed.metadata.name)
+            return
+        try:
+            loaded = registry.load(skill_name)
+        except (KeyError, ValueError, OSError) as exc:
+            self._append_info(f"warning: could not load skill '{skill_name}': {exc}")
+            self._open_skills_dialog()
+            return
+        self._ctx.active_skills[loaded.metadata.name.lower()] = loaded
+        self._refresh_context_usage()
+        self._status_note = f"Activated skill '{loaded.metadata.name}'"
+        self._append_info(
+            f"Activated skill '{loaded.metadata.name}' ({loaded.metadata.source})."
+        )
+        self._open_skills_dialog(focus_skill=loaded.metadata.name)
+
+    def _inspect_skill(self, skill_name: str) -> None:
+        registry = self._ctx.skills
+        if registry is None:
+            return
+        try:
+            loaded = registry.load(skill_name)
+        except (KeyError, ValueError, OSError) as exc:
+            self._append_info(f"warning: could not read skill '{skill_name}': {exc}")
+            self._open_skills_dialog()
+            return
+        meta = loaded.metadata
+        lines = [
+            f"Skill: {meta.name}",
+            f"Source: {meta.source}",
+            f"Path: {meta.path}",
+            f"Description: {meta.description}",
+        ]
+        if meta.resources:
+            lines.append(f"Resources: {', '.join(meta.resources)}")
+        lines.extend(["", loaded.instructions])
+        self._close_dialog()
+        self._review.show(
+            Review(
+                f"Skill: {meta.name}",
+                Text(sanitize_terminal_text("\n".join(lines))),
+            ),
+            full=True,
+        )
+        self._invalidate()
+
+    def _open_skill_edit_dialog(self, skill_name: str) -> None:
+        registry = self._ctx.skills
+        if registry is None:
+            return
+        try:
+            loaded = registry.load(skill_name)
+        except (KeyError, ValueError, OSError) as exc:
+            self._append_info(f"warning: could not read skill '{skill_name}': {exc}")
+            self._open_skills_dialog()
+            return
+        self._open_skill_create_desc_input(
+            loaded.metadata.root.name,
+            initial_description=loaded.metadata.description,
+            initial_instructions=loaded.instructions,
+            overwrite=True,
+            on_back=lambda: self._open_skill_actions(loaded.metadata.name),
+        )
+
+    def _promote_skill_to_global(self, skill_name: str) -> None:
+        registry = self._ctx.skills
+        meta = registry.get(skill_name) if registry is not None else None
+        if meta is None:
+            self._open_skills_dialog()
+            return
+        try:
+            installed = install_global_skill(
+                str(meta.root),
+                skills_dir=self._user_skills_dir,
+                name_override=meta.name,
+                overwrite=True,
+            )
+        except (ValueError, OSError, RuntimeError) as exc:
+            self._append_info(f"warning: could not copy skill '{meta.name}': {exc}")
+            self._open_skills_dialog(focus_skill=meta.name)
+            return
+        self._reload_skills()
+        self._status_note = f"Copied '{meta.name}' to global skills"
+        self._append_info(
+            f"Copied skill '{meta.name}' to global skills -> {installed[0].path}"
+        )
+        self._open_skills_dialog(focus_skill=meta.name)
+
+    def _remove_global_skill(self, skill_name: str) -> None:
+        try:
+            removed_dir = remove_global_skill(
+                skill_name,
+                skills_dir=self._user_skills_dir,
+            )
+        except (KeyError, ValueError, OSError) as exc:
+            self._append_info(f"warning: could not remove skill '{skill_name}': {exc}")
+            self._open_skills_dialog()
+            return
+        self._ctx.active_skills.pop(skill_name.strip().lower(), None)
+        self._reload_skills()
+        self._status_note = f"Removed global skill '{skill_name}'"
+        self._append_info(f"Removed global skill '{skill_name}' ({removed_dir}).")
+        self._open_skills_dialog()
+
+    # ------------------------------------------------------------------
     # Approvals (with draft preservation) & Agent events
     # ------------------------------------------------------------------
 
@@ -2137,6 +3206,7 @@ class HarnessTUI:
             model_windows=self._model_windows,
             compact_threshold=self._compact_threshold,
             compact_target=self._compact_target,
+            compact_mode=self._compact_mode,
             max_tokens=self._output,
             max_provider_retries=self._max_provider_retries,
             retry_base_delay=self._retry_base_delay,
@@ -2341,6 +3411,12 @@ class HarnessTUI:
                 return
             if cmd_name in ("/connect", "/auth") and not cmd_arg:
                 self._open_connect_dialog()
+                return
+            if cmd_name == "/mcp" and not cmd_arg:
+                self._open_mcp_dialog()
+                return
+            if cmd_name in ("/skill", "/skills") and not cmd_arg:
+                self._open_skills_dialog()
                 return
             if cmd_name == "/sessions" and not cmd_arg:
                 self._open_session_dialog(prefer_latest=False)
@@ -2620,6 +3696,16 @@ class HarnessTUI:
         def _on_leader_connect(event: KeyPressEvent) -> None:
             self._cancel_leader(invalidate=False)
             self._open_connect_dialog()
+
+        @kb.add("p", filter=leader_open)
+        def _on_leader_mcp(event: KeyPressEvent) -> None:
+            self._cancel_leader(invalidate=False)
+            self._open_mcp_dialog()
+
+        @kb.add("g", filter=leader_open)
+        def _on_leader_skills(event: KeyPressEvent) -> None:
+            self._cancel_leader(invalidate=False)
+            self._open_skills_dialog()
 
         @kb.add("l", filter=leader_open)
         def _on_leader_sessions(event: KeyPressEvent) -> None:
@@ -2988,6 +4074,9 @@ class HarnessTUI:
             self._diff_task.cancel()
         if self._probe_task:
             self._probe_task.cancel()
+        for task in list(self._bg_tasks):
+            task.cancel()
+        self._bg_tasks.clear()
         self._cancel_leader(invalidate=False)
         self._stop_spinner()
         self._cancel_pending_renders()

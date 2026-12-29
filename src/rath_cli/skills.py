@@ -1,10 +1,14 @@
-"""Markdown-based skill discovery, metadata indexing, and on-demand loading."""
+"""Markdown-based skill discovery, metadata indexing, global management, and loading."""
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,8 +22,13 @@ SkillSource = Literal["user", "workspace", "custom"]
 
 MAX_SKILL_BYTES = 16_384
 MAX_SKILL_RESOURCES = 50
+MAX_SKILL_RESOURCE_BYTES = 2 * 1024 * 1024
 
 _FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
+_SKILL_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+_GITHUB_SHORTHAND_RE = re.compile(
+    r"^github:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:@([A-Za-z0-9_./-]+))?$"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,6 +177,10 @@ class SkillRegistry:
             return
         self._skills[key] = metadata
 
+    def replace_from(self, other: SkillRegistry) -> None:
+        """Replace all registered skills in-place from another ``SkillRegistry``."""
+        self._skills = dict(other._skills)
+
     def add_directory(
         self,
         directory: Path,
@@ -309,3 +322,370 @@ def make_load_skill_tool(
         args_model=LoadSkillArgs,
         handler=_handle,
     )
+
+
+def validate_skill_name(name: str) -> str:
+    """Validate and return a filesystem-safe global skill slug."""
+    cleaned = name.strip()
+    if not cleaned or cleaned in (".", "..") or not _SKILL_NAME_RE.match(cleaned):
+        raise ValueError(
+            "Skill name must be 1-64 characters starting with a letter or digit "
+            "(allowed: letters, digits, '.', '_', '-')."
+        )
+    return cleaned
+
+
+def _format_frontmatter_value(value: str) -> str:
+    single_line = " ".join(value.splitlines()).strip()
+    if not single_line:
+        return '""'
+    if any(ch in single_line for ch in (":", "#", '"', "'", "[", "]", "{", "}")):
+        return json.dumps(single_line)
+    return single_line
+
+
+def _write_atomic_text(target: Path, content: str) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=".skill-", suffix=".tmp", dir=str(target.parent)
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, target)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _resolve_global_skills_root(
+    skills_dir: Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> Path:
+    root = (
+        skills_dir.expanduser()
+        if skills_dir is not None
+        else default_user_skills_dir(env)
+    )
+    if root.is_symlink():
+        raise OSError(f"Refusing to manage skills in symlinked directory: {root}")
+    return root
+
+
+def _metadata_for_user_skill_dir(skill_dir: Path) -> SkillMetadata:
+    skill_file = skill_dir / "SKILL.md"
+    raw_text, _ = _read_bounded_utf8(skill_file, max_bytes=4096)
+    parsed_name, description, _ = parse_skill_markdown(
+        raw_text, fallback_name=skill_dir.name
+    )
+    return SkillMetadata(
+        name=parsed_name,
+        description=description,
+        path=skill_file.resolve(),
+        root=skill_dir.resolve(),
+        source="user",
+        resources=_discover_resources(skill_dir),
+    )
+
+
+def create_global_skill(
+    name: str,
+    description: str,
+    instructions: str,
+    *,
+    skills_dir: Path | None = None,
+    env: Mapping[str, str] | None = None,
+    overwrite: bool = False,
+) -> SkillMetadata:
+    """Create or update a global Markdown skill in the user skills directory."""
+    slug = validate_skill_name(name)
+    clean_desc = " ".join(description.splitlines()).strip()
+    if not clean_desc:
+        raise ValueError("Skill description cannot be empty.")
+    clean_body = instructions.strip()
+    if not clean_body:
+        raise ValueError("Skill instructions cannot be empty.")
+
+    root = _resolve_global_skills_root(skills_dir, env)
+    root.mkdir(parents=True, exist_ok=True)
+    skill_dir = root / slug
+    if skill_dir.is_symlink():
+        raise OSError(f"Refusing to write into symlinked skill directory: {skill_dir}")
+    if skill_dir.exists() and not overwrite:
+        raise FileExistsError(
+            f"Global skill {slug!r} already exists at {skill_dir}."
+        )
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    skill_file = skill_dir / "SKILL.md"
+    if skill_file.is_symlink():
+        raise OSError(f"Refusing to write to symlinked skill file: {skill_file}")
+
+    doc = (
+        "---\n"
+        f"name: {_format_frontmatter_value(slug)}\n"
+        f"description: {_format_frontmatter_value(clean_desc)}\n"
+        "---\n\n"
+        f"{clean_body}\n"
+    )
+    _write_atomic_text(skill_file, doc)
+    return _metadata_for_user_skill_dir(skill_dir)
+
+
+def _copy_skill_directory(
+    src_dir: Path,
+    *,
+    target_root: Path,
+    name_override: str | None = None,
+    overwrite: bool = True,
+) -> SkillMetadata:
+    src_resolved = src_dir.resolve()
+    skill_file = src_resolved / "SKILL.md"
+    if skill_file.is_symlink() or not skill_file.is_file():
+        raise ValueError(f"No readable SKILL.md found in {src_dir}.")
+
+    raw_text, _ = _read_bounded_utf8(skill_file, max_bytes=4096)
+    parsed_name, _, _ = parse_skill_markdown(raw_text, fallback_name=src_resolved.name)
+    raw_slug = (name_override or parsed_name or src_resolved.name).strip()
+    slug = validate_skill_name(re.sub(r"[^a-zA-Z0-9._-]+", "-", raw_slug).strip("-.") or "skill")
+
+    target_root.mkdir(parents=True, exist_ok=True)
+    dest_dir = target_root / slug
+    if dest_dir.is_symlink():
+        raise OSError(f"Refusing to overwrite symlinked skill directory: {dest_dir}")
+    if dest_dir.exists() and not overwrite:
+        raise FileExistsError(f"Global skill {slug!r} already exists at {dest_dir}.")
+
+    # Copy into a staging directory inside target_root before replacing dest_dir.
+    staging = Path(tempfile.mkdtemp(prefix=f".skill-import-{slug}-", dir=str(target_root)))
+    try:
+        shutil.copy2(skill_file, staging / "SKILL.md")
+        copied_resources = 0
+        for entry in sorted(src_resolved.rglob("*")):
+            if copied_resources >= MAX_SKILL_RESOURCES:
+                break
+            if entry.is_symlink() or not entry.is_file():
+                continue
+            if entry.name == "SKILL.md" and entry.parent == src_resolved:
+                continue
+            try:
+                rel = entry.resolve().relative_to(src_resolved)
+            except ValueError:
+                continue
+            if any(part.startswith(".") for part in rel.parts):
+                continue
+            try:
+                if entry.stat().st_size > MAX_SKILL_RESOURCE_BYTES:
+                    continue
+            except OSError:
+                continue
+            out_path = staging / rel
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(entry, out_path)
+            copied_resources += 1
+
+        if dest_dir.exists():
+            shutil.rmtree(dest_dir)
+        staging.rename(dest_dir)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+    return _metadata_for_user_skill_dir(dest_dir)
+
+
+def _discover_skill_dirs_in_source(base_dir: Path) -> list[Path]:
+    """Find one or more skill directories inside a local folder or cloned git repo."""
+    resolved = base_dir.resolve()
+    if (resolved / "SKILL.md").is_file() and not (resolved / "SKILL.md").is_symlink():
+        return [resolved]
+
+    found: list[Path] = []
+    seen: set[Path] = set()
+    candidate_roots = (
+        resolved,
+        resolved / "skills",
+        resolved / ".rath" / "skills",
+        resolved / ".agents" / "skills",
+        resolved / ".claude" / "skills",
+    )
+    for parent in candidate_roots:
+        if not parent.is_dir() or parent.is_symlink():
+            continue
+        for child in sorted(parent.iterdir(), key=lambda p: p.name):
+            if child.is_symlink() or not child.is_dir():
+                continue
+            if child.name.startswith("."):
+                continue
+            skill_md = child / "SKILL.md"
+            if skill_md.is_symlink() or not skill_md.is_file():
+                continue
+            child_resolved = child.resolve()
+            if child_resolved not in seen:
+                seen.add(child_resolved)
+                found.append(child_resolved)
+    return found
+
+
+def _parse_git_source(source: str) -> tuple[str, str | None] | None:
+    cleaned = source.strip()
+    gh_match = _GITHUB_SHORTHAND_RE.match(cleaned)
+    if gh_match:
+        repo = gh_match.group(1)
+        if not repo.endswith(".git"):
+            repo = f"{repo}.git"
+        return f"https://github.com/{repo}", gh_match.group(2)
+    if cleaned.startswith(("https://", "http://", "ssh://", "git@")):
+        return cleaned, None
+    return None
+
+
+def install_global_skill(
+    source: str,
+    *,
+    skills_dir: Path | None = None,
+    env: Mapping[str, str] | None = None,
+    name_override: str | None = None,
+    overwrite: bool = True,
+) -> list[SkillMetadata]:
+    """Install one or more global skills from a local path or Git repository URL."""
+    cleaned = source.strip()
+    if not cleaned:
+        raise ValueError("Provide a local directory, SKILL.md path, or Git URL.")
+
+    target_root = _resolve_global_skills_root(skills_dir, env)
+
+    git_spec = _parse_git_source(cleaned)
+    if git_spec is not None:
+        url, ref = git_spec
+        if shutil.which("git") is None:
+            raise RuntimeError("git is required to install skills from a URL.")
+        with tempfile.TemporaryDirectory(prefix="rath-skill-clone-") as tmp_dir:
+            cmd = ["git", "clone", "--depth", "1", "--single-branch"]
+            if ref:
+                cmd.extend(["--branch", ref])
+            cmd.extend(["--", url, tmp_dir])
+            clone_env = dict(os.environ)
+            clone_env["GIT_TERMINAL_PROMPT"] = "0"
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                env=clone_env,
+                check=False,
+            )
+            if proc.returncode != 0:
+                err_msg = (proc.stderr or proc.stdout or "git clone failed").strip()
+                raise RuntimeError(f"Failed to clone {url}: {err_msg}")
+            skill_dirs = _discover_skill_dirs_in_source(Path(tmp_dir))
+            if not skill_dirs:
+                raise ValueError(f"No SKILL.md files found in repository {url}.")
+            if name_override and len(skill_dirs) > 1:
+                raise ValueError(
+                    "Cannot apply a single name override when repository contains multiple skills."
+                )
+            return [
+                _copy_skill_directory(
+                    d,
+                    target_root=target_root,
+                    name_override=name_override,
+                    overwrite=overwrite,
+                )
+                for d in skill_dirs
+            ]
+
+    local_path = Path(cleaned).expanduser()
+    if not local_path.exists():
+        raise FileNotFoundError(f"Skill path not found: {local_path}")
+    if local_path.is_symlink():
+        raise ValueError(f"Refusing to import symlinked path: {local_path}")
+
+    if local_path.is_file():
+        if local_path.suffix.lower() != ".md":
+            raise ValueError("Single-file skill import expects a Markdown (.md) file.")
+        raw_text, _ = _read_bounded_utf8(local_path, max_bytes=MAX_SKILL_BYTES)
+        fallback = (
+            local_path.parent.name
+            if local_path.name.upper() == "SKILL.MD"
+            else local_path.stem
+        )
+        parsed_name, _, _ = parse_skill_markdown(raw_text, fallback_name=fallback)
+        raw_slug = (name_override or parsed_name or fallback).strip()
+        slug = validate_skill_name(
+            re.sub(r"[^a-zA-Z0-9._-]+", "-", raw_slug).strip("-.") or "skill"
+        )
+        target_root.mkdir(parents=True, exist_ok=True)
+        dest_dir = target_root / slug
+        if dest_dir.is_symlink():
+            raise OSError(f"Refusing to overwrite symlinked skill directory: {dest_dir}")
+        if dest_dir.exists() and not overwrite:
+            raise FileExistsError(
+                f"Global skill {slug!r} already exists at {dest_dir}."
+            )
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        _write_atomic_text(dest_dir / "SKILL.md", raw_text)
+        return [_metadata_for_user_skill_dir(dest_dir)]
+
+    skill_dirs = _discover_skill_dirs_in_source(local_path)
+    if not skill_dirs:
+        raise ValueError(f"No SKILL.md found in {local_path}.")
+    if name_override and len(skill_dirs) > 1:
+        raise ValueError(
+            "Cannot apply a single name override when folder contains multiple skills."
+        )
+    return [
+        _copy_skill_directory(
+            d,
+            target_root=target_root,
+            name_override=name_override,
+            overwrite=overwrite,
+        )
+        for d in skill_dirs
+    ]
+
+
+def remove_global_skill(
+    name: str,
+    *,
+    skills_dir: Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> Path:
+    """Delete a global skill directory from the user skills directory."""
+    root = _resolve_global_skills_root(skills_dir, env)
+    if not root.is_dir():
+        raise KeyError(f"Global skill {name!r} not found.")
+
+    resolved_root = root.resolve()
+    target_key = name.strip().lower()
+    matched_dir: Path | None = None
+
+    for child in sorted(resolved_root.iterdir(), key=lambda p: p.name):
+        if child.is_symlink() or not child.is_dir():
+            continue
+        skill_file = child / "SKILL.md"
+        if child.name.lower() == target_key:
+            matched_dir = child
+            break
+        if skill_file.is_file() and not skill_file.is_symlink():
+            try:
+                raw_text, _ = _read_bounded_utf8(skill_file, max_bytes=4096)
+                parsed_name, _, _ = parse_skill_markdown(
+                    raw_text, fallback_name=child.name
+                )
+                if parsed_name.strip().lower() == target_key:
+                    matched_dir = child
+                    break
+            except OSError:
+                continue
+
+    if matched_dir is None:
+        raise KeyError(f"Global skill {name!r} not found in {resolved_root}.")
+
+    if matched_dir.parent.resolve() != resolved_root:
+        raise ValueError(f"Refusing to delete path outside {resolved_root}.")
+
+    shutil.rmtree(matched_dir)
+    return matched_dir

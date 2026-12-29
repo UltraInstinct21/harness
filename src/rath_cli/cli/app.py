@@ -53,7 +53,12 @@ from rath_cli.provider import ProviderConfig, create_default_registry
 from rath_cli.provider.base import ContextWindowProbe
 from rath_cli.runtime import LocalRuntime
 from rath_cli.session import JsonlSessionStore, SessionError
-from rath_cli.skills import LoadedSkill, SkillRegistry, make_load_skill_tool
+from rath_cli.skills import (
+    LoadedSkill,
+    SkillRegistry,
+    default_user_skills_dir,
+    make_load_skill_tool,
+)
 from rath_cli.tools import ToolRegistry, register_builtin_tools
 
 _API_KEY_ENV: dict[str, str] = dict(PROVIDER_API_KEY_ENV)
@@ -758,6 +763,7 @@ def cli(
                         model_windows=dict(cfg.context.model_windows),
                         compact_threshold=resolved_compact_threshold,
                         compact_target=resolved_compact_target,
+                        compact_mode=cfg.context.compact_mode,
                         max_tokens=resolved_max_output_tokens,
                         max_provider_retries=cfg.retry.max_retries,
                         retry_base_delay=cfg.retry.base_delay,
@@ -837,6 +843,7 @@ def cli(
         model_windows=cfg.context.model_windows,
         compact_threshold=resolved_compact_threshold,
         compact_target=resolved_compact_target,
+        compact_mode=cfg.context.compact_mode,
         max_output_tokens=resolved_max_output_tokens,
         max_provider_retries=cfg.retry.max_retries,
         retry_base_delay=cfg.retry.base_delay,
@@ -846,7 +853,10 @@ def cli(
         hooks=hooks,
         skills=skill_registry,
         active_skills=initial_active_skills,
+        user_skills_dir=default_user_skills_dir(os.environ),
+        extra_skill_dirs=extra_skill_dirs,
         mcp_manager=mcp_manager,
+        mcp_servers=cfg.mcp_servers,
         conversation=conversation,
         state=state,
         history_secrets=store.secrets,

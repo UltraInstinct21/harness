@@ -41,8 +41,9 @@ class DefaultsConfig(FrozenModel):
 class ContextConfig(FrozenModel):
     context_window: int | None = Field(default=None, ge=128)
     max_output_tokens: int | None = Field(default=None, gt=0)
-    compact_threshold: float = Field(default=0.85, gt=0.0, lt=1.0)
-    compact_target: float = Field(default=0.65, gt=0.0, lt=1.0)
+    compact_threshold: float = Field(default=0.80, gt=0.0, lt=1.0)
+    compact_target: float = Field(default=0.50, gt=0.0, lt=1.0)
+    compact_mode: Literal["hybrid", "llm", "local"] = "hybrid"
     model_windows: dict[str, int] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -95,14 +96,36 @@ class ExtensionsConfig(FrozenModel):
 
 
 class McpServerConfig(FrozenModel):
-    """Trusted user-level stdio MCP server definition."""
+    """Trusted user-level MCP server definition (stdio command or Streamable HTTP URL)."""
 
-    command: str = Field(min_length=1)
+    command: str | None = Field(default=None, min_length=1)
     args: list[str] = Field(default_factory=list)
     env: dict[str, str] = Field(default_factory=dict)
     cwd: str | None = None
+    url: str | None = Field(default=None, min_length=1)
+    headers: dict[str, str] = Field(default_factory=dict)
     timeout: float | None = Field(default=None, gt=0)
     enabled: bool = True
+
+    @property
+    def transport(self) -> Literal["stdio", "http"]:
+        return "http" if self.url is not None else "stdio"
+
+    @model_validator(mode="after")
+    def _validate_transport(self) -> McpServerConfig:
+        has_cmd = bool(self.command and self.command.strip())
+        has_url = bool(self.url and self.url.strip())
+        if has_cmd == has_url:
+            raise ValueError(
+                "MCP server config must specify exactly one of 'command' (stdio) or 'url' (http)."
+            )
+        if (
+            has_url
+            and self.url is not None
+            and not self.url.startswith(("http://", "https://"))
+        ):
+            raise ValueError("MCP server 'url' must start with http:// or https://.")
+        return self
 
 
 class HarnessConfig(FrozenModel):

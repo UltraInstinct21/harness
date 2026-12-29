@@ -361,8 +361,11 @@ class TerminalRenderer:
             ("/retry", "Resubmit the latest cancelled prompt"),
             ("/timing", "Inspect model, tool and approval timings"),
             ("/tools", "List available tools"),
-            ("/mcp", "List connected MCP servers and discovered tools"),
-            ("/skill [name|off <name>|clear]", "List or activate Markdown skills"),
+            ("/mcp", "Manage MCP servers interactively (Ctrl+X p) or /mcp list"),
+            (
+                "/skill [name|off <name>|clear]",
+                "Manage global & workspace skills (Ctrl+X g) or activate one",
+            ),
             ("/context", "Estimate input and reserved output tokens"),
             (
                 "/compact [llm]",
@@ -381,7 +384,7 @@ class TerminalRenderer:
         self.console.print(table)
         self.console.print(
             Text(
-                "  OpenCode keys (leader Ctrl+X): m models · s settings · k connect/keys · l sessions · n new · y copy · "
+                "  OpenCode keys (leader Ctrl+X): m models · s settings · k connect/keys · p mcp · g skills · l sessions · n new · y copy · "
                 "d latest tool · D all tools · c compact · x export · h help · q quit\n"
                 "  Direct keys: F2/Shift+F2 cycle models · drag text to copy · click tool / "
                 "Ctrl+O latest · Alt+↑/↓ focus · Enter expand · Ctrl+F details · Ctrl+R raw · Ctrl+P commands · PgUp/Dn scroll · Ctrl+G bottom · Ctrl+C cancel",
@@ -432,7 +435,7 @@ class TerminalRenderer:
     def render_mcp_servers(self, servers: Sequence[McpServerInfo]) -> None:
         if not servers:
             self.render_info(
-                "No MCP servers configured. Add [mcp_servers.<name>] in your user config.toml."
+                "No MCP servers configured. Use /mcp in the TUI or add [mcp_servers.<name>] in config.toml."
             )
             return
         table = Table(

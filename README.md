@@ -70,13 +70,13 @@ Use `/tools` to inspect the active registry. The CLI includes 11 tools in headle
 
 ### Skills and extensions
 
-Add instructions in `skills/<name>/SKILL.md` or `.rath/skills/<name>/SKILL.md` (or `~/.config/rath/skills/`). Use `/skills` to list available skills, `/skill review` to activate one and `/skill clear` to clear active skills. Pass `--skill review` at launch for interactive or headless runs. When skills are available, the read-only `load_skill` tool lets the model request their instructions on demand.
+Add instructions in `skills/<name>/SKILL.md` or `.rath/skills/<name>/SKILL.md` (or globally in `~/.config/rath/skills/`). In the interactive TUI, run `/skills` (or `/skill`, or `Ctrl+X g`) to create, import (from a local path or Git URL), edit, inspect, reload, promote, or remove global skills and toggle active session skills. Use `/skill review` to activate one directly, `/skill clear` to clear active skills, or pass `--skill review` at launch for interactive or headless runs. When skills are available, the read-only `load_skill` tool lets the model request their instructions on demand.
 
 Use `@tool` and `agent.register_tool()` from `rath_cli` for custom actions. Lifecycle hooks can inspect, modify or reject calls before permission checks. Python extensions run with your process privileges. Enable only reviewed modules in trusted user configuration. See the [Stage 11 example](docs/dev-notes-11.md).
 
 ### MCP tools
 
-Configure trusted stdio servers under `[mcp_servers.<name>]` in your user config (`~/.config/rath/config.toml`). Rath launches enabled commands at startup and ignores server definitions in project config. Run `/mcp` to inspect connections, tool names and startup errors. Calls such as `mcp__docs__search` go through the same permission policy as local tools. See the [Stage 12 configuration example](docs/dev-notes-12.md).
+In the interactive TUI, run `/mcp` (or `Ctrl+X p`) to add, inspect, reconnect, toggle, edit, or remove trusted MCP servers (both local `stdio` commands and remote Streamable HTTP URLs). Changes are saved under `[mcp_servers.<name>]` in your user config (`~/.config/rath/config.toml`) and applied live in the current session. Rath launches enabled servers at startup and ignores server definitions in project config. Calls such as `mcp__docs__search` go through the same permission policy as local tools. See the [Stage 12 configuration example](docs/dev-notes-12.md).
 
 ### Editor integration
 

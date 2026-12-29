@@ -1,4 +1,4 @@
-"""MCP stdio client manager, deterministic tool namespacing, and result normalization."""
+"""MCP stdio & Streamable HTTP client manager, tool namespacing, and result normalization."""
 
 from __future__ import annotations
 
@@ -12,11 +12,12 @@ from collections.abc import Mapping
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, Literal, TextIO
 
 from mcp import ClientSession, StdioServerParameters
 from mcp import types as mcp_types
 from mcp.client.stdio import stdio_client
+from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
 from mcp.shared.exceptions import MCPError
 
 from rath_cli.config import McpServerConfig
@@ -147,8 +148,10 @@ class McpServerInfo:
     """Status and discovered tool summary for one configured MCP server."""
 
     name: str
-    command: str
-    args: tuple[str, ...]
+    command: str = ""
+    args: tuple[str, ...] = ()
+    url: str | None = None
+    transport: Literal["stdio", "http"] = "stdio"
     server_name: str | None = None
     server_version: str | None = None
     tools: tuple[str, ...] = ()
@@ -163,7 +166,7 @@ class _ConnectedServer:
 
 
 class McpManager:
-    """Manages stdio MCP server connections and bridges their tools into ``ToolRegistry``."""
+    """Manages stdio and Streamable HTTP MCP servers and bridges tools into ``ToolRegistry``."""
 
     def __init__(self) -> None:
         self._servers: dict[str, _ConnectedServer] = {}
@@ -176,9 +179,40 @@ class McpManager:
             combined[name] = conn.info
         return [combined[k] for k in sorted(combined)]
 
+    def get_info(self, server_name: str) -> McpServerInfo | None:
+        """Return the latest connected or failed status info for ``server_name``."""
+        conn = self._servers.get(server_name)
+        if conn is not None:
+            return conn.info
+        return self._failed.get(server_name)
+
     def get_session(self, server_name: str) -> ClientSession | None:
         conn = self._servers.get(server_name)
         return conn.session if conn is not None else None
+
+    async def disconnect_server(
+        self,
+        name: str,
+        registry: ToolRegistry | None = None,
+    ) -> bool:
+        """Disconnect one MCP server, clear any error record, and unregister its tools."""
+        had_failed = self._failed.pop(name, None) is not None
+        conn = self._servers.pop(name, None)
+        if conn is None:
+            return had_failed
+        if registry is not None:
+            for tool_name in conn.info.tools:
+                registry.unregister(tool_name)
+        try:
+            await conn.stack.aclose()
+        except Exception as exc:  # noqa: BLE001 — isolate teardown failure
+            _logger.warning(
+                "Error closing MCP server '%s': %s",
+                name,
+                exc,
+                extra={"event": "mcp_close_error"},
+            )
+        return True
 
     async def connect_server(
         self,
@@ -190,32 +224,46 @@ class McpManager:
         default_cwd: Path | str | None = None,
         errlog: TextIO | None = None,
     ) -> McpServerInfo:
-        """Spawn a stdio MCP server, run initialize, discover tools, and register them."""
+        """Connect a stdio or Streamable HTTP MCP server, discover tools, and register them."""
         if name in self._servers:
             raise ValueError(f"MCP server {name!r} is already connected.")
 
         server_stack = AsyncExitStack()
         timeout = config.timeout if config.timeout is not None else default_timeout
         try:
-            if errlog is not None:
-                target_errlog = errlog
+            if config.url is not None:
+                http_client = create_mcp_http_client(
+                    headers=dict(config.headers) if config.headers else None,
+                )
+                await server_stack.enter_async_context(http_client)
+                read_stream, write_stream = await server_stack.enter_async_context(
+                    streamable_http_client(config.url, http_client=http_client)
+                )
             else:
-                target_errlog = server_stack.enter_context(_open_devnull())
+                if config.command is None:
+                    raise ValueError(
+                        f"MCP server {name!r} requires either 'command' or 'url'."
+                    )
+                if errlog is not None:
+                    target_errlog = errlog
+                else:
+                    target_errlog = server_stack.enter_context(_open_devnull())
 
-            effective_cwd = (
-                config.cwd
-                if config.cwd is not None
-                else (str(default_cwd) if default_cwd is not None else None)
-            )
-            params = StdioServerParameters(
-                command=config.command,
-                args=list(config.args),
-                env=sanitize_mcp_env(config.env),
-                cwd=effective_cwd,
-            )
-            read_stream, write_stream = await server_stack.enter_async_context(
-                stdio_client(params, errlog=target_errlog)
-            )
+                effective_cwd = (
+                    config.cwd
+                    if config.cwd is not None
+                    else (str(default_cwd) if default_cwd is not None else None)
+                )
+                params = StdioServerParameters(
+                    command=config.command,
+                    args=list(config.args),
+                    env=sanitize_mcp_env(config.env),
+                    cwd=effective_cwd,
+                )
+                read_stream, write_stream = await server_stack.enter_async_context(
+                    stdio_client(params, errlog=target_errlog)
+                )
+
             session = await server_stack.enter_async_context(
                 ClientSession(read_stream, write_stream)
             )
@@ -259,8 +307,10 @@ class McpManager:
             server_meta = init_result.server_info
             info = McpServerInfo(
                 name=name,
-                command=config.command,
+                command=config.command or "",
                 args=tuple(config.args),
+                url=config.url,
+                transport=config.transport,
                 server_name=server_meta.name if server_meta else None,
                 server_version=server_meta.version if server_meta else None,
                 tools=tuple(registered_names),
@@ -281,6 +331,53 @@ class McpManager:
         except Exception:
             await server_stack.aclose()
             raise
+
+    async def reconnect_server(
+        self,
+        name: str,
+        config: McpServerConfig,
+        registry: ToolRegistry,
+        *,
+        default_timeout: float = 30.0,
+        default_cwd: Path | str | None = None,
+        errlog: TextIO | None = None,
+    ) -> McpServerInfo:
+        """Disconnect (if active) and reconnect one server, isolating connection errors."""
+        await self.disconnect_server(name, registry)
+        if not config.enabled:
+            return McpServerInfo(
+                name=name,
+                command=config.command or "",
+                args=tuple(config.args),
+                url=config.url,
+                transport=config.transport,
+            )
+        try:
+            return await self.connect_server(
+                name,
+                config,
+                registry,
+                default_timeout=default_timeout,
+                default_cwd=default_cwd,
+                errlog=errlog,
+            )
+        except Exception as exc:  # noqa: BLE001 — isolate failing MCP server startup
+            _logger.warning(
+                "Failed to connect MCP server '%s': %s",
+                name,
+                exc,
+                extra={"event": "mcp_connect_error"},
+            )
+            info = McpServerInfo(
+                name=name,
+                command=config.command or "",
+                args=tuple(config.args),
+                url=config.url,
+                transport=config.transport,
+                error=str(exc),
+            )
+            self._failed[name] = info
+            return info
 
     @staticmethod
     def _make_remote_tool(
@@ -366,8 +463,10 @@ class McpManager:
                 )
                 info = McpServerInfo(
                     name=name,
-                    command=cfg.command,
+                    command=cfg.command or "",
                     args=tuple(cfg.args),
+                    url=cfg.url,
+                    transport=cfg.transport,
                     error=str(exc),
                 )
                 self._failed[name] = info

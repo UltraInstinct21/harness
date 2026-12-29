@@ -280,6 +280,7 @@ class Agent:
 
                     # Build a bounded view before recording or charging a model turn.
                     prior_compacted = state.compacted_count
+                    prior_masked = state.masked_until
                     builder = ContextBuilder.create(
                         self._config,
                         self._provider,
@@ -299,7 +300,7 @@ class Agent:
                                 )
                             )
                             if compact_decision.action != "reject":
-                                builder.compact(state)
+                                await builder.manage_async(state, self._provider)
                         request = builder.build_request(state)
                     except ContextError as exc:
                         category = classify_error(exc)
@@ -319,6 +320,15 @@ class Agent:
                             error_category=category,
                         )
                         return
+                    if state.masked_until > prior_masked and state.compacted_count == prior_compacted:
+                        _logger.info(
+                            "Older tool outputs masked to preserve context headroom",
+                            extra={
+                                "event": "observations_masked",
+                                "turn": run_turns,
+                                "masked_until": state.masked_until,
+                            },
+                        )
                     if state.compacted_count > prior_compacted:
                         _logger.info(
                             "Context compacted",
@@ -442,18 +452,30 @@ class Agent:
                                         learned_window=state.learned_context_window,
                                     )
                                 prior_overflow_compacted = state.compacted_count
+                                prior_overflow_masked = state.masked_until
                                 try:
                                     compacted_now = builder.compact(state, force=True)
                                 except ContextError:
                                     compacted_now = False
-                                if compacted_now and state.compacted_count > prior_overflow_compacted:
+                                masked_now = False
+                                if not compacted_now or state.compacted_count <= prior_overflow_compacted:
+                                    masked_now = (
+                                        builder.mask_observations(state, emergency=True)
+                                        > 0
+                                        and state.masked_until > prior_overflow_masked
+                                    )
+                                if (
+                                    compacted_now
+                                    and state.compacted_count > prior_overflow_compacted
+                                ) or masked_now:
                                     request = builder.build_request(state)
                                     _logger.warning(
-                                        "Context length rejected by provider; force-compacted and retrying",
+                                        "Context length rejected by provider; reduced context and retrying",
                                         extra={
                                             "event": "context_compacted",
                                             "turn": run_turns,
                                             "compacted_count": state.compacted_count,
+                                            "masked_until": state.masked_until,
                                         },
                                     )
                                     yield ContextCompactedEvent(
@@ -568,6 +590,7 @@ class Agent:
                             state.last_prompt_tokens = response.usage.prompt_tokens
                             state.last_prompt_msg_count = len(state.messages)
                             state.last_prompt_compacted_count = state.compacted_count
+                            state.last_prompt_masked_until = state.masked_until
                         run_usage = run_usage.plus(response.usage)
                         total = state.record_usage(response.usage)
                         yield UsageUpdatedEvent(

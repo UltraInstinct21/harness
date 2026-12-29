@@ -164,7 +164,7 @@ class HarnessAgent(BaseInstalledAgent):
 
     @override
     def get_version_command(self) -> str | None:
-        return "command -v rath >/dev/null 2>&1 && echo 0.1.0"
+        return "command -v rath >/dev/null 2>&1 && echo 0.1.3"
 
     @override
     async def install(self, environment: BaseEnvironment) -> None:
@@ -296,8 +296,17 @@ class HarnessAgent(BaseInstalledAgent):
                 f"mkdir -p ~/.config/rath/skills && "
                 f"cp -r {shlex.quote(self.skills_dir)}/* ~/.config/rath/skills/ 2>/dev/null || true; "
             )
+        # Harden transient DNS/ngrok/5xx retries (~60s total backoff) so brief network blips
+        # don't abort multi-minute benchmark trials.
+        retry_setup = (
+            "mkdir -p ~/.config/rath && "
+            "if [ ! -f ~/.config/rath/config.toml ]; then "
+            "printf '[retry]\\nmax_retries = 6\\nbase_delay = 1.0\\nmax_delay = 30.0\\n' "
+            "> ~/.config/rath/config.toml; fi; "
+        )
         command = (
             f'export PATH="/usr/local/bin:/root/.local/bin:$PATH"; '
+            f"{retry_setup}"
             f"{skills_setup}"
             f"{cli_cmd} < {shlex.quote(instruction_path)} "
             f"> {shlex.quote(trace_path)} 2> {shlex.quote(stderr_path)}; "

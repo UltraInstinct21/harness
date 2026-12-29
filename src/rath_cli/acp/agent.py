@@ -346,6 +346,7 @@ class HarnessAcpAgent:
             model_windows=dict(cfg.context.model_windows),
             compact_threshold=cfg.context.compact_threshold,
             compact_target=cfg.context.compact_target,
+            compact_mode=cfg.context.compact_mode,
             max_tokens=cfg.context.max_output_tokens,
             max_provider_retries=cfg.retry.max_retries,
             retry_base_delay=cfg.retry.base_delay,

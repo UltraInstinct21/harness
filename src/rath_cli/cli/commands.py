@@ -40,8 +40,9 @@ COMMAND_DESCRIPTIONS: dict[str, str] = {
     "/timing": "Inspect response timings",
     "/retry": "Resubmit the latest cancelled prompt",
     "/tools": "List available tools",
-    "/mcp": "List connected MCP servers and tools",
-    "/skill": "List or activate a Markdown skill",
+    "/mcp": "Manage MCP servers (add, toggle, inspect, remove)",
+    "/skill": "Manage global & workspace skills or activate one",
+    "/skills": "Open interactive global & workspace skills manager",
     "/context": "Estimate the active model input",
     "/compact": "Summarize older messages locally",
     "/usage": "Show session token usage",
@@ -170,7 +171,7 @@ class SlashCommandCompleter(Completer):
                     )
             return
 
-        if cmd == "/skill" and self._skill_candidates is not None:
+        if cmd in ("/skill", "/skills") and self._skill_candidates is not None:
             lowered = arg.lower()
             for candidate in (*self._skill_candidates(), "clear"):
                 if candidate.lower().startswith(lowered):

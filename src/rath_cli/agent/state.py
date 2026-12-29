@@ -45,8 +45,9 @@ class AgentConfig(FrozenModel):
     max_tokens: int | None = Field(default=None, gt=0)
     context_window: int | None = Field(default=None, ge=128)
     model_windows: dict[str, int] = Field(default_factory=dict)
-    compact_threshold: float = Field(default=0.85, gt=0.0, lt=1.0)
-    compact_target: float = Field(default=0.65, gt=0.0, lt=1.0)
+    compact_threshold: float = Field(default=0.80, gt=0.0, lt=1.0)
+    compact_target: float = Field(default=0.50, gt=0.0, lt=1.0)
+    compact_mode: Literal["hybrid", "llm", "local"] = "hybrid"
     project_instructions: str | None = None
     skill_instructions: tuple[str, ...] = ()
     tool_timeout: float | None = Field(default=None, gt=0)
@@ -74,6 +75,7 @@ class AgentState:
     run_id: str = field(default_factory=_new_id)
     messages: list[Message] = field(default_factory=list)
     compacted_count: int = 0
+    masked_until: int = 0
     summary: str = ""
     status: RunStatus = "idle"
     turns: int = 0
@@ -88,6 +90,7 @@ class AgentState:
     last_prompt_tokens: int | None = None
     last_prompt_msg_count: int = 0
     last_prompt_compacted_count: int = 0
+    last_prompt_masked_until: int = 0
     learned_context_window: int | None = None
 
     def record_usage(self, usage: Usage | None) -> Usage:

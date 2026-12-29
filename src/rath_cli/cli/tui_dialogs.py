@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from prompt_toolkit.buffer import Buffer
@@ -32,7 +33,10 @@ from rath_cli.auth import (
     resolve_api_key,
 )
 from rath_cli.cli.theme import sanitize_terminal_text
+from rath_cli.config import McpServerConfig
+from rath_cli.mcp import McpServerInfo
 from rath_cli.session import MessageEntry, SessionError, SessionStore
+from rath_cli.skills import SkillMetadata, SkillRegistry
 
 # Curated defaults per provider so the model picker is immediately useful even offline.
 PROVIDER_MODEL_PRESETS: dict[str, tuple[str, ...]] = {
@@ -80,6 +84,12 @@ PROVIDER_ENV_HINT: dict[str, str] = {
 }
 
 NEW_SESSION_SENTINEL = "__new_session__"
+MCP_ADD_SENTINEL = "__mcp_add__"
+MCP_RECONNECT_ALL_SENTINEL = "__mcp_reconnect_all__"
+SKILL_CREATE_SENTINEL = "__skill_create__"
+SKILL_IMPORT_SENTINEL = "__skill_import__"
+SKILL_RELOAD_SENTINEL = "__skill_reload__"
+SKILL_CLEAR_SENTINEL = "__skill_clear__"
 
 
 @dataclass(frozen=True, slots=True)
@@ -572,14 +582,14 @@ def build_settings_options(snapshot: Mapping[str, Any]) -> list[PickerOption]:
             value="context.compact_threshold",
             label="Compact threshold",
             group="Context",
-            meta=_fmt_opt(snapshot.get("context.compact_threshold"), "0.85"),
+            meta=_fmt_opt(snapshot.get("context.compact_threshold"), "0.80"),
             search_text="compaction trigger ratio threshold",
         ),
         PickerOption(
             value="context.compact_target",
             label="Compact target",
             group="Context",
-            meta=_fmt_opt(snapshot.get("context.compact_target"), "0.65"),
+            meta=_fmt_opt(snapshot.get("context.compact_target"), "0.50"),
             search_text="compaction target ratio",
         ),
         PickerOption(
@@ -875,3 +885,360 @@ def build_session_picker_options(
                 )
             )
     return options
+
+
+def _short_text(text: str, limit: int = 38) -> str:
+    cleaned = " ".join(text.split())
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[: limit - 1] + "…"
+
+
+def build_mcp_picker_options(
+    configured: Mapping[str, McpServerConfig],
+    runtime_infos: Sequence[McpServerInfo],
+    *,
+    connecting: frozenset[str] = frozenset(),
+) -> list[PickerOption]:
+    """Build grouped modal options for the interactive ``/mcp`` server manager."""
+    info_by_name: dict[str, McpServerInfo] = {info.name: info for info in runtime_infos}
+    all_names = sorted({*configured.keys(), *info_by_name.keys()})
+
+    options: list[PickerOption] = [
+        PickerOption(
+            value=MCP_ADD_SENTINEL,
+            label="+ Add MCP server",
+            group="Actions",
+            meta="stdio command or HTTP URL",
+            search_text="add new mcp server stdio http url command",
+        )
+    ]
+    if any(cfg.enabled for cfg in configured.values()):
+        options.append(
+            PickerOption(
+                value=MCP_RECONNECT_ALL_SENTINEL,
+                label="Reconnect all enabled servers",
+                group="Actions",
+                meta="refresh tools live",
+                search_text="reconnect reload refresh all mcp servers",
+            )
+        )
+
+    for name in all_names:
+        cfg = configured.get(name)
+        info = info_by_name.get(name)
+        transport = (
+            cfg.transport
+            if cfg is not None
+            else (info.transport if info is not None else "stdio")
+        )
+        target_summary = ""
+        if cfg is not None:
+            target_summary = (
+                cfg.url
+                if cfg.url
+                else " ".join([cfg.command or "", *cfg.args]).strip()
+            )
+        elif info is not None:
+            target_summary = (
+                info.url
+                if info.url
+                else " ".join([info.command, *info.args]).strip()
+            )
+
+        is_connected = info is not None and info.error is None
+        if name in connecting:
+            meta = f"{transport} · connecting…"
+            active = False
+        elif cfg is not None and not cfg.enabled:
+            meta = f"{transport} · disabled"
+            active = False
+        elif info is not None and info.error:
+            meta = f"error · {_short_text(info.error, 28)}"
+            active = False
+        elif is_connected and info is not None:
+            count = len(info.tools)
+            unit = "tool" if count == 1 else "tools"
+            meta = f"{transport} · connected ({count} {unit})"
+            active = True
+        else:
+            meta = f"{transport} · disconnected"
+            active = False
+
+        tool_search = " ".join(info.tools) if info is not None else ""
+        options.append(
+            PickerOption(
+                value=("server", name),
+                label=name,
+                group="MCP Servers",
+                meta=meta,
+                active=active,
+                search_text=f"{name} {transport} {target_summary} {tool_search}",
+            )
+        )
+
+    return options
+
+
+def build_mcp_transport_options() -> list[PickerOption]:
+    """Build transport choices when adding a new MCP server."""
+    return [
+        PickerOption(
+            value="stdio",
+            label="Local command (stdio)",
+            group="Transport",
+            meta="uvx · npx · python · binary",
+            search_text="local stdio command subprocess uvx npx python",
+        ),
+        PickerOption(
+            value="http",
+            label="Remote server (Streamable HTTP)",
+            group="Transport",
+            meta="https://... endpoint",
+            search_text="remote http https url streamable sse",
+        ),
+    ]
+
+
+def build_mcp_server_actions(
+    name: str,
+    config: McpServerConfig | None,
+    info: McpServerInfo | None,
+) -> list[PickerOption]:
+    """Build management actions for a selected MCP server."""
+    group = f"MCP: {name}"
+    actions: list[PickerOption] = []
+
+    if info is not None:
+        detail_meta = (
+            "view error details"
+            if info.error
+            else f"{len(info.tools)} tool(s)"
+        )
+        actions.append(
+            PickerOption(
+                value="inspect",
+                label="Inspect tools & status",
+                group=group,
+                meta=detail_meta,
+                search_text="inspect tools list details error status",
+            )
+        )
+
+    if config is not None:
+        if config.enabled:
+            actions.append(
+                PickerOption(
+                    value="reconnect",
+                    label="Reconnect server",
+                    group=group,
+                    meta="restart & rediscover tools",
+                    search_text="reconnect connect restart reload refresh",
+                )
+            )
+        actions.append(
+            PickerOption(
+                value="toggle",
+                label="Disable server" if config.enabled else "Enable & connect server",
+                group=group,
+                meta="currently enabled" if config.enabled else "currently disabled",
+                search_text="enable disable toggle",
+            )
+        )
+        if config.transport == "http":
+            actions.append(
+                PickerOption(
+                    value="edit_target",
+                    label="Edit server URL",
+                    group=group,
+                    meta=_short_text(config.url or "", 30),
+                    search_text="edit url endpoint",
+                )
+            )
+            hdr_count = len(config.headers)
+            actions.append(
+                PickerOption(
+                    value="edit_kv",
+                    label="Edit HTTP headers",
+                    group=group,
+                    meta=f"{hdr_count} header(s)" if hdr_count else "none",
+                    search_text="edit headers auth token bearer",
+                )
+            )
+        else:
+            cmd_preview = " ".join([config.command or "", *config.args]).strip()
+            actions.append(
+                PickerOption(
+                    value="edit_target",
+                    label="Edit command & arguments",
+                    group=group,
+                    meta=_short_text(cmd_preview, 30),
+                    search_text="edit command args binary",
+                )
+            )
+            env_count = len(config.env)
+            actions.append(
+                PickerOption(
+                    value="edit_kv",
+                    label="Edit environment variables",
+                    group=group,
+                    meta=f"{env_count} var(s)" if env_count else "none",
+                    search_text="edit env environment variables secret token",
+                )
+            )
+        actions.append(
+            PickerOption(
+                value="remove",
+                label="Remove server",
+                group=group,
+                meta="disconnect & delete from config.toml",
+                search_text="remove delete uninstall disconnect",
+            )
+        )
+    elif info is not None:
+        actions.append(
+            PickerOption(
+                value="disconnect",
+                label="Disconnect runtime server",
+                group=group,
+                meta="unregister tools",
+                search_text="disconnect remove",
+            )
+        )
+
+    return actions
+
+
+def build_skills_picker_options(
+    registry: SkillRegistry,
+    *,
+    active_skills: frozenset[str],
+    user_skills_dir: Path | None = None,
+) -> list[PickerOption]:
+    """Build grouped modal options for the interactive ``/skill`` manager."""
+    dir_hint = str(user_skills_dir) if user_skills_dir is not None else "~/.config/rath/skills"
+    options: list[PickerOption] = [
+        PickerOption(
+            value=SKILL_CREATE_SENTINEL,
+            label="+ Create global skill",
+            group="Actions",
+            meta="write new SKILL.md",
+            search_text="create add new global skill markdown",
+        ),
+        PickerOption(
+            value=SKILL_IMPORT_SENTINEL,
+            label="+ Import global skill",
+            group="Actions",
+            meta="local path or git URL",
+            search_text="import install add global skill path folder file git github url",
+        ),
+        PickerOption(
+            value=SKILL_RELOAD_SENTINEL,
+            label="Reload skills from disk",
+            group="Actions",
+            meta="rescan global & workspace",
+            search_text="reload refresh rescan skills",
+        ),
+    ]
+    if active_skills:
+        options.append(
+            PickerOption(
+                value=SKILL_CLEAR_SENTINEL,
+                label=f"Deactivate all active skills ({len(active_skills)})",
+                group="Actions",
+                meta="clear session skills",
+                search_text="clear deactivate disable all active skills",
+            )
+        )
+
+    skills = registry.list_skills()
+    global_skills = [s for s in skills if s.source == "user"]
+    other_skills = [s for s in skills if s.source != "user"]
+
+    global_group = f"Global Skills ({_short_text(dir_hint, 36)})"
+    for skill in global_skills:
+        is_active = skill.name.lower() in active_skills
+        desc = _short_text(skill.description, 34)
+        meta = f"active · {desc}" if is_active else desc
+        options.append(
+            PickerOption(
+                value=("skill", skill.name),
+                label=skill.name,
+                group=global_group,
+                meta=meta,
+                active=is_active,
+                search_text=f"{skill.name} global user {skill.description}",
+            )
+        )
+
+    for skill in other_skills:
+        is_active = skill.name.lower() in active_skills
+        desc = _short_text(skill.description, 28)
+        prefix = f"active · {skill.source}" if is_active else skill.source
+        options.append(
+            PickerOption(
+                value=("skill", skill.name),
+                label=skill.name,
+                group="Workspace & Custom Skills",
+                meta=f"{prefix} · {desc}",
+                active=is_active,
+                search_text=f"{skill.name} {skill.source} {skill.description}",
+            )
+        )
+
+    return options
+
+
+def build_skill_actions(
+    meta: SkillMetadata,
+    *,
+    is_active: bool,
+) -> list[PickerOption]:
+    """Build management actions for a selected Markdown skill."""
+    group = f"Skill: {meta.name} ({meta.source})"
+    actions: list[PickerOption] = [
+        PickerOption(
+            value="toggle",
+            label="Deactivate in this session" if is_active else "Activate in this session",
+            group=group,
+            meta="unset for this session" if is_active else "inject into prompt",
+            search_text="activate deactivate toggle enable disable",
+        ),
+        PickerOption(
+            value="view",
+            label="Inspect SKILL.md",
+            group=group,
+            meta=f"{len(meta.resources)} resource(s)" if meta.resources else "view instructions",
+            search_text="view inspect read preview instructions",
+        ),
+    ]
+    if meta.source == "user":
+        actions.append(
+            PickerOption(
+                value="edit",
+                label="Edit global skill",
+                group=group,
+                meta="update description & instructions",
+                search_text="edit update modify description instructions",
+            )
+        )
+        actions.append(
+            PickerOption(
+                value="remove",
+                label="Remove global skill",
+                group=group,
+                meta="delete from global skills dir",
+                search_text="remove delete uninstall global",
+            )
+        )
+    else:
+        actions.append(
+            PickerOption(
+                value="promote",
+                label="Copy to global skills",
+                group=group,
+                meta="make available in all workspaces",
+                search_text="copy promote install global",
+            )
+        )
+    return actions
