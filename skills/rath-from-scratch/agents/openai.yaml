@@ -1,0 +1,8 @@
+interface:
+  display_name: "Rath from Scratch Tutor"
+  short_description: "Socratic 18-lesson course to build a Python agent harness"
+  brand_color: "#18181B"
+  default_prompt: "Use $rath-from-scratch to teach me how to build a Python coding agent harness from scratch."
+
+policy:
+  allow_implicit_invocation: true

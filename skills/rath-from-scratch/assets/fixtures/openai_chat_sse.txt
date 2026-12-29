@@ -1,0 +1,16 @@
+: keep-alive
+
+data: {"id":"chatcmpl-01","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-01","choices":[{"index":0,"delta":{"content":"Change "},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-01","choices":[{"index":0,"delta":{"content":"return a - b"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-01","choices":[{"index":0,"delta":{"content":" to return a + b."},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-01","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: {"id":"chatcmpl-01","choices":[],"usage":{"prompt_tokens":42,"completion_tokens":12,"total_tokens":54}}
+
+data: [DONE]
+

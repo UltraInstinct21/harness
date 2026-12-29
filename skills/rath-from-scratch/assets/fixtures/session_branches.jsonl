@@ -1,0 +1,10 @@
+{"type":"session_meta","session_id":"sess_add_demo","workspace":"/tmp/sandbox","created_at":"2026-01-01T10:00:00Z"}
+{"type":"entry","id":"e1","parent_id":null,"role":"user","content":[{"type":"text","text":"Fix add(2, 3) so test_maths.py passes."}]}
+{"type":"entry","id":"e2","parent_id":"e1","role":"assistant","content":[{"type":"tool_call","id":"call_1","name":"read_file","arguments":{"path":"maths.py"}}]}
+{"type":"entry","id":"e3","parent_id":"e2","role":"tool","content":[{"type":"tool_result","tool_call_id":"call_1","output":"def add(a, b):\n    return a - b\n","is_error":false}]}
+{"type":"entry","id":"e4_fix","parent_id":"e3","role":"assistant","content":[{"type":"text","text":"maths.py subtracts instead of adding. Change `return a - b` to `return a + b`."}]}
+{"type":"entry","id":"e4_test_first","parent_id":"e1","role":"assistant","content":[{"type":"text","text":"Before changing maths.py, let's check test_maths.py to verify what add() is supposed to return."}]}
+{"type":"entry","id":"e5_dangling_calls","parent_id":"e4_fix","role":"assistant","content":[{"type":"tool_call","id":"call_edit_1","name":"edit_file","arguments":{"path":"maths.py","old":"return a - b","new":"return a + b"}},{"type":"tool_call","id":"call_test_2","name":"shell","arguments":{"command":"pytest -q"}}]}
+{"type":"entry","id":"e6_partial_result","parent_id":"e5_dangling_calls","role":"tool","content":[{"type":"tool_result","tool_call_id":"call_edit_1","output":"Edited maths.py","is_error":false}]}
+{"type":"branch_head","branch":"main","head_id":"e6_partial_result"}
+{"type":"branch_head","branch":"check-test-first","head_id":"e4_test_first"}
