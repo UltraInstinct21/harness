@@ -12,14 +12,21 @@ Help the learner choose a track during onboarding (they can switch anytime):
 
 | Track (`--track`) | Lessons | Outcome | Best For |
 | :--- | :--- | :--- | :--- |
-| **Core Agent** (`core`) | `01`–`09` | A working, multi-provider coding agent with streaming, SSE parsing, validated tools, budgeted agent loop, and permission gates. | Anyone who wants to understand what turns a chatbot into a real coding agent fast. |
-| **Production Harness** (`production`) | `01`–`13` | Adds TUI + headless JSONL modes, parent-linked branched session persistence, context compaction, trust-filtered layered config, and structured observability. | Engineers building reliable daily-driver or CI agents. |
-| **Full Mastery** (`full`) | `01`–`18` | Complete Rath architecture: hooks/skills, MCP external tools, ACP editor protocol, parallel read execution, and clean packaging/auth. | Learners aiming for deep systems mastery of modern coding agents. |
+| **Core Agent** (`core`) | `00`–`09` | Empty folder to a working, multi-provider coding agent with streaming, SSE parsing, validated tools, budgeted agent loop, and permission gates. | Anyone who wants to understand what turns a chatbot into a real coding agent fast. |
+| **Production Harness** (`production`) | `00`–`13` | Adds TUI + headless JSONL modes, parent-linked branched session persistence, context compaction, trust-filtered layered config, and structured observability. | Engineers building reliable daily-driver or CI agents. |
+| **Full Mastery** (`full`) | `00`–`18` | Complete Rath architecture: hooks/skills, MCP external tools, ACP editor protocol, parallel read execution, and clean packaging/auth. | Learners aiming for deep systems mastery of modern coding agents. |
 | **Targeted Deep Dive** (`custom`) | Any subset | Jump straight to a topic (e.g., `05` SSE, `06` Providers, `11` Sessions, `12` Compaction, `15` MCP, `16` ACP) after verifying prerequisites. | Experienced devs fixing a specific gap or auditing their own harness. |
+
+Use [references/project-layout.md](project-layout.md) to grow one cohesive `src/my_harness/` package from Lesson 00 through Lesson 18, and [references/live-provider-bridge.md](live-provider-bridge.md) whenever the learner wants an optional live-model checkpoint (after Lesson 06 or Lesson 09).
 
 ---
 
-## Full 18-Lesson Syllabus
+## Full Syllabus (Setup + 18 Lessons)
+
+### Unit 0 — Getting Started
+| # | Lesson File | Driving Question | Core Invariant Built | Interactive Site Anchor |
+| :-: | :--- | :--- | :--- | :--- |
+| 00 | `references/lessons/00-project-setup.md` | How do we set up a clean workspace from an empty folder? | Isolated `src/my_harness/`, `.gitignore`, `pyproject.toml`, failing `sandbox/test_maths.py` | `#/guide/chapter-0-first-stream` |
 
 ### Unit I — Streaming and Memory
 | # | Lesson File | Driving Question | Core Invariant Built | Interactive Site Anchor |

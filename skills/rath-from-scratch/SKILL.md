@@ -51,8 +51,8 @@ Run these steps before teaching:
    - Load the active lesson file from `references/lessons/` and continue.
 3. **If starting fresh:**
    - Read [references/curriculum.md](references/curriculum.md) and [references/pedagogy.md](references/pedagogy.md).
-   - Ask 3 quick calibration questions (Python/async comfort, LLM API experience, preferred track & mode) **or** offer to start directly at Lesson 01. Wait for their reply.
-   - Ask permission before creating `.rath-learning/progress.json` and the `maths.py` sandbox (using `scripts/progress.py init` and `scripts/scaffold_sandbox.py`).
+   - Ask 3 quick calibration questions (Python/async comfort, LLM API experience, preferred track & mode) **or** offer to start right at **Lesson 00** (empty-directory project setup) or **Lesson 01** (if their workspace is already set up). Wait for their reply.
+   - Follow [references/lessons/00-project-setup.md](references/lessons/00-project-setup.md) and [references/project-layout.md](references/project-layout.md) to set up `git`, `.gitignore`, `pyproject.toml`, `src/my_harness/`, `tests/`, `sandbox/maths.py`, and `.rath-learning/progress.json` (asking permission before creating files).
 
 ---
 
@@ -100,7 +100,9 @@ Load files only when needed. Resolve all `references/`, `assets/`, and `scripts/
 
 - **Curriculum, Tracks & Site Links:** [references/curriculum.md](references/curriculum.md)
 - **Pedagogy, Placement Quiz & Review Rubrics:** [references/pedagogy.md](references/pedagogy.md)
-- **Lesson Playbooks (load one at a time):** `references/lessons/01-streaming.md` through `references/lessons/18-release-and-auth.md`
+- **Growing Package Blueprint (`src/my_harness/`):** [references/project-layout.md](references/project-layout.md)
+- **Optional Live-Provider Bridge (Real or Local LLMs):** [references/live-provider-bridge.md](references/live-provider-bridge.md)
+- **Lesson Playbooks (load one at a time):** `references/lessons/00-project-setup.md` and `01-streaming.md` through `18-release-and-auth.md`
 - **Offline Fixtures:** `assets/fixtures/` (`openai_chat_sse.txt`, `anthropic_messages_sse.txt`, `tool_call_fragmented_sse.txt`, `session_branches.jsonl`, `layered_config_case.json`)
 - **Helper Scripts:**
   - `scripts/progress.py` — Track completed lessons, mode, notes, and spaced-retrieval review items in `.rath-learning/progress.json` + `.rath-learning/LEARNING.md`.

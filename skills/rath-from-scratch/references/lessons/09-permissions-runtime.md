@@ -64,5 +64,7 @@ Test THREE attacks against their code:
 **Teach-back (wait for answer):**
 > "In `ask` mode, you approve `edit_file` once. Does that authorize the model to run `pytest` via `shell` without asking? And if you switch to `workspace` mode, why is `shell` still a fundamentally different risk than `edit_file`?"
 
+**Optional Live Checkpoint:** This is a great moment to watch the learner's own agent read `sandbox/maths.py`, pause for `[y/n]` approval, apply `return a + b`, and pass `pytest` against a live or local `llama.cpp` model — see Checkpoint B in [references/live-provider-bridge.md](../live-provider-bridge.md).
+
 **Bridge to Lesson 10:**
 > "Congratulations — you just built a real, safe coding agent that reads `maths.py`, gets approval, fixes the bug, and verifies the test! Now a human wants a live terminal UI while a CI script wants clean machine-readable JSON on stdout. How can both drive the exact same agent loop?"

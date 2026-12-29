@@ -19,6 +19,7 @@ VALID_MODES = ("tutor", "pair", "challenge", "review")
 VALID_TRACKS = ("core", "production", "full", "custom")
 
 LESSONS: dict[int, tuple[str, str]] = {
+    0: ("Unit 0: Getting Started", "Workspace and project setup"),
     1: ("Unit I: Streaming & Memory", "Streaming responses"),
     2: ("Unit I: Streaming & Memory", "Conversation history"),
     3: ("Unit II: Reliable Model Clients", "Parsing and offline tests"),
@@ -40,10 +41,10 @@ LESSONS: dict[int, tuple[str, str]] = {
 }
 
 TRACK_TARGETS: dict[str, list[int]] = {
-    "core": list(range(1, 10)),
-    "production": list(range(1, 14)),
-    "full": list(range(1, 19)),
-    "custom": list(range(1, 19)),
+    "core": list(range(10)),
+    "production": list(range(14)),
+    "full": list(range(19)),
+    "custom": list(range(19)),
 }
 
 
@@ -65,7 +66,7 @@ def _journal_path(workspace: Path) -> Path:
 
 def _validate_lesson(num: int) -> int:
     if num not in LESSONS:
-        raise SystemExit(f"Error: lesson must be between 1 and 18 (got {num}).")
+        raise SystemExit(f"Error: lesson must be between 0 and 18 (got {num}).")
     return num
 
 
@@ -101,7 +102,7 @@ def _render_markdown(data: dict[str, Any]) -> str:
     ]
 
     last_unit = ""
-    for num in range(1, 19):
+    for num in range(19):
         unit, title = LESSONS[num]
         if unit != last_unit:
             lines.append(f"### {unit}")
@@ -166,7 +167,7 @@ def cmd_init(args: argparse.Namespace, workspace: Path) -> int:
         print(f"Progress already exists at {path}. Use --force to overwrite.")
         return 0
     start = _validate_lesson(args.start)
-    skipped = list(range(1, start))
+    skipped = list(range(start))
     data: dict[str, Any] = {
         "course_version": COURSE_VERSION,
         "track": args.track,
@@ -329,7 +330,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_init.add_argument("--track", choices=VALID_TRACKS, default="core")
     p_init.add_argument("--mode", choices=VALID_MODES, default="tutor")
-    p_init.add_argument("--start", type=int, default=1)
+    p_init.add_argument("--start", type=int, default=0)
     p_init.add_argument("--force", action="store_true")
 
     p_status = sub.add_parser(
@@ -338,7 +339,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_status.add_argument("--json", action="store_true")
 
     p_start = sub.add_parser(
-        "start", parents=[ws_parent], help="Set active lesson number (1-18)"
+        "start", parents=[ws_parent], help="Set active lesson number (0-18)"
     )
     p_start.add_argument("lesson", type=int)
 

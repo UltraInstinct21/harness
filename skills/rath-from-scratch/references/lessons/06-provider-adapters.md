@@ -61,5 +61,7 @@ Have them normalize stop reasons inside each adapter (`"end_turn"` -> `"stop"`, 
 **Teach-back (wait for answer):**
 > "Suppose a third provider sends text under `{"piece": "return a + b"}`. Which files in your harness need to change, and which files stay completely untouched?"
 
+**Optional Live Checkpoint:** If the learner wants to watch their own normalizer stream from a real or free local (`llama.cpp`) LLM right now, follow Checkpoint A in [references/live-provider-bridge.md](../live-provider-bridge.md).
+
 **Bridge to Lesson 07:**
 > "So far we manually pasted `maths.py` into our prompt. Remove the code from the prompt and just say `'Fix add(2, 3) in maths.py'`. The model can *type* the filename `maths.py`, but it has zero access to our hard drive. How can it ask our program to read the file?"

@@ -42,7 +42,7 @@ Ask the learner to build `auth.py` with:
 1. `AuthStore(path: Path)`: `set_key(provider, value)` writes atomically via temp file in the same directory with `0o600` permissions (`os.chmod(tmp, 0o600)` before/after write, then `os.replace`); `get_key(provider)` reads back cleanly; `remove_key(provider)` deletes it.
 2. `mask_secret(secret: str) -> str`: never returns the full secret even for short strings!
 3. `resolve_api_key(provider, env, store) -> tuple[str | None, str]`: returns `(key, source)` with env taking precedence over `store` without mutating `store`.
-4. Draft a clean `[project.scripts]` section for their harness's `pyproject.toml`.
+4. Finalize the `[project.scripts]` entrypoint (`my-harness = "my_harness.cli.app:main"`) in the `pyproject.toml` started in Lesson 00 (see [references/project-layout.md](../project-layout.md)), run `uv build` (or `python -m build`), and verify a clean install (`uv tool install .` or `pip install dist/*.whl` in a fresh venv) runs `my-harness` from outside the repo.
 
 **Acceptance check (`pytest`):**
 - Saved `auth.json` has exact `0o600` mode on POSIX.
