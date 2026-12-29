@@ -1,7 +1,14 @@
-import { lazy, Suspense, useEffect, useState } from "react";
-import { ArrowUpRight, Moon, Sun } from "lucide-react";
+import {
+  Component,
+  type ReactNode,
+  lazy,
+  Suspense,
+  useEffect,
+  useState,
+} from "react";
+import { ArrowUpRight, Github } from "lucide-react";
 import { REPO_URL, lessons } from "./data/lessons";
-import { OverviewPage } from "./components/OverviewPage";
+import { OverviewPage, LearnPage } from "./components/OverviewPage";
 
 const StagesPage = lazy(() =>
   import("./components/StagesPage").then((m) => ({ default: m.StagesPage })),
@@ -24,6 +31,7 @@ const ArchitecturePage = lazy(() =>
 
 type RouteState =
   | { page: "overview" }
+  | { page: "learn" }
   | { page: "reference" }
   | { page: "guide"; id: string }
   | { page: "deep-dives"; id: string }
@@ -33,6 +41,8 @@ function parseHash(hash: string): RouteState {
   const cleaned = hash.replace(/^#\/?/, "").trim();
   const [section, subId] = cleaned.split("/");
 
+  if (section === "learn" || (section === "overview" && subId === "syllabus"))
+    return { page: "learn" };
   if (section === "guide" || section === "stages") {
     const valid = lessons.find((c) => c.id === subId);
     return {
@@ -57,25 +67,42 @@ const NAV_ITEMS: Array<{
   href: string;
   label: string;
 }> = [
-  { page: "overview", href: "#/overview", label: "Home" },
-  { page: "guide", href: "#/guide", label: "Learn" },
+  { page: "overview", href: "#/overview/features", label: "Features" },
+  { page: "learn", href: "#/learn", label: "Learn" },
+  { page: "architecture", href: "#/architecture", label: "Architecture" },
   { page: "reference", href: "#/reference", label: "Reference" },
 ];
+
+class PageBoundary extends Component<{ children: ReactNode }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <section role="alert" className="page-error">
+        <h1>Rath couldn’t load this page</h1>
+        <p>Check your connection and try loading the page again.</p>
+        <button
+          type="button"
+          className="btn-primary"
+          onClick={() => location.reload()}
+        >
+          Reload page
+        </button>
+        <a href="#/learn">Browse lessons</a>
+      </section>
+    );
+  }
+}
 
 export function App() {
   const [route, setRoute] = useState<RouteState>(() =>
     parseHash(window.location.hash),
   );
-  const [theme, setTheme] = useState<"light" | "dark">(() => {
-    const saved = window.localStorage.getItem("harness-site-theme");
-    return saved === "dark" ? "dark" : "light";
-  });
-  const logoSuffix = theme === "dark" ? "-white" : "";
-
-  useEffect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
-    window.localStorage.setItem("harness-site-theme", theme);
-  }, [theme]);
 
   useEffect(() => {
     const onHashChange = () => {
@@ -87,17 +114,19 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const section = location.hash.split("/")[route.page === "overview" ? 2 : 3];
+    const section = location.hash.split("/")[route.page === "guide" ? 3 : 2];
     const title =
       route.page === "guide"
         ? lessons.find((l) => l.id === route.id)?.title
         : route.page === "overview"
-          ? "Build a coding agent in Python"
-          : route.page === "architecture"
-            ? "Architecture"
-            : "Reference";
+          ? "Open-source coding agent"
+          : route.page === "learn"
+            ? "Build a coding agent in Python"
+            : route.page === "architecture"
+              ? "Architecture"
+              : "Reference";
     document.title = title + " | Rath";
-    if (section === "syllabus")
+    if (section === "syllabus" || section === "features")
       document.getElementById(section)?.scrollIntoView({ behavior: "instant" });
   }, [route]);
 
@@ -112,6 +141,16 @@ export function App() {
 
   return (
     <>
+      <a
+        className="skip-link"
+        href="#main"
+        onClick={(event) => {
+          event.preventDefault();
+          document.getElementById("main")?.focus();
+        }}
+      >
+        Skip to content
+      </a>
       <header className="site-header">
         <div className="site-header-inner">
           <a
@@ -123,7 +162,7 @@ export function App() {
             }}
           >
             <img
-              src={`./brand/rath${logoSuffix}.svg`}
+              src="./brand/rath-white.svg"
               alt="Rath"
               width="68"
               height="24"
@@ -137,9 +176,11 @@ export function App() {
                 href={item.href}
                 className="nav-link"
                 data-active={
-                  route.page === item.page ||
-                  (item.page === "reference" &&
-                    ["deep-dives", "architecture"].includes(route.page))
+                  (route.page === item.page &&
+                    (route.page !== "overview" ||
+                      location.hash.endsWith("/features"))) ||
+                  (item.page === "learn" && route.page === "guide") ||
+                  (item.page === "reference" && route.page === "deep-dives")
                 }
                 onClick={(e) => {
                   e.preventDefault();
@@ -151,80 +192,72 @@ export function App() {
             ))}
           </nav>
 
-          <div className="header-actions">
-            <a
-              className="header-repo-link"
-              href={REPO_URL}
-              target="_blank"
-              rel="noreferrer"
-              aria-label="Open Rath repository on GitHub"
-            >
-              GitHub
-              <ArrowUpRight size={13} strokeWidth={1.7} aria-hidden="true" />
-            </a>
-            <button
-              type="button"
-              className="icon-btn square"
-              onClick={() =>
-                setTheme((t) => (t === "light" ? "dark" : "light"))
-              }
-              aria-label={
-                theme === "light"
-                  ? "Switch to dark theme"
-                  : "Switch to light theme"
-              }
-              title={
-                theme === "light"
-                  ? "Switch to dark theme"
-                  : "Switch to light theme"
-              }
-            >
-              {theme === "light" ? (
-                <Moon size={15} strokeWidth={1.6} aria-hidden="true" />
-              ) : (
-                <Sun size={15} strokeWidth={1.6} aria-hidden="true" />
-              )}
-            </button>
-          </div>
+          <a
+            className="header-repo-link"
+            href={REPO_URL}
+            target="_blank"
+            rel="noreferrer"
+            aria-label="Open Rath repository on GitHub"
+          >
+            <Github size={17} /> GitHub
+            <ArrowUpRight size={13} strokeWidth={1.7} aria-hidden="true" />
+          </a>
         </div>
       </header>
 
-      <main className="page-shell">
-        <Suspense fallback={<p>Loading…</p>}>
-          {route.page === "reference" && <ReferencePage theme={theme} />}
-          {route.page === "overview" && <OverviewPage />}
-          {route.page === "guide" && (
-            <StagesPage
-              selectedId={route.id}
-              theme={theme}
-              key={route.id}
-              section={location.hash.split("/")[3]}
-            />
-          )}
-          {route.page === "deep-dives" && (
-            <DeepDivesPage
-              selectedId={route.id}
-              theme={theme}
-              key={route.id}
-              onSelectChapter={(id) => navigate(`#/deep-dives/${id}`)}
-            />
-          )}
-          {route.page === "architecture" && (
-            <ArchitecturePage onNavigate={navigate} />
-          )}
-        </Suspense>
+      <main
+        id="main"
+        tabIndex={-1}
+        className={route.page === "overview" ? "home-shell" : "page-shell"}
+      >
+        <PageBoundary key={route.page}>
+          <Suspense
+            fallback={
+              <p className="loading" role="status">
+                Loading{" "}
+                {route.page === "guide"
+                  ? "lesson"
+                  : route.page === "deep-dives"
+                    ? "deep dive"
+                    : route.page}
+                …
+              </p>
+            }
+          >
+            {route.page === "reference" && (
+              <ReferencePage section={location.hash.split("/")[2]} />
+            )}
+            {route.page === "overview" && <OverviewPage />}
+            {route.page === "learn" && <LearnPage />}
+            {route.page === "guide" && (
+              <StagesPage
+                selectedId={route.id}
+                key={route.id}
+                section={location.hash.split("/")[3]}
+              />
+            )}
+            {route.page === "deep-dives" && (
+              <DeepDivesPage
+                selectedId={route.id}
+                key={route.id}
+                onSelectChapter={(id) => navigate(`#/deep-dives/${id}`)}
+              />
+            )}
+            {route.page === "architecture" && <ArchitecturePage />}
+          </Suspense>
+        </PageBoundary>
       </main>
 
       <footer className="site-footer">
         <div className="site-footer-inner">
           <span className="footer-brand">
             <img
-              src={`./brand/rath-mark${logoSuffix}.svg`}
+              src="./brand/rath-mark-white.svg"
               alt="Rath"
               width="24"
               height="24"
             />
-            You steer. Intelligence drives.
+            Open-source coding agent for the terminal
           </span>
           <span className="mono">
             <a href={REPO_URL} target="_blank" rel="noreferrer">

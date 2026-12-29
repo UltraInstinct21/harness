@@ -7,19 +7,22 @@ function shortTabLabel(path: string): string {
   return parts.length > 1 ? parts[parts.length - 1] : clean;
 }
 
-export default function SourceNotes({
-  chapter,
-  theme,
-}: {
-  chapter: BuildChapter;
-  theme: "light" | "dark";
-}) {
+export default function SourceNotes({ chapter }: { chapter: BuildChapter }) {
   return (
     <>
       <p>
-        {chapter.title} · {chapter.files.length} files · {chapter.testCount}{" "}
-        tests at this point in the build
+        {chapter.title} · {chapter.files.length} source{" "}
+        {chapter.files.length === 1 ? "excerpt" : "files"}
+        {chapter.testCount !== undefined &&
+          " · " + chapter.testCount + " tests at this stage"}
       </p>
+      {chapter.files.some((f) => f.path.includes("src/harness/")) && (
+        <p>
+          These snapshots use the original harness package name. The released
+          package uses <code>rath_cli</code>. See the{" "}
+          <a href="#/reference">current setup</a>.
+        </p>
+      )}
       <p>{chapter.summary}</p>
       <ul>
         {chapter.whatWasBuilt.map((t) => (
@@ -61,7 +64,6 @@ export default function SourceNotes({
                       ? "modified"
                       : "neutral",
               }}
-              theme={theme}
               collapsible
               embedded
             />

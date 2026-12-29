@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from "react";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, CircleCheck, Circle } from "lucide-react";
 import { BUILD_CHAPTERS } from "../data/stages";
 import {
   lessons,
@@ -7,6 +7,8 @@ import {
   guideLink,
   lessonNumber,
   resumeKey,
+  saveProgress,
+  isComplete,
 } from "../data/lessons";
 import { CodeBlock } from "./CodeBlock";
 import { Experiment } from "./Experiment";
@@ -32,7 +34,13 @@ function Syllabus({ index }: { index: number }) {
           Course syllabus · Lesson {lessonNumber(index)} of {lessons.length}
         </summary>
         <nav aria-label="Lessons">
-          <div className="eyebrow">Syllabus</div>
+          <div className="eyebrow">
+            Course{" "}
+            <span>
+              {lessons.filter((l) => isComplete(l.id)).length}/{lessons.length}{" "}
+              done
+            </span>
+          </div>
           {units.map((u, n) => (
             <details key={u.name} open={index >= u.start && index < u.end}>
               <summary>
@@ -49,12 +57,15 @@ function Syllabus({ index }: { index: number }) {
                   <span className="sidebar-num mono">
                     {lessonNumber(u.start + i)}
                   </span>
-                  {l.title}
+                  {l.title}{" "}
+                  {isComplete(l.id) && (
+                    <CircleCheck size={14} aria-label="Completed" />
+                  )}
                 </a>
               ))}
             </details>
           ))}
-          <a className="all-lessons" href="#/overview/syllabus">
+          <a className="all-lessons" href="#/learn/syllabus">
             All lessons
           </a>
         </nav>
@@ -65,20 +76,20 @@ function Syllabus({ index }: { index: number }) {
 
 export function StagesPage({
   selectedId,
-  theme,
   section,
 }: {
   selectedId: string;
-  theme: "light" | "dark";
   section?: string;
 }) {
   const index = lessons.findIndex((l) => l.id === selectedId);
   const lesson = lessons[index];
   const chapter = BUILD_CHAPTERS.find((c) => c.id === selectedId)!;
   const next = lessons[index + 1];
+  const [persisted, setPersisted] = useState(true);
+  const [done, setDone] = useState(() => isComplete(selectedId));
   const [source, setSource] = useState(section === "source");
   useEffect(() => {
-    localStorage.setItem(resumeKey, selectedId);
+    setPersisted(saveProgress(resumeKey, selectedId));
   }, [selectedId]);
   useEffect(() => {
     if (section === "source") setSource(true);
@@ -94,13 +105,21 @@ export function StagesPage({
           <span>Unit {units.findIndex((u) => index < u.end) + 1}</span>
         </div>
         <h1>{lesson.title}</h1>
-        <p className="opening">{lesson.opening}</p>
-        <h2>Try it</h2>
-        <p>{lesson.predict}</p>
-        <Experiment index={index} />
-        <p className="lab-caption">
-          Browser simulation · No requests or file changes
-        </p>
+        <p className="opening">{lesson.concept}</p>
+        <div className="lesson-demo">
+          <div>
+            <h2>{lesson.question}</h2>
+            <p>{lesson.opening}</p>
+            <h3 className="try-label">Try it yourself</h3>
+            <p>{lesson.predict}</p>
+          </div>
+          <div>
+            <Experiment index={index} />
+            <p className="lab-caption">
+              Browser simulation · No requests or file changes
+            </p>
+          </div>
+        </div>
         <h2>{lesson.heading}</h2>
         <p>{lesson.why}</p>
         <p>{lesson.change}</p>
@@ -118,10 +137,14 @@ export function StagesPage({
               key={file}
               title={snapshot.path}
               code={excerpt.map((l) => l.slice(indent)).join("\n")}
-              theme={theme}
             />
           );
         })}
+        <aside className="code-guide">
+          <p>
+            Look for <code>{lesson.focus[0]}</code>. {lesson.focus[1]}
+          </p>
+        </aside>
         <p>{lesson.tradeoff}</p>
         {index === 4 && (
           <a href="#/deep-dives/four-granularities">
@@ -159,12 +182,37 @@ export function StagesPage({
           >
             <summary>View source and engineering notes</summary>
             {source && (
-              <Suspense fallback={<p>Loading source…</p>}>
-                <SourceNotes chapter={chapter} theme={theme} />
+              <Suspense
+                fallback={
+                  <p role="status" className="loading">
+                    Loading source and engineering notes…
+                  </p>
+                }
+              >
+                <SourceNotes chapter={chapter} />
               </Suspense>
             )}
           </details>
         </div>
+        <button
+          className="complete"
+          aria-pressed={done}
+          onClick={() => {
+            setPersisted(
+              saveProgress("rath-done-" + selectedId, done ? "no" : "yes"),
+            );
+            setDone(!done);
+          }}
+        >
+          {done ? <CircleCheck size={18} /> : <Circle size={18} />}
+          {done ? "Lesson complete" : "Mark lesson complete"}
+        </button>
+        {!persisted && (
+          <p role="status">
+            Browser storage is unavailable. Your progress will reset if you
+            reload or close this tab.
+          </p>
+        )}
         <footer className="lesson-end">
           <p>{lesson.bridge}</p>
           <a href={next ? guideLink(index + 1) : "#/architecture"}>
