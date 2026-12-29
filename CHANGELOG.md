@@ -2,6 +2,11 @@
 
 All notable changes to **Rath** (`rath-cli`) are documented in this file.
 
+## [0.1.2] - 2026-12-29
+
+### Changed
+- **Clean PyPI project page:** Switched PyPI package description (`pyproject.toml` `readme`) to a dedicated, concise `docs/pypi.md` with absolute HTTPS links, removing raw Mermaid syntax, broken relative repo links, internal stage notes, and contributor/benchmark instructions from PyPI.
+
 ## [0.1.1] - 2026-12-29
 
 ### Changed

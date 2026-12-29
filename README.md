@@ -238,7 +238,7 @@ flowchart TD
     AGENT -- "ToolCallBlock → ToolResultBlock" --> TREG
 ```
 
-The CLI reads project guidance from the workspace root’s `AGENTS.md`. Before each model turn, Harness budgets for instructions, tools and the reply. With a known window, it starts compacting above 85% of the input budget and targets 65% for recent exchanges and fixed overhead. Library callers can tune these ratios with `AgentConfig.compact_threshold` and `AgentConfig.compact_target`. If the window is unknown, automatic compaction pauses. The full branch stays on disk.
+The CLI reads project guidance from the workspace root’s `AGENTS.md`. Before each model turn, Rath budgets for instructions, tools and the reply. With a known window, it starts compacting above 85% of the input budget and targets 65% for recent exchanges and fixed overhead. Library callers can tune these ratios with `AgentConfig.compact_threshold` and `AgentConfig.compact_target`. If the window is unknown, automatic compaction pauses. The full branch stays on disk.
 
 [Stage 9](docs/dev-notes-9.md) introduced context management. [Stage 10](docs/dev-notes-10.md) adds configuration, retry diagnostics and usage accounting. The [16-lesson course](https://ultrainstinct21.github.io/rath-cli/#/guide/chapter-0-first-stream) walks through the implementation from the first streamed reply.
 

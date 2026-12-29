@@ -1,8 +1,8 @@
 [project]
 name = "rath-cli"
-version = "0.1.1"
+version = "0.1.2"
 description = "Rath — You steer. Intelligence drives. Open-source, provider-agnostic coding agent harness built in Python."
-readme = "README.md"
+readme = "docs/pypi.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [
@@ -33,6 +33,7 @@ dependencies = [
 Homepage = "https://ultrainstinct21.github.io/rath-cli/"
 Repository = "https://github.com/UltraInstinct21/rath-cli"
 Documentation = "https://ultrainstinct21.github.io/rath-cli/#/reference"
+Changelog = "https://github.com/UltraInstinct21/rath-cli/blob/main/CHANGELOG.md"
 Issues = "https://github.com/UltraInstinct21/rath-cli/issues"
 
 [project.scripts]
