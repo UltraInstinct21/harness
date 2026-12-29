@@ -12,13 +12,12 @@ export function PipelineExplorer() {
       aria-label="Interactive wire-to-token streaming pipeline trace"
     >
       <div className="pipeline-toolbar">
-        <div className="pipeline-steps" role="tablist" aria-label="Stream frames">
+        <div className="pipeline-steps" role="group" aria-label="Stream frames">
           {PIPELINE_TRACE.map((item, idx) => (
             <button
               key={item.step}
               type="button"
-              role="tab"
-              aria-selected={idx === activeIndex}
+              aria-pressed={idx === activeIndex}
               className="step-pill tabular"
               data-active={idx === activeIndex}
               onClick={() => setActiveIndex(idx)}
@@ -89,7 +88,7 @@ export function PipelineExplorer() {
         </div>
       </div>
 
-      <div className="pipeline-foot">
+      <div className="pipeline-foot" aria-live="polite">
         <p className="pipeline-explanation">{current.explanation}</p>
       </div>
     </div>

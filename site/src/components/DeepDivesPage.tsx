@@ -4,15 +4,21 @@ import { DEEP_DIVES } from "../data/deepDives";
 import { CodeBlock } from "./CodeBlock";
 import { PipelineExplorer } from "./PipelineExplorer";
 
+function inlineCode(text: string) {
+  return text
+    .split(/(`[^`]+`)/g)
+    .map((part, i) =>
+      i % 2 ? <code key={i}>{part.slice(1, -1)}</code> : part,
+    );
+}
+
 interface DeepDivesPageProps {
   selectedId: string;
-  theme: "light" | "dark";
   onSelectChapter: (id: string) => void;
 }
 
 export function DeepDivesPage({
   selectedId,
-  theme,
   onSelectChapter,
 }: DeepDivesPageProps) {
   const index = Math.max(
@@ -113,7 +119,7 @@ export function DeepDivesPage({
           </div>
         </header>
 
-        <p>{chapter.lead}</p>
+        <p>{inlineCode(chapter.lead)}</p>
 
         {chapter.id === "four-granularities" && (
           <>
@@ -137,13 +143,13 @@ export function DeepDivesPage({
             <h2 className="section-heading">{section.heading}</h2>
 
             {section.paragraphs.map((p, i) => (
-              <p key={i}>{p}</p>
+              <p key={i}>{inlineCode(p)}</p>
             ))}
 
             {section.bullets && (
               <ul>
                 {section.bullets.map((b, i) => (
-                  <li key={i}>{b}</li>
+                  <li key={i}>{inlineCode(b)}</li>
                 ))}
               </ul>
             )}
@@ -153,7 +159,6 @@ export function DeepDivesPage({
                 title={section.code.title}
                 language={section.code.language}
                 code={section.code.code}
-                theme={theme}
               />
             )}
 
@@ -175,7 +180,7 @@ export function DeepDivesPage({
                             key={cIdx}
                             className={cIdx === 0 ? "cell-primary" : undefined}
                           >
-                            {cell}
+                            {inlineCode(cell)}
                           </td>
                         ))}
                       </tr>
@@ -205,7 +210,7 @@ export function DeepDivesPage({
                   )}
                   {section.callout.title}
                 </div>
-                <p>{section.callout.body}</p>
+                <p>{inlineCode(section.callout.body)}</p>
               </div>
             )}
           </section>

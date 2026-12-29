@@ -1,10 +1,3 @@
-:root {
-  --display: Georgia, "Times New Roman", serif;
-}
-:root:not([data-theme="dark"]) {
-  --bg: #fdfdfb;
-  --ink: #171815;
-}
 :where(#syllabus, #further, #source) {
   scroll-margin-top: 120px;
 }
@@ -53,10 +46,8 @@
 }
 .walk {
   margin: 0;
-  border: 1px solid var(--border-strong);
-  border-radius: 9px;
-  padding: 19px 22px 14px;
-  background: var(--bg-subtle);
+  padding: 16px 0;
+  border-block: 1px solid var(--border-strong);
 }
 .machine {
   width: 100%;
@@ -183,10 +174,24 @@
   color: var(--ink-muted);
 }
 .lesson {
-  max-width: 690px;
-  width: 100%;
-  margin: 0 auto;
+  container-type: inline-size;
   overflow-wrap: anywhere;
+}
+.lesson-demo > div {
+  min-width: 0;
+}
+@container (min-width: 940px) {
+  .lesson-demo {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
+    gap: 5%;
+    align-items: start;
+    margin-top: 44px;
+  }
+  .lesson .lesson-demo h2,
+  .lesson-demo .experiment {
+    margin-top: 0;
+  }
 }
 .lesson h1 {
   font-size: clamp(39px, 4.6vw, 60px);
@@ -273,6 +278,7 @@
   border: 1px solid var(--border-strong);
 }
 .lab-bar input {
+  color: var(--ink);
   accent-color: var(--ink);
 }
 .slider {
@@ -333,20 +339,12 @@
   .course-rail nav {
     display: none;
   }
-  .course-rail {
-    width: 100%;
-    max-width: 690px;
-    margin: auto;
-  }
   .intro {
     gap: 4%;
     margin-top: 0;
   }
   .intro h1 {
     font-size: 48px;
-  }
-  .walk {
-    padding: 14px;
   }
   .ticks i {
     width: 8px;
@@ -398,14 +396,6 @@
   }
   .lesson h2 {
     font-size: 27px;
-  }
-  .code-header-left {
-    min-width: 0;
-  }
-  .code-filename {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   .code-line-count {
     display: none;

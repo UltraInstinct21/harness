@@ -1,43 +1,7 @@
 import { useState } from "react";
+import { useCopy } from "./useCopy";
 import { Highlight, type PrismTheme } from "prism-react-renderer";
 import { Check, ChevronDown, ChevronUp, Copy } from "lucide-react";
-
-const LIGHT_PRISM_THEME: PrismTheme = {
-  plain: {
-    color: "#111827",
-    backgroundColor: "transparent",
-  },
-  styles: [
-    {
-      types: ["comment", "prolog", "doctype", "cdata"],
-      style: { color: "#6b7280", fontStyle: "italic" },
-    },
-    {
-      types: ["punctuation", "operator"],
-      style: { color: "#52525b" },
-    },
-    {
-      types: ["keyword", "builtin", "tag", "selector", "atrule"],
-      style: { color: "#1d4ed8", fontWeight: "500" },
-    },
-    {
-      types: ["string", "char", "attr-value", "inserted"],
-      style: { color: "#15803d" },
-    },
-    {
-      types: ["number", "boolean", "constant", "symbol"],
-      style: { color: "#b45309" },
-    },
-    {
-      types: ["function", "class-name"],
-      style: { color: "#0a0a0a", fontWeight: "600" },
-    },
-    {
-      types: ["deleted"],
-      style: { color: "#b91c1c" },
-    },
-  ],
-};
 
 const DARK_PRISM_THEME: PrismTheme = {
   plain: {
@@ -47,7 +11,7 @@ const DARK_PRISM_THEME: PrismTheme = {
   styles: [
     {
       types: ["comment", "prolog", "doctype", "cdata"],
-      style: { color: "#71717a", fontStyle: "italic" },
+      style: { color: "var(--ink-muted)", fontStyle: "italic" },
     },
     {
       types: ["punctuation", "operator"],
@@ -81,7 +45,6 @@ interface CodeBlockProps {
   code: string;
   language?: "python" | "toml" | "text" | "bash";
   badge?: { label: string; kind: "added" | "modified" | "deleted" | "neutral" };
-  theme: "light" | "dark";
   collapsible?: boolean;
   embedded?: boolean;
 }
@@ -93,26 +56,16 @@ export function CodeBlock({
   code,
   language = "python",
   badge,
-  theme,
   collapsible = false,
   embedded = false,
 }: CodeBlockProps) {
-  const [copied, setCopied] = useState(false);
+  const [status, copy] = useCopy();
   const [expanded, setExpanded] = useState(false);
 
   const trimmed = code.trimEnd();
   const lineCount = trimmed.split("\n").length;
-  const shouldClamp = collapsible && lineCount > COLLAPSE_LINE_THRESHOLD && !expanded;
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(code);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
-    } catch {
-      setCopied(false);
-    }
-  };
+  const shouldClamp =
+    collapsible && lineCount > COLLAPSE_LINE_THRESHOLD && !expanded;
 
   const prismLang =
     language === "toml" ? "ini" : language === "text" ? "markup" : language;
@@ -123,19 +76,23 @@ export function CodeBlock({
         <div className="code-header-left">
           <span className="code-filename">{title}</span>
           {badge && (
-            <span className={`badge ${badge.kind === "neutral" ? "" : badge.kind}`}>
+            <span
+              className={`badge ${badge.kind === "neutral" ? "" : badge.kind}`}
+            >
               {badge.label}
             </span>
           )}
-          <span className="code-line-count tabular">{lineCount} lines</span>
+          <span className="code-line-count tabular">
+            {lineCount} {lineCount === 1 ? "line" : "lines"}
+          </span>
         </div>
         <button
           type="button"
           className="copy-btn"
-          onClick={handleCopy}
+          onClick={() => copy(code)}
           aria-label={`Copy ${title}`}
         >
-          {copied ? (
+          {status === "copied" ? (
             <>
               <Check size={12} strokeWidth={1.75} aria-hidden="true" />
               Copied
@@ -148,12 +105,26 @@ export function CodeBlock({
           )}
         </button>
       </div>
+      <span role="status" className="sr-only">
+        {status === "copied"
+          ? "Code copied"
+          : status === "failed"
+            ? "Clipboard unavailable. Select the code to copy it manually."
+            : ""}
+      </span>
+      {status === "failed" && (
+        <label className="manual-copy">
+          Clipboard unavailable. Select and copy the code below.
+          <textarea
+            readOnly
+            rows={3}
+            value={code}
+            onFocus={(e) => e.currentTarget.select()}
+          />
+        </label>
+      )}
       <div className={`code-scroll${shouldClamp ? " clamped" : ""}`}>
-        <Highlight
-          theme={theme === "dark" ? DARK_PRISM_THEME : LIGHT_PRISM_THEME}
-          code={trimmed}
-          language={prismLang}
-        >
+        <Highlight theme={DARK_PRISM_THEME} code={trimmed} language={prismLang}>
           {({ className, style, tokens, getLineProps, getTokenProps }) => (
             <pre className={`code-pre ${className}`} style={style}>
               {tokens.map((line, i) => (
@@ -185,7 +156,7 @@ export function CodeBlock({
           ) : (
             <>
               <ChevronDown size={14} strokeWidth={1.6} aria-hidden="true" />
-              Show all {lineCount} lines
+              Show all {lineCount} {lineCount === 1 ? "line" : "lines"}
             </>
           )}
         </button>

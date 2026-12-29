@@ -269,7 +269,7 @@ function simulate(
       const remembered = choice === 1 && !toggle;
       return [
         ["Session A · edit_file on template.py", "ask → session/request_permission"],
-        ["Editor reply → Harness decision", [
+        ["Editor reply → Rath decision", [
           "allow_once → allow this edit",
           "allow_always → allow edit_file for session A",
           "reject_once → deny this edit",
@@ -278,6 +278,19 @@ function simulate(
           remembered ? "Proceed with the session grant" : "Ask the editor for approval"],
       ];
     }
+    case 16:
+      return [
+        ["First read · maths.py", "0–80 ms"],
+        ["Between reads", ["No action", "edit_file · 80–100 ms", "Wait for approval, then run the tool"][choice]],
+        ["Second read · test_maths.py", ["0–30 ms", "100–130 ms", "Starts after the approved action finishes"][choice]],
+        ["Total time", ["80 ms · overlapping reads", "130 ms · sequential", "110 ms + approval and tool time"][choice]],
+      ];
+    case 17:
+      return [
+        ["Saved with /connect", choice === 2 ? "Missing" : "Personal key"],
+        ["Shell environment", choice === 1 ? "CI key" : "Unset"],
+        ["Credential used", ["Personal key", "CI key · saved key unchanged", "None · connect a provider first"][choice]],
+      ];
   }
   throw new Error("Unknown experiment");
 }
@@ -300,6 +313,8 @@ const controls = [
   ["Allow", "Reject", "Hook fails"],
   ["Checkout", "Docs server", "Archive server"],
   ["Allow once", "Allow for session", "Deny"],
+  ["Two reads", "Edit between", "Approval between"],
+  ["Saved only", "Both sources", "Neither"],
 ];
 
 export function Experiment({ index }: { index: number }) {
@@ -356,6 +371,13 @@ export function Experiment({ index }: { index: number }) {
           </label>
         )}
       </div>
+      {index === 16 && choice < 2 && (
+        <div className="timeline" key={choice} aria-hidden="true">
+          <div style={{width:"61.54%"}}>Read · 80 ms</div>
+          {choice === 1 && <div style={{marginLeft:"61.54%",width:"15.38%"}}>Edit</div>}
+          <div style={{marginLeft:choice === 1 ? "76.92%" : 0,width:"23.08%"}}>30 ms</div>
+        </div>
+      )}
       <div aria-live="polite">
         {simulate(index, choice, step, toggle).map(([label, value]) => (
           <Frame key={label} name={label}>

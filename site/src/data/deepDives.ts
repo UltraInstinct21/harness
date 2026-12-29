@@ -1771,4 +1771,72 @@ print("permission:", outcome, "| stop:", map_stop_reason("completed"))
       },
     ],
   },
+{
+  "id": "testing-concurrency",
+  "title": "Testing concurrent reads",
+  "readingTime": "2 min read",
+  "sourceFiles": [
+    "src/rath_cli/agent/loop.py",
+    "tests/integration/test_stage14_optimizations.py"
+  ],
+  "subtitle": "How to test timing without depending on machine speed.",
+  "lead": "The model asks for maths.py and test_maths.py. Suppose the first read takes 80 ms and the second takes 30 ms. Waiting for one before starting the other costs 110 ms.",
+  "sections": [
+    {
+      "id": "step-0",
+      "heading": "Prove the reads overlap",
+      "paragraphs": [
+        "A test that expects two reads to finish within 100 ms can fail on a busy machine. Instead, have each fake reader signal when it starts and wait until both have started before releasing either. A timeout catches accidental sequential execution."
+      ]
+    },
+    {
+      "id": "step-1",
+      "heading": "Force the opposite finish order",
+      "paragraphs": [
+        "Let the second reader finish first. Then inspect the tool IDs in the recorded conversation. This catches a loop that appends results as tasks finish, even when the final text looks right."
+      ]
+    },
+    {
+      "id": "step-2",
+      "heading": "Interrupt the batch",
+      "paragraphs": [
+        "Cancel the prompt while both reads are waiting. Check that no child task is still running and that the next prompt sees no unanswered tool call."
+      ]
+    }
+  ]
+},
+{
+  "id": "clean-install",
+  "title": "Verifying the installed package",
+  "readingTime": "2 min read",
+  "sourceFiles": [
+    "src/rath_cli/auth.py",
+    "tests/unit/test_auth_and_config_save.py"
+  ],
+  "subtitle": "How to catch packaging mistakes that a source checkout can hide.",
+  "lead": "Your teammate installs Rath with uv tool install rath-cli and opens it in the project. They connect a provider and choose a model. Later a build job sets a different key for that provider.",
+  "sections": [
+    {
+      "id": "step-0",
+      "heading": "Build outside the working copy",
+      "paragraphs": [
+        "An import from a source checkout can hide a missing package file. Build a wheel, install it in an empty virtual environment and run the installed commands from a different directory."
+      ]
+    },
+    {
+      "id": "step-1",
+      "heading": "Smoke-test each entry point",
+      "paragraphs": [
+        "Run rath --help and rath-acp --help using the environment’s executables. A successful import alone cannot tell you whether the installer created those commands."
+      ]
+    },
+    {
+      "id": "step-2",
+      "heading": "Keep the test offline",
+      "paragraphs": [
+        "Use a temporary config directory and fake provider values. Assert which credential source won without printing the credential. A scripted provider can then exercise an entire turn without a network request."
+      ]
+    }
+  ]
+},
 ];

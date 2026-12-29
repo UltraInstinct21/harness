@@ -1,153 +1,221 @@
 import { useRef, useState } from "react";
-import * as Tabs from "@radix-ui/react-tabs";
-import cliApprovalImg from "../assets/cli/cli-inline-approval.png";
-import cliDiffImg from "../assets/cli/cli-unified-diff.png";
-import cliShellImg from "../assets/cli/cli-shell-verify.png";
-import cliSlashImg from "../assets/cli/cli-slash-commands.png";
+import { ArrowLeft, ArrowRight, Maximize2, X } from "lucide-react";
+import { guideLink } from "../data/lessons";
+import plan from "../assets/cli/rath-plan.png";
+import edit from "../assets/cli/rath-edit.png";
+import result from "../assets/cli/rath-result.png";
+import verify from "../assets/cli/rath-verify.png";
+import connect from "../assets/cli/rath-connect.png";
 
-interface CliShot {
-  id: string;
-  step: string;
-  label: string;
-  src: string;
-  alt: string;
-  caption: string;
-}
-
-const SWIPE_THRESHOLD_PX = 40;
-
-const CLI_SHOTS: CliShot[] = [
+const shots = [
   {
-    id: "approval",
-    step: "01",
-    label: "Inline approval",
-    src: cliApprovalImg,
-    alt: "Interactive harness TUI reading stats.py, explaining an off-by-one bug, and pausing an edit_file call with an inline allow [y/s/n] approval prompt",
-    caption:
-      "After inspecting stats.py with read_file, the agent proposes an edit_file patch and suspends on an inline asyncio.Future approval prompt in the pinned bottom bar.",
+    title: "Find the failing case",
+    src: plan,
+    alt: "Rath reads shipping.py and its tests, then shows a three-step checklist with the threshold fix in progress.",
+    body: (
+      <>
+        A store offers free shipping on orders of $50 or more, but a $50 order
+        still gets charged. Rath checks the rule against its tests. Press{" "}
+        <kbd>Ctrl+T</kbd> to see the plan for fixing it.
+      </>
+    ),
+    href: "#/reference/terminal",
+    link: "Terminal shortcuts",
   },
   {
-    id: "diff",
-    step: "02",
-    label: "Unified diff",
-    src: cliDiffImg,
-    alt: "Interactive harness TUI displaying a monochrome unified diff for stats.py after approving edit_file along with turn token usage",
-    caption:
-      "Pressing y executes the atomic workspace edit and renders a monochrome unified diff alongside per-turn and cumulative token usage.",
+    title: "Review the patch",
+    src: edit,
+    alt: "The approval prompt shows a proposed change from total > 50 to total >= 50.",
+    body: (
+      <>
+        The strict comparison excludes exactly $50. In <code>ask</code> mode,
+        you see the one-line change before it reaches disk. Here we approve just
+        this edit.
+      </>
+    ),
+    href: guideLink(8),
+    link: "Try the permission simulator",
   },
   {
-    id: "verify",
-    step: "03",
-    label: "Shell verify",
-    src: cliShellImg,
-    alt: "Interactive harness TUI executing python3 test_stats.py through the approved shell tool and reporting all 2 tests passed",
-    caption:
-      "Running the test suite through the approved shell tool verifies the fix inside the workspace and updates the live status bar.",
+    title: "Follow tool calls",
+    src: result,
+    alt: "The session shows one line changed, a successful shell command and three completed tasks.",
+    body: (
+      <>
+        Rath records each action separately. Select a tool with <kbd>Alt+↑</kbd>{" "}
+        or <kbd>Alt+↓</kbd> to inspect its inputs and results alongside the
+        conversation.
+      </>
+    ),
+    href: guideLink(7),
+    link: "Trace the agent loop",
   },
   {
-    id: "slash",
-    step: "04",
-    label: "Slash commands",
-    src: cliSlashImg,
-    alt: "Interactive harness TUI showing the floating Prompt Toolkit slash-command completion menu and inline auto-suggestion above the pinned input bar",
-    caption:
-      "Typing / opens the floating Prompt Toolkit completion menu with inline auto-suggestions to inspect tools, switch models, or change permission modes.",
+    title: "Verify all three tests",
+    src: verify,
+    alt: "Expanded shell output shows all three Python unit tests passing, including test_threshold.",
+    body: (
+      <>
+        Did the fix break smaller orders? Press <kbd>Ctrl+F</kbd> on the shell
+        call to see the test output. Orders below, at and above $50 now pass.
+      </>
+    ),
+    href: "#/reference/tools",
+    link: "Explore the tool reference",
+  },
+  {
+    title: "Connect a provider",
+    src: connect,
+    alt: "The Connect Provider menu with API key and local llama.cpp options.",
+    body: (
+      <>
+        Use <code>/connect</code> to add a provider or configure a local
+        llama.cpp endpoint. Choose the model for your next prompt with{" "}
+        <code>/model</code>.
+      </>
+    ),
+    href: "#/reference/providers",
+    link: "Set up a provider",
   },
 ];
 
-export function CliShowcase() {
-  const [activeId, setActiveId] = useState(CLI_SHOTS[0].id);
-
-  const touchStartX = useRef<number | null>(null);
-
-  const activeIndex = Math.max(
-    0,
-    CLI_SHOTS.findIndex((shot) => shot.id === activeId),
+export function CliShowcase({ featured = false }: { featured?: boolean }) {
+  const [active, setActive] = useState(0);
+  const shot = shots[active];
+  const [failed, setFailed] = useState<string>();
+  const start = useRef<number | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const advance = (delta: number) =>
+    setActive((i) => (i + delta + shots.length) % shots.length);
+  const note = (
+    <>
+      <p>{shot.body}</p>
+      <a href={shot.href}>
+        {shot.link} <ArrowRight size={14} />
+      </a>
+    </>
   );
-  const activeShot = CLI_SHOTS[activeIndex];
-
-  const stepBy = (delta: number) => {
-    const nextIdx = (activeIndex + delta + CLI_SHOTS.length) % CLI_SHOTS.length;
-    setActiveId(CLI_SHOTS[nextIdx].id);
-  };
-
-  return (
-    <section className="cli-showcase" aria-label="Interactive CLI walkthrough">
-      <div className="cli-showcase-head">
-        <h2 className="section-heading first">
-          A real terminal session with stats.py
-        </h2>
-      </div>
-
-      <Tabs.Root
-        value={activeId}
-        onValueChange={setActiveId}
-        className="cli-tabs"
+  const preview = (
+    <figure className="session-preview">
+      {failed === shot.src ? (
+        <div className="shot-error" role="status">
+          <strong>Screenshot unavailable</strong>
+          <p>{shot.alt}</p>
+          <button type="button" onClick={() => setFailed(undefined)}>
+            Retry loading screenshot
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          className="session-image"
+          aria-label={"Enlarge screenshot · " + shot.title}
+          onClick={() => dialog.current?.showModal()}
+          onTouchStart={(e) => {
+            start.current = e.touches[0].clientX;
+          }}
+          onTouchEnd={(e) => {
+            if (start.current === null) return;
+            const delta = e.changedTouches[0].clientX - start.current;
+            start.current = null;
+            if (Math.abs(delta) > 40) advance(delta < 0 ? 1 : -1);
+          }}
+        >
+          <img
+            key={shot.src}
+            onError={() => setFailed(shot.src)}
+            src={shot.src}
+            alt={shot.alt}
+            width={1694}
+            height={1246}
+            loading="lazy"
+            draggable="false"
+          />
+          <Maximize2 size={17} aria-hidden="true" />
+        </button>
+      )}
+      <figcaption>
+        Rath CLI · Offline demo with scripted model replies
+      </figcaption>
+      <dialog
+        ref={dialog}
+        className="session-zoom"
+        aria-label={shot.title}
+        onClick={(e) => {
+          if (e.currentTarget === e.target) dialog.current?.close();
+        }}
       >
-        <Tabs.List className="cli-tabs-list" aria-label="Interactive CLI steps">
-          {CLI_SHOTS.map((shot) => (
-            <Tabs.Trigger
-              key={shot.id}
-              value={shot.id}
-              className="cli-tab-trigger"
-            >
-              <span className="cli-tab-step mono tabular">{shot.step}</span>
-              <span>{shot.label}</span>
-            </Tabs.Trigger>
-          ))}
-        </Tabs.List>
-
-        <figure className="cli-figure">
-          <div
-            className="cli-image-frame"
-            onTouchStart={(e) => {
-              touchStartX.current = e.touches[0]?.clientX ?? null;
-            }}
-            onTouchEnd={(e) => {
-              const startX = touchStartX.current;
-              const endX = e.changedTouches[0]?.clientX ?? null;
-              touchStartX.current = null;
-              if (startX !== null && endX !== null) {
-                const diff = startX - endX;
-                if (Math.abs(diff) >= SWIPE_THRESHOLD_PX) {
-                  stepBy(diff > 0 ? 1 : -1);
-                }
-              }
-            }}
+        <header>
+          <strong>{shot.title}</strong>
+          <span>Scroll to pan ↔</span>
+          <button
+            type="button"
+            aria-label="Close screenshot"
+            onClick={() => dialog.current?.close()}
           >
-            <div
-              className="cli-carousel-track"
-              style={{
-                transform: `translate3d(-${activeIndex * 100}%, 0, 0)`,
-              }}
-            >
-              {CLI_SHOTS.map((shot, idx) => (
-                <div
-                  key={shot.id}
-                  className="cli-slide"
-                  aria-hidden={idx !== activeIndex}
-                >
-                  <img
-                    src={shot.src}
-                    alt={shot.alt}
-                    width={1808}
-                    height={1248}
-                    draggable={false}
-                  />
-                </div>
-              ))}
+            <X size={20} />
+          </button>
+        </header>
+        <div
+          className="session-pan"
+          key={shot.src}
+          tabIndex={0}
+          role="region"
+          aria-label="Enlarged terminal"
+        >
+          <img src={shot.src} alt={shot.alt} loading="lazy" />
+        </div>
+      </dialog>
+    </figure>
+  );
+  return (
+    <section
+      id={featured ? "features" : undefined}
+      className={featured ? "session-tour wrap" : "session-tour inline-tour"}
+      aria-label="Rath CLI example walkthrough"
+    >
+      <div className="session-index">
+        <h2>Example walkthrough</h2>
+        <div className="session-pager">
+          <strong aria-live="polite">{shot.title}</strong>
+          <button
+            type="button"
+            aria-label="Previous screenshot"
+            onClick={() => advance(-1)}
+          >
+            <ArrowLeft size={19} />
+          </button>
+          <span>
+            {active + 1} / {shots.length}
+          </span>
+          <button
+            type="button"
+            aria-label="Next screenshot"
+            onClick={() => advance(1)}
+          >
+            <ArrowRight size={19} />
+          </button>
+        </div>
+        <div className="session-options">
+          {shots.map((item, i) => (
+            <div className="session-entry" key={item.title}>
+              <button
+                type="button"
+                aria-pressed={active === i}
+                onClick={() => setActive(i)}
+              >
+                <span>{item.title}</span>
+                <ArrowRight size={18} aria-hidden="true" />
+              </button>
+              {active === i && <div className="session-note">{note}</div>}
             </div>
-          </div>
-
-          <figcaption
-            key={activeShot.id}
-            className="cli-caption"
-            aria-live="polite"
-          >
-            {activeShot.caption}
-          </figcaption>
-        </figure>
-      </Tabs.Root>
+          ))}
+        </div>
+      </div>
+      {preview}
+      <div className="small-note" aria-live="polite">
+        {note}
+      </div>
     </section>
   );
 }

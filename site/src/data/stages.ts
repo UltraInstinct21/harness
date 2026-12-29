@@ -13,7 +13,7 @@ export interface BuildChapter {
   chapterNumber: string;
   title: string;
   tagline: string;
-  testCount: number;
+  testCount?: number;
   goal: string;
   summary: string;
   whatWasBuilt: string[];
@@ -9600,7 +9600,7 @@ timeout = 15.0
   },
   {
     id: "chapter-15-acp",
-    chapterNumber: "Part 15 (Current)",
+    chapterNumber: "Part 15",
     title: "Editor sessions over ACP",
     tagline: "Use the same agent loop from an editor.",
     testCount: 391,
@@ -10561,4 +10561,72 @@ def main(argv: list[str] | None = None) -> None:
       },
     ],
   },
+{
+  "id": "chapter-16-parallel-tools",
+  "chapterNumber": "Part 16",
+  "title": "Parallel tool calls",
+  "tagline": "Which calls can run together?",
+  "goal": "Preserve the order of effects",
+  "summary": "Independent reads can overlap. Rath groups consecutive safe reads, limits how many run at once and returns their results in the order the model requested them.",
+  "whatWasBuilt": [
+    "The loop checks each tool’s read-only status and policy decision. It groups adjacent eligible calls and uses a semaphore to limit concurrency. asyncio.gather collects results in input order even if the second read finishes first."
+  ],
+  "keyLearnings": [
+    {
+      "title": "If the second read finishes first, which result enters the conversation first?",
+      "detail": "The result for maths.py. Returning results in request order makes the conversation reproducible across different completion times."
+    }
+  ],
+  "limitationsAtStage": [
+    "A slow read can still delay the whole batch. Bounded concurrency limits resource use when the model requests many files at once."
+  ],
+  "bridgeToNext": "Our agent can now inspect a project efficiently. How do we give someone a runnable command without packaging our development settings?",
+  "relatedDeepDive": {
+    "id": "testing-concurrency",
+    "label": "Testing concurrent reads"
+  },
+  "files": [
+    {
+      "path": "src/rath_cli/agent/loop.py (excerpt)",
+      "language": "python",
+      "change": "modified",
+      "summary": "Preserve the order of effects",
+      "code": "def _is_parallel_safe(\n    call: ToolCallBlock,\n    tools: ToolRegistry,\n    policy: PermissionPolicy | None,\n) -> bool:\n    \"\"\"Return True only for concurrency-safe read-only calls that need no approval prompt.\"\"\"\n    tool_obj = tools.get(call.name)\n    is_read_only = call.name in SAFE_PARALLEL_TOOLS or (\n        tool_obj is not None and tool_obj.read_only\n    )\n    if not is_read_only:\n        return False\n    return policy is None or policy.resolve_action(call.name) == \"allow\""
+    }
+  ]
+},
+{
+  "id": "chapter-17-release",
+  "chapterNumber": "Part 17 (Current)",
+  "title": "Installation and first-run setup",
+  "tagline": "Which key will the installed CLI use?",
+  "goal": "Keep credentials separate from settings",
+  "summary": "The rath-cli package installs the rath command. Your machine supplies the provider, credentials and model at runtime, so the same package works in a project directory or a CI job.",
+  "whatWasBuilt": [
+    "Use /connect to save a key in a private auth.json file, /model to select a default and /settings for other preferences. When the provider has a nonempty key in the environment, Rath uses that value first."
+  ],
+  "keyLearnings": [
+    {
+      "title": "After a CI job overrides the saved key, which key does a new shell use if it has no override?",
+      "detail": "The saved key, if available. Resolving an environment variable does not overwrite auth.json."
+    }
+  ],
+  "limitationsAtStage": [
+    "Changing a saved key has no effect while a shell variable overrides it. Check where a credential came from before replacing it. Never paste the value into a support request."
+  ],
+  "bridgeToNext": "Return to the full architecture and trace your first prompt from the installed command to a provider, through a tool call and back to the terminal.",
+  "relatedDeepDive": {
+    "id": "clean-install",
+    "label": "Verifying the installed package"
+  },
+  "files": [
+    {
+      "path": "src/rath_cli/auth.py (excerpt)",
+      "language": "python",
+      "change": "added",
+      "summary": "Keep credentials separate from settings",
+      "code": "def resolve_api_key(\n    provider: str,\n    *,\n    env: Mapping[str, str] | None = None,\n    auth_store: AuthStore | None = None,\n) -> tuple[str, str]:\n    \"\"\"Resolve ``(api_key, source)`` with precedence ``env > auth_store``.\n\n    ``source`` is ``\"env\"``, ``\"saved\"``, or ``\"\"``.\n    \"\"\"\n    env_map = env if env is not None else os.environ\n    norm = provider.strip().lower()\n\n    if norm == \"opencode_zen_free\":\n        session_tok = env_map.get(\"OPENCODE_ZEN_SESSION_TOKEN\", \"\").strip()\n        if session_tok:\n            return session_tok, \"env\"\n\n    env_var = PROVIDER_API_KEY_ENV.get(norm)\n    if env_var:\n        from_env = env_map.get(env_var, \"\").strip()\n        if from_env:\n            return from_env, \"env\"\n\n    if auth_store is not None:\n        from_store = auth_store.get(norm)\n        if from_store:\n            return from_store, \"saved\"\n\n    return \"\", \"\""
+    }
+  ]
+},
 ];
