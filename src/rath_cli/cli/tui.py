@@ -191,6 +191,14 @@ from rath_cli.types import (
     ToolResultBlock,
 )
 
+PROVIDER_LABELS = {
+    "openrouter": "OpenRouter",
+    "anthropic": "Anthropic",
+    "openai": "OpenAI",
+    "opencode_zen": "OpenCode Zen",
+    "llama_cpp": "llama.cpp",
+}
+
 MIN_REDRAW_INTERVAL = 1 / 60
 STREAM_RENDER_INTERVAL = 1 / 30
 SPINNER_INTERVAL = 0.1
@@ -645,19 +653,18 @@ class HarnessTUI:
 
     def _open_onboarding(self) -> None:
         providers = (
-            ("openrouter", "OpenRouter", "API key · multiple model providers"),
-            ("anthropic", "Anthropic", "API key · Claude models"),
-            ("openai", "OpenAI", "API key · GPT models"),
-            ("opencode_zen", "OpenCode Zen", "API key · paid models"),
-            ("opencode_zen_free", "OpenCode Zen Free", "Free models · key optional"),
-            ("llama_cpp", "llama.cpp", "Local server · key optional"),
+            ("openrouter", "API key · multiple model providers"),
+            ("anthropic", "API key · Claude models"),
+            ("openai", "API key · GPT models"),
+            ("opencode_zen", "Console API key · usage billed by OpenCode"),
+            ("llama_cpp", "Local server · key optional"),
         )
         self._open_dialog(
             PickerDialog(
                 title="Connect a provider · Step 1 of 3",
                 options=[
-                    PickerOption(value=name, label=label, meta=hint)
-                    for name, label, hint in providers
+                    PickerOption(value=name, label=PROVIDER_LABELS[name], meta=hint)
+                    for name, hint in providers
                 ],
                 on_select=lambda name: self._onboarding_credentials(name),
                 on_cancel=self._close_dialog,
@@ -769,8 +776,6 @@ class HarnessTUI:
                 current_provider=name,
                 current_model="",
                 available_providers=(name,),
-                recent_models=(),
-                all_providers=(),
                 live_models=live,
             )
 
@@ -1573,34 +1578,65 @@ class HarnessTUI:
             self._invalidate()
             return
 
+        available = self._ctx.available_providers
+        ordered = sorted(available, key=lambda name: PROVIDER_LABELS.get(name, name))
+        if preferred_provider is not None and preferred_provider in available:
+            self._open_provider_models(preferred_provider, on_back=self._close_dialog)
+            return
+        if len(ordered) == 1:
+            self._open_provider_models(ordered[0], on_back=self._close_dialog)
+            return
+
+        def select_provider(name: str) -> None:
+            self._open_provider_models(name, on_back=lambda: self._open_dialog(chooser))
+
+        chooser = PickerDialog(
+            title="Select Provider",
+            options=[
+                PickerOption(
+                    value=name,
+                    label=PROVIDER_LABELS.get(name, name),
+                    active=name == self._ctx.provider_name,
+                    search_text=name,
+                )
+                for name in ordered
+            ],
+            on_select=select_provider,
+            on_cancel=self._close_dialog,
+            on_invalidate=self._invalidate,
+            footer_hint="Type to filter · ↑/↓ move · Enter browse models · Esc close",
+            status=None if ordered else "Use /connect to set up a provider.",
+        )
+        self._open_dialog(chooser)
+
+    def _open_provider_models(self, name: str, *, on_back: Callable[[], None]) -> None:
         def options(live_models: Mapping[str, Sequence[str]]) -> list[PickerOption]:
             return build_model_picker_options(
-                current_provider=self._ctx.provider_name,
-                current_model=self._ctx.model_id,
-                available_providers=self._ctx.available_providers,
-                recent_models=self._ctx.recent_models,
-                preferred_provider=preferred_provider,
+                current_provider=name,
+                current_model=self._ctx.model_id
+                if name == self._ctx.provider_name
+                else "",
+                available_providers=(name,),
                 live_models=live_models,
             )
 
-        factories = {
-            name: factory
-            for name, factory in self._provider_factories.items()
-            if name in self._ctx.available_providers
-        }
+        factory = self._provider_factories.get(name)
+        factories = {name: factory} if factory is not None else {}
         dialog = PickerDialog(
-            title="Select Model & Provider",
+            title=f"Select Model · {PROVIDER_LABELS.get(name, name)}",
             options=options({}),
             on_select=lambda val: self._apply_model_selection(val[0], val[1]),
-            on_cancel=self._close_dialog,
+            on_cancel=on_back,
             on_invalidate=self._invalidate,
-            footer_hint="type to filter or enter provider/model · ↑/↓ move · Enter select · Esc close",
+            footer_hint="Type to filter or enter a model ID · Enter select · Esc back",
             custom_option_builder=lambda q: build_custom_model_option(
                 q,
-                current_provider=self._ctx.provider_name,
-                available_providers=self._ctx.available_providers,
+                current_provider=name,
+                available_providers=(name,),
             ),
-            status="Loading live models…" if factories else None,
+            status="Loading live models…"
+            if factories
+            else "Live catalog unavailable. Enter a model ID manually.",
         )
         self._open_dialog(dialog)
         self._refresh_model_catalog(dialog, factories, options)
@@ -1618,6 +1654,7 @@ class HarnessTUI:
 
         async def refresh() -> None:
             live: dict[str, tuple[str, ...]] = {}
+            failures: dict[str, str] = {}
             pending = len(factories)
 
             async def load(name: str, factory: Callable[[], ModelProvider]) -> None:
@@ -1633,34 +1670,42 @@ class HarnessTUI:
                             provider = OpenAICompatibleProvider(
                                 "",
                                 base_url=ZEN_BASE_URL,
+                                provider_name=name,
                                 free_model_shaping=name == "opencode_zen_free",
                             )
                         else:
                             provider = factory()
                         async with provider:
-                            if isinstance(provider, ModelCatalogProvider):
-                                models = await provider.list_models()
-                                if models:
-                                    live[name] = models
-                except (
-                    httpx.HTTPError,
-                    httpx.InvalidURL,
-                    ProviderError,
-                    TimeoutError,
-                    ValueError,
-                    OSError,
-                    RuntimeError,
-                ):
-                    pass
+                            if not isinstance(provider, ModelCatalogProvider):
+                                failures[name] = "catalog unsupported"
+                            elif models := await provider.list_models():
+                                live[name] = models
+                            else:
+                                failures[name] = "no chat models returned"
+                except httpx.HTTPStatusError as exc:
+                    code = exc.response.status_code
+                    failures[name] = {
+                        401: "check your credentials",
+                        403: "catalog access denied",
+                        404: "model endpoint not found",
+                    }.get(code, f"catalog request failed (HTTP {code})")
+                except TimeoutError, httpx.TimeoutException:
+                    failures[name] = "catalog request timed out"
+                except httpx.InvalidURL, TypeError, ValueError:
+                    failures[name] = "invalid catalog response or endpoint URL"
+                except httpx.RequestError, ProviderError, OSError, RuntimeError:
+                    failures[name] = "could not connect to catalog"
                 pending -= 1
                 if self._active_dialog is dialog:
                     if pending == 0:
-                        if len(live) == len(factories):
-                            status = "Live models loaded."
-                        elif live:
-                            status = "Showing live models and built-in suggestions."
-                        else:
-                            status = "Live catalog unavailable. Showing built-in suggestions."
+                        status = "Live models loaded." if live else ""
+                        if failures:
+                            details = " · ".join(
+                                f"{provider}: {failures[provider]}"
+                                for provider in factories
+                                if provider in failures
+                            )
+                            status = f"{status} {details}. Enter a model ID manually.".strip()
                         dialog.status = status + status_suffix
                     dialog.replace_options(options(live))
 
@@ -2170,7 +2215,7 @@ class HarnessTUI:
     def _on_connect_provider_selected(self, provider_name: str) -> None:
         saved = self._auth_store.load()
         if provider_name == "llama_cpp":
-            current_url = self._llama_cpp_base_url() or "default (127.0.0.1:8080)"
+            current_url = self._llama_cpp_base_url() or DEFAULT_LLAMA_CPP_BASE_URL
             actions = [
                 PickerOption(
                     value="select_model",
@@ -2230,61 +2275,6 @@ class HarnessTUI:
                     on_select=_handle_llama_action,
                     on_cancel=lambda: self._open_connect_dialog(
                         focus_provider="llama_cpp"
-                    ),
-                    on_invalidate=self._invalidate,
-                    footer_hint="↑/↓ move · Enter select · Esc back",
-                )
-            )
-            return
-
-        if provider_name in KEYLESS_PROVIDERS:
-            actions = [
-                PickerOption(
-                    value="select_model",
-                    label=f"Select a model for {provider_name}",
-                    group=f"{provider_name} (keyless)",
-                    meta="open model picker",
-                ),
-                PickerOption(
-                    value="update",
-                    label=(
-                        f"Update optional API key for {provider_name}"
-                        if provider_name in saved
-                        else f"Add optional API key for {provider_name}"
-                    ),
-                    group=f"{provider_name} (keyless)",
-                    meta=(
-                        f"saved ({mask_secret(saved[provider_name])})"
-                        if provider_name in saved
-                        else "optional"
-                    ),
-                ),
-            ]
-            if provider_name in saved:
-                actions.append(
-                    PickerOption(
-                        value="remove",
-                        label=f"Remove saved key for {provider_name}",
-                        group=f"{provider_name} (keyless)",
-                        meta="delete from auth.json",
-                    )
-                )
-
-            def _handle_keyless_action(action: str) -> None:
-                if action == "select_model":
-                    self._open_model_dialog(preferred_provider=provider_name)
-                elif action == "update":
-                    self._open_api_key_input(provider_name)
-                else:
-                    self._remove_provider_api_key(provider_name)
-
-            self._open_dialog(
-                PickerDialog(
-                    title=f"Configure {provider_name}",
-                    options=actions,
-                    on_select=_handle_keyless_action,
-                    on_cancel=lambda: self._open_connect_dialog(
-                        focus_provider=provider_name
                     ),
                     on_invalidate=self._invalidate,
                     footer_hint="↑/↓ move · Enter select · Esc back",

@@ -314,12 +314,12 @@ class OpenAICompatibleProvider:
         base_url = self._client.base_url
         path = "/models"
         if str(base_url).rstrip("/") == "https://opencode.ai/inference/openai/v1":
-            path = "https://opencode.ai/inference/v1/models"
+            path = "https://opencode.ai/zen/v1/models"
         response = await self._client.get(path)
         response.raise_for_status()
-        models = extract_model_ids(response.json())
-        if self._free_model_shaping:
-            return tuple(model for model in models if _is_free_model_id(model))
+        models = extract_model_ids(
+            response.json(), zen_free_only=self._free_model_shaping
+        )
         if base_url.host == "api.openai.com":
             return tuple(
                 model

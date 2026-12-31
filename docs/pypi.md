@@ -41,7 +41,7 @@ echo "Find all TODOs" | rath --output jsonl --permission-mode read_only
 
 ## Features
 
-- **Provider-agnostic streaming:** OpenAI, Anthropic, OpenRouter, OpenCode Zen (keyed & free), and local `llama.cpp` servers.
+- **Provider-agnostic streaming:** OpenAI, Anthropic, OpenRouter, OpenCode Zen with a Console API key, and local `llama.cpp` servers.
 - **Interactive TUI & headless CLI:** Full-screen monochrome terminal interface with inline diff/approval review, task checklist, and scriptable `text` / `jsonl` modes.
 - **Workspace-safe built-in tools:** `read_file`, `edit_file`, `write_file`, `list_dir`, `glob`, `grep`, `move_file`, `delete_file`, `shell`, `web_fetch`, `todo_write`, and `ask_user`, gated by `read_only`, `ask`, `workspace`, or `unrestricted` permission modes.
 - **Branching sessions & compaction:** Persistent workspace-scoped JSONL sessions (`--continue`, `/sessions`, `/tree`, `/branch`, `/switch`) with percentage-based context compaction.
@@ -56,7 +56,6 @@ echo "Find all TODOs" | rath --output jsonl --permission-mode read_only
 | Anthropic | `anthropic` | `/connect` or `ANTHROPIC_API_KEY` |
 | OpenRouter | `openrouter` | `/connect` or `OPENROUTER_API_KEY` |
 | OpenCode Zen | `opencode_zen` | `/connect` or `OPENCODE_ZEN_API_KEY` |
-| OpenCode Zen (Free) | `opencode_zen_free` | Keyless (ready out of the box) |
 | llama.cpp | `llama_cpp` | Local server via `/connect`, `/settings`, or `LLAMA_CPP_BASE_URL` (default `http://127.0.0.1:8000/v1`) |
 
 ## Essential TUI Commands

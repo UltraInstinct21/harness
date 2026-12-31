@@ -23,6 +23,7 @@ from rath_cli.provider.catalog import (
     lookup_in_models_dev_index,
     parse_context_window_from_error,
 )
+from rath_cli.provider.llama_cpp import LlamaCppProvider
 from rath_cli.provider.openai import OpenAICompatibleProvider
 from rath_cli.runtime import LocalRuntime
 from rath_cli.tools.registry import ToolRegistry
@@ -31,20 +32,27 @@ from rath_cli.types import ModelMetadata, ModelRequest, StreamEvent
 
 async def test_live_model_catalogs_use_provider_endpoints_and_filter_ids() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "localhost":
+            assert request.url.path == "/v1/models"
+            return httpx.Response(200, json={"data": [{"id": "local-alias"}]})
         if request.url.host == "api.anthropic.com":
             assert request.url.path == "/v1/models"
             assert request.headers["x-api-key"] == "test-key"
             assert request.headers["anthropic-version"]
             return httpx.Response(200, json={"data": [{"id": "claude-live"}]})
         if request.url.host == "opencode.ai":
-            assert request.url.path == "/inference/v1/models"
+            assert request.url.path == "/zen/v1/models"
+            zero_cost = {"text": {"input": {"price": 0}, "output": {"price": 0}}}
+            paid_cost = {"text": {"input": {"price": 0}, "output": {"price": 2}}}
             return httpx.Response(
                 200,
                 json={
                     "data": [
-                        {"id": "big-pickle", "type": "chat"},
-                        {"id": "chat-paid", "type": "chat"},
-                        {"id": "decision-free", "type": "decision"},
+                        {"id": "new-model", "type": "chat", "cost": zero_cost},
+                        {"id": "example-free", "type": "chat", "cost": zero_cost},
+                        {"id": "paid-free", "type": "chat", "cost": paid_cost},
+                        {"id": "unknown-free", "type": "chat"},
+                        {"id": "decision-free", "type": "decision", "cost": zero_cost},
                     ]
                 },
             )
@@ -62,6 +70,10 @@ async def test_live_model_catalogs_use_provider_endpoints_and_filter_ids() -> No
         )
 
     transport = httpx.MockTransport(handler)
+    async with LlamaCppProvider(
+        base_url="http://localhost:8080", transport=transport
+    ) as local:
+        assert await local.list_models() == ("local-alias",)
     async with AnthropicProvider("test-key", transport=transport) as anthropic:
         assert await anthropic.list_models() == ("claude-live",)
     async with OpenAICompatibleProvider(
@@ -74,7 +86,19 @@ async def test_live_model_catalogs_use_provider_endpoints_and_filter_ids() -> No
         free_model_shaping=True,
         transport=transport,
     ) as zen:
-        assert await zen.list_models() == ("big-pickle",)
+        assert await zen.list_models() == ("new-model", "example-free")
+    async with OpenAICompatibleProvider(
+        "test-console-key",
+        base_url="https://opencode.ai/inference/openai/v1",
+        provider_name="opencode_zen",
+        transport=transport,
+    ) as zen:
+        assert await zen.list_models() == (
+            "new-model",
+            "example-free",
+            "paid-free",
+            "unknown-free",
+        )
 
 
 @pytest.mark.parametrize(

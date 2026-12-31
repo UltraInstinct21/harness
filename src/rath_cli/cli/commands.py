@@ -62,13 +62,6 @@ PERMISSION_MODE_DESCRIPTIONS: dict[str, str] = {
 
 VALID_PERMISSION_MODES: frozenset[str] = frozenset(PERMISSION_MODE_DESCRIPTIONS.keys())
 
-DEFAULT_MODEL_SUGGESTIONS: tuple[str, ...] = (
-    "anthropic/claude-sonnet-4-20250514",
-    "openai/gpt-4o",
-    "openai/gpt-4o-mini",
-)
-
-
 @dataclass
 class SessionContext:
     """Mutable interactive session settings updated by slash commands."""
@@ -92,11 +85,7 @@ class SessionContext:
             self.recent_models.append(self.model_id)
 
     def model_candidates(self) -> list[str]:
-        candidates: list[str] = []
-        for item in (*self.recent_models, *DEFAULT_MODEL_SUGGESTIONS):
-            if item not in candidates:
-                candidates.append(item)
-        return candidates
+        return list(dict.fromkeys(self.recent_models))
 
     def skill_candidates(self) -> list[str]:
         if self.skills is None:
@@ -159,7 +148,7 @@ class SlashCommandCompleter(Completer):
             candidates = (
                 self._model_candidates()
                 if self._model_candidates is not None
-                else list(DEFAULT_MODEL_SUGGESTIONS)
+                else ()
             )
             lowered = arg.lower()
             for candidate in candidates:
@@ -230,7 +219,7 @@ class SlashAutoSuggest(AutoSuggest):
             candidates = (
                 self._model_candidates()
                 if self._model_candidates is not None
-                else list(DEFAULT_MODEL_SUGGESTIONS)
+                else ()
             )
             lowered = arg.lower()
             for candidate in candidates:

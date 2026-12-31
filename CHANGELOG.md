@@ -2,6 +2,17 @@
 
 All notable changes to **Rath** (`rath-cli`) are documented in this file.
 
+## [0.1.6] - 2026-12-31
+
+### Changed
+
+- **Provider-specific model browsing.** `/models` opens a provider chooser when multiple providers are available and loads only the selected provider's live catalog. Model selection and autocomplete no longer include hardcoded suggestions. The picker explains catalog failures and accepts a custom model ID.
+- **OpenCode Zen setup.** Onboarding and `/connect` offer Zen with a Console API key. The Zen catalog includes free entries, and the legacy Zen Free catalog identifies free chat models from live input and output prices.
+
+### Fixed
+
+- **llama.cpp model discovery.** A bare local server URL uses `/v1` as its API base.
+
 ## [0.1.5] - 2026-12-31
 
 ### Added

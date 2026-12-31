@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from typer.testing import CliRunner
 
@@ -242,6 +243,7 @@ def test_first_run_cli_launches_tui_without_model_or_key_and_uses_cwd_workspace(
     tui = captured[0]
     assert tui._is_model_configured() is False
     assert tui._initial_setup == "connect"
+    assert "opencode_zen_free" not in tui._ctx.available_providers
     assert tui._persist_model_selection is True
     assert tui._runtime.workspace_root == project_dir.resolve()
     assert tui._ctx.conversation is not None
@@ -316,6 +318,12 @@ async def test_first_run_tui_setup_connect_to_model_persists_and_anchors_workspa
         async def list_models(self) -> tuple[str, ...]:
             return ("live-chat-model", "live-alternate-model")
 
+    class RejectedCatalogProvider(ScriptedProvider):
+        async def list_models(self) -> tuple[str, ...]:
+            request = httpx.Request("GET", "https://api.openai.com/v1/models")
+            httpx.Response(401, request=request).raise_for_status()
+            return ()
+
     test_then_chat = CatalogProvider(
         [
             [TextDeltaEvent(text="OK"), MessageEndEvent(finish_reason="stop")],
@@ -327,9 +335,9 @@ async def test_first_run_tui_setup_connect_to_model_persists_and_anchors_workspa
     )
 
     def _factory_builder(prov_name: str, prov_key: str) -> Any:
-        def _make() -> CatalogProvider:
+        def _make() -> ScriptedProvider:
             if prov_key == "sk-wrong-key-5678":
-                return CatalogProvider(
+                return RejectedCatalogProvider(
                     [AuthenticationError(f"Invalid credential {prov_key}")]
                 )
             return test_then_chat
@@ -348,7 +356,6 @@ async def test_first_run_tui_setup_connect_to_model_persists_and_anchors_workspa
         conversation=conv,
         user_config_path=cfg_path,
         auth_store=auth_store,
-        provider_factories={"opencode_zen_free": lambda: ScriptedProvider([])},
         provider_factory_builder=_factory_builder,
     )
 
@@ -374,10 +381,12 @@ async def test_first_run_tui_setup_connect_to_model_persists_and_anchors_workspa
 
     assert isinstance(tui._active_dialog, PickerDialog)
     assert "Select Model" in tui._active_dialog.title
-    tui._active_dialog.filter_buffer.text = "live-alternate"
+    assert tui._active_dialog.selected_option is None
     assert tui._catalog_task is not None
     await tui._catalog_task
-    assert tui._active_dialog.filter_buffer.text == "live-alternate"
+    assert "check your credentials" in (tui._active_dialog.status or "")
+    assert tui._active_dialog.selected_option is None
+    tui._active_dialog.filter_buffer.text = "live-alternate-model"
     assert tui._active_dialog.selected_option is not None
     assert tui._active_dialog.selected_option.value == (
         "openai",
@@ -398,7 +407,11 @@ async def test_first_run_tui_setup_connect_to_model_persists_and_anchors_workspa
     assert tui._active_dialog.confirm()
     assert isinstance(tui._active_dialog, PickerDialog)
     assert tui._catalog_task is not None
+    tui._active_dialog.filter_buffer.text = "live-chat"
     await tui._catalog_task
+    assert tui._active_dialog.filter_buffer.text == "live-chat"
+    assert tui._active_dialog.selected_option is not None
+    assert tui._active_dialog.selected_option.value == ("openai", "live-chat-model")
     assert tui._active_dialog.confirm()
     for task in tuple(tui._bg_tasks):
         await task
@@ -428,14 +441,41 @@ async def test_first_run_tui_setup_connect_to_model_persists_and_anchors_workspa
     assert test_then_chat.requests[1].system is not None
     assert str(ws.resolve()) in test_then_chat.requests[1].system
 
-    # The slash command also reads the connected provider's catalog.
-    tui._provider_factories.pop("opencode_zen_free")
-    tui._ctx.available_providers = frozenset({"openai"})
+    # The slash command loads only the catalog of the selected provider.
+    catalog_requests: list[str] = []
+
+    class AnthropicCatalog(ScriptedProvider):
+        async def list_models(self) -> tuple[str, ...]:
+            catalog_requests.append("anthropic")
+            return ("anthropic-model",)
+
+    tui._provider_factories["anthropic"] = AnthropicCatalog
+    tui._ctx.available_providers |= {"anthropic"}
     tui._input_buffer.text = "/models"
     tui._submit_input()
     assert isinstance(tui._active_dialog, PickerDialog)
+    chooser = tui._active_dialog
+    assert chooser.title == "Select Provider"
+    assert tui._catalog_task is None
+    chooser.filter_buffer.text = "Anthropic"
+    assert chooser.confirm()
+    assert isinstance(tui._active_dialog, PickerDialog)
+    assert tui._active_dialog.title == "Select Model · Anthropic"
     assert tui._catalog_task is not None
     await tui._catalog_task
+    assert catalog_requests == ["anthropic"]
+    assert [
+        row.option.value for row in tui._active_dialog.visible_rows if row.option
+    ] == [("anthropic", "anthropic-model")]
+    tui._active_dialog.cancel()
+    assert tui._active_dialog is chooser
+    chooser.filter_buffer.text = "OpenAI"
+    assert chooser.confirm()
+    assert isinstance(tui._active_dialog, PickerDialog)
+    assert tui._active_dialog.title == "Select Model · OpenAI"
+    assert tui._catalog_task is not None
+    await tui._catalog_task
+    assert catalog_requests == ["anthropic"]
     tui._active_dialog.filter_buffer.text = "live-alternate"
     assert tui._active_dialog.selected_option is not None
     assert tui._active_dialog.selected_option.value == (
@@ -479,7 +519,8 @@ async def test_onboarding_local_server_persists_tested_url(
     assert not tui._user_config_path.exists()
     assert tui._catalog_task is not None
     await tui._catalog_task
-    assert "built-in suggestions" in (tui._active_dialog.status or "")
+    assert "catalog unsupported" in (tui._active_dialog.status or "")
+    assert tui._active_dialog.selected_option is None
     tui._active_dialog.filter_buffer.text = "local/custom"
     assert tui._active_dialog.confirm()
     for task in tuple(tui._bg_tasks):
@@ -493,38 +534,33 @@ async def test_onboarding_local_server_persists_tested_url(
     tui.close()
 
 
-def test_first_run_keyless_provider_opens_model_picker_without_asking_for_key(
+def test_zen_setup_offers_only_the_console_api_key(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    ws = tmp_path / "ws"
-    ws.mkdir()
-    cfg_path = tmp_path / "config.toml"
-    runtime = LocalRuntime(ws)
-    tools = register_builtin_tools(ToolRegistry(), runtime)
-    tui = HarnessTUI(
-        provider=None,
-        provider_name="",
-        model_id="",
-        initial_setup="connect",
-        persist_model_selection=True,
-        runtime=runtime,
-        tools=tools,
-        permission_mode="workspace",
-        user_config_path=cfg_path,
-        auth_store=AuthStore(tmp_path / "auth.json"),
-        provider_factories={"opencode_zen_free": lambda: ScriptedProvider([])},
-    )
-
-    tui._on_connect_provider_selected("opencode_zen_free")
+    monkeypatch.delenv("OPENCODE_ZEN_API_KEY", raising=False)
+    tui = _make_tui(tmp_path)
+    tui._open_connect_dialog()
     assert isinstance(tui._active_dialog, PickerDialog)
-    assert tui._active_dialog.confirm() is True  # "Select a model for opencode_zen_free"
+    tui._active_dialog.filter_buffer.text = "zen"
+    assert [
+        row.option.value for row in tui._active_dialog.visible_rows if row.option
+    ] == ["opencode_zen"]
 
+    tui._open_onboarding()
+    assert isinstance(tui._active_dialog, PickerDialog)
+    tui._active_dialog.filter_buffer.text = "zen"
+    assert [
+        row.option.value for row in tui._active_dialog.visible_rows if row.option
+    ] == ["opencode_zen"]
+    assert tui._active_dialog.confirm()
+    assert isinstance(tui._active_dialog, InputDialog)
+    assert tui._active_dialog.secret
+    assert not tui._active_dialog.confirm()
+    assert "Enter an API key" in tui._active_dialog.error_text
+    tui._active_dialog.input_buffer.text = "test-console-key"
+    assert tui._active_dialog.confirm()
     assert isinstance(tui._active_dialog, PickerDialog)
     assert "Select Model" in tui._active_dialog.title
-    assert tui._active_dialog.confirm() is True
-
-    assert tui._ctx.provider_name == "opencode_zen_free"
-    assert tui._ctx.model_id != ""
-    reloaded = load_config(user_config_path=cfg_path, env={}).config
-    assert reloaded.defaults.provider == "opencode_zen_free"
-    assert reloaded.defaults.model == tui._ctx.model_id
+    assert not tui._auth_store.load()
+    tui.close()
