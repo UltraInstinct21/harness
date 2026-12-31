@@ -103,6 +103,23 @@ def resolve_provider_and_model(
     if explicit_provider:
         provider_name = explicit_provider
         model_id = raw_model
+        # ``-m provider/model`` combined with an explicit/default provider
+        # must not keep the prefix as part of the model ID (config defaults
+        # inject a provider even when the user only passed -m). A whitelisted
+        # provider prefix wins over the injected default, mirroring the
+        # no-explicit-provider branch below.
+        if "/" in raw_model:
+            prefix, rest = raw_model.split("/", 1)
+            prefix_lower = prefix.strip().lower()
+            if rest.strip() and prefix_lower in (
+                explicit_provider,
+                "openrouter",
+                "llama_cpp",
+                "opencode_zen",
+                "opencode_zen_free",
+            ):
+                provider_name = prefix_lower
+                model_id = rest.strip()
     elif "/" in raw_model:
         prefix, rest = raw_model.split("/", 1)
         prefix_lower = prefix.strip().lower()
@@ -136,6 +153,14 @@ def resolve_provider_and_model(
         )
 
     api_key, _ = resolve_api_key(provider_name, env=env, auth_store=auth_store)
+    if (
+        not api_key
+        and provider_name == "opencode_zen"
+        and (model_id == "big-pickle" or model_id.lower().endswith("-free"))
+    ):
+        # No Zen key configured: a free-tier model needs none, so route it
+        # through the keyless free lane instead of failing on the paid one.
+        provider_name = "opencode_zen_free"
     if not api_key and provider_name not in _KEYLESS_PROVIDERS:
         raise ValueError(
             f"Environment variable {key_var} (or saved key via /connect) is required "

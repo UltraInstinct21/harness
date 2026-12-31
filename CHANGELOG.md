@@ -2,6 +2,19 @@
 
 All notable changes to **Rath** (`rath-cli`) are documented in this file.
 
+## [0.1.7] - 2026-12-31
+
+### Fixed
+
+- **OpenCode Zen free models under OpenCode 2.7.** The gateway now requires
+  the current CLI system prompt and tool set; updated Zen free-tier request
+  shaping (`provider/zen/prompt_v2.txt`, `tools.json`) to the 2.7.0 wording
+  and tools, with the session date substituted at request time.
+- **Provider-prefixed model IDs.** `-m provider/model` no longer keeps the
+  prefix as part of the model ID when a config-default provider is set, and
+  keyless free models requested via the paid Zen prefix route to the free
+  lane instead of failing on the missing API key.
+
 ## [0.1.6] - 2026-12-31
 
 ### Changed
