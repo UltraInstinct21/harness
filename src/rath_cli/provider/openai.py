@@ -17,6 +17,7 @@ from rath_cli.provider.base import (
 )
 from rath_cli.provider.catalog import (
     extract_context_window_from_models_payload,
+    extract_model_ids,
     fetch_models_dev_context_window,
 )
 from rath_cli.sse import iter_sse_events
@@ -307,6 +308,40 @@ class OpenAICompatibleProvider:
             provider=self.name,
             context_window=self._detected_context_windows.get(model),
         )
+
+    async def list_models(self) -> tuple[str, ...]:
+        """List models using the same endpoint and credentials as inference."""
+        base_url = self._client.base_url
+        path = "/models"
+        if str(base_url).rstrip("/") == "https://opencode.ai/inference/openai/v1":
+            path = "https://opencode.ai/inference/v1/models"
+        response = await self._client.get(path)
+        response.raise_for_status()
+        models = extract_model_ids(response.json())
+        if self._free_model_shaping:
+            return tuple(model for model in models if _is_free_model_id(model))
+        if base_url.host == "api.openai.com":
+            return tuple(
+                model
+                for model in models
+                if not model.startswith(
+                    (
+                        "text-embedding-",
+                        "text-moderation-",
+                        "omni-moderation-",
+                        "gpt-image-",
+                        "chatgpt-image-",
+                        "dall-e-",
+                        "whisper-",
+                        "tts-",
+                        "sora-",
+                    )
+                )
+                and not any(
+                    part in model for part in ("-realtime", "-transcribe", "-tts")
+                )
+            )
+        return models
 
     async def probe_context_window(
         self, model: str, *, timeout: float = 5.0

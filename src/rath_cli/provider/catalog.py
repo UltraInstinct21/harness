@@ -67,6 +67,31 @@ def parse_context_window_from_error(message: str) -> int | None:
     return None
 
 
+def extract_model_ids(payload: Any) -> tuple[str, ...]:
+    """Read model IDs from a provider catalog, excluding explicit non-chat types."""
+    entries = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(entries, list):
+        return ()
+    ids: dict[str, None] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        model_id = entry.get("id")
+        if not isinstance(model_id, str) or not model_id.strip():
+            continue
+        if entry.get("type") in (
+            "embedding",
+            "image",
+            "video",
+            "speech",
+            "transcription",
+            "decision",
+        ):
+            continue
+        ids[model_id.strip()] = None
+    return tuple(ids)
+
+
 def extract_context_window_from_models_payload(
     payload: Any,
     model: str | None = None,

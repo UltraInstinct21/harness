@@ -15,7 +15,7 @@ from rath_cli.provider.base import (
     ProviderUnavailableError,
     RateLimitError,
 )
-from rath_cli.provider.catalog import fetch_models_dev_context_window
+from rath_cli.provider.catalog import extract_model_ids, fetch_models_dev_context_window
 from rath_cli.sse import iter_sse_events
 from rath_cli.types import (
     MessageEndEvent,
@@ -433,6 +433,11 @@ class AnthropicProvider:
             provider=self.name,
             context_window=self._detected_context_windows.get(model),
         )
+
+    async def list_models(self) -> tuple[str, ...]:
+        response = await self._client.get("/v1/models", params={"limit": 1000})
+        response.raise_for_status()
+        return extract_model_ids(response.json())
 
     async def probe_context_window(
         self, model: str, *, timeout: float = 5.0

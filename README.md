@@ -30,7 +30,9 @@ cd rath-cli
 uv sync
 ```
 
-On first run, `rath` opens directly in the interactive TUI with no CLI flags or `.env` setup required: connect a provider via **`/connect`** (`Ctrl+X k`, saving masked keys privately with `0600` permissions to `~/.config/rath/auth.json`), pick a model via **`/model`** (`Ctrl+X m`, automatically saved as your default), and adjust any other settings via **`/settings`** (`Ctrl+X s`). Shell environment variables (`export OPENAI_API_KEY=...`) and `--env-file` are also supported.
+On first run, `rath` opens a setup wizard. Choose a provider, enter its API key or local server URL as needed, and select a model. Rath sends a short test prompt and saves the connection and default model when it succeeds. API keys are masked and stored privately in `~/.config/rath/auth.json`. Press Esc on the first screen to skip setup and run **`/connect`** to return.
+
+Use **`/models`** (`Ctrl+X m`) to browse live catalogs, filter by model ID, or enter a custom ID. Built-in suggestions are available when a catalog cannot be reached. Use **`/connect`** (`Ctrl+X k`) to manage credentials after setup. Shell environment variables such as `OPENAI_API_KEY` and `--env-file` are also supported.
 
 You can also pass a target workspace directory directly (`rath /path/to/project` or `rath --workspace PATH`), start with a read-only question, or pipe a prompt in headless JSONL mode:
 

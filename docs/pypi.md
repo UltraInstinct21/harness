@@ -25,10 +25,10 @@ cd /path/to/your/project
 rath
 ```
 
-On first run, `rath` opens straight into the TUI with no CLI flags or `.env` setup required:
+On first run without a configured provider, `rath` opens a setup wizard. Choose a provider, enter the requested connection details, and select a model. Rath sends a short test prompt and saves your settings after the test passes. Press Esc on the first screen to skip setup, or run `/connect` to return to it.
 
-- **`/connect`** (`Ctrl+X k`) — add masked provider API keys (stored privately with `0600` permissions in `~/.config/rath/auth.json`) or pick a keyless/local provider.
-- **`/model`** (`Ctrl+X m`) — choose your model (automatically saved as your default in `~/.config/rath/config.toml`).
+- **`/connect`** (`Ctrl+X k`) — manage provider API keys (stored privately with `0600` permissions in `~/.config/rath/auth.json`).
+- **`/models`** (`Ctrl+X m`) — browse live provider models, filter by ID, or enter a custom ID.
 - **`/settings`** (`Ctrl+X s`) — configure permission modes, compaction, budgets, retries, and `llama_cpp` base URL.
 
 You can also target a directory explicitly or run headless prompts for scripting and CI:
@@ -64,7 +64,7 @@ echo "Find all TODOs" | rath --output jsonl --permission-mode read_only
 | Command | Shortcut | Action |
 | --- | --- | --- |
 | `/connect` | `Ctrl+X k` | Add or manage provider API keys and `llama_cpp` URL |
-| `/model` | `Ctrl+X m` | Switch active provider and model |
+| `/models` | `Ctrl+X m` | Browse live catalogs and switch the active model |
 | `/settings` | `Ctrl+X s` | Edit and save defaults to `~/.config/rath/config.toml` |
 | `/permissions` | — | Switch permission mode (`read_only`, `ask`, `workspace`, `unrestricted`) |
 | `/sessions` | `Ctrl+X l` | Browse, resume, or start workspace sessions |

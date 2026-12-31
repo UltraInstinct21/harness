@@ -810,7 +810,7 @@ def cli(
     provider_endpoints = dict(cfg.providers)
 
     def _build_provider_factory(
-        prov_name: str, prov_key: str
+        prov_name: str, prov_key: str, endpoint: ProviderEndpointConfig | None = None
     ) -> partial[Any]:
         return partial(
             registry.create,
@@ -819,7 +819,7 @@ def cli(
                 prov_key,
                 os.environ,
                 timeout=request_timeout,
-                endpoint=provider_endpoints.get(prov_name),
+                endpoint=endpoint or provider_endpoints.get(prov_name),
                 default_timeout=cfg.defaults.request_timeout,
             ),
         )
@@ -832,6 +832,7 @@ def cli(
     tui = HarnessTUI(
         provider_factories=factories,
         provider_factory_builder=_build_provider_factory,
+        setup_endpoint_factory_builder=_build_provider_factory,
         provider_endpoints=provider_endpoints,
         user_config_path=user_config_path,
         auth_store=auth_store,

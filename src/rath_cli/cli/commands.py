@@ -23,6 +23,7 @@ from rath_cli.tools import ToolRegistry
 COMMAND_DESCRIPTIONS: dict[str, str] = {
     "/help": "Show commands and keybindings",
     "/model": "Show or switch the active model",
+    "/models": "Browse live provider models",
     "/settings": "Open interactive settings window (saved to config.toml)",
     "/connect": "Securely add or remove provider API keys",
     "/new": "Start a fresh conversation",

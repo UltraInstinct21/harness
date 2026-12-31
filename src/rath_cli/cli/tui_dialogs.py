@@ -128,14 +128,16 @@ class _PickerListControl(UIControl):
     def create_content(self, width: int, height: int) -> UIContent:
         rows = self._dialog.visible_rows
         selected_row = self._dialog.selected_row_index
-        rendered: list[StyleAndTextTuples] = []
         inner_width = max(20, width)
 
-        for idx, row in enumerate(rows):
+        def render_line(idx: int) -> StyleAndTextTuples:
+            if not 0 <= idx < len(rows):
+                return []
+            row = rows[idx]
             if row.kind == "header":
-                rendered.append([("class:dialog.group", f" {row.text}")])
+                return [("class:dialog.group", f" {row.text}")]
             elif row.kind == "empty":
-                rendered.append([("class:dialog.muted", f" {row.text}")])
+                return [("class:dialog.muted", f" {row.text}")]
             elif row.option is not None:
                 opt = row.option
                 is_sel = idx == selected_row
@@ -158,20 +160,19 @@ class _PickerListControl(UIControl):
                     if len(label) > max_label:
                         label = label[: max_label - 1] + "…"
                     gap = max(2, inner_width - len(prefix) - len(label) - len(meta) - 1)
-                    rendered.append(
-                        [
-                            (style, f"{prefix}{label}{' ' * gap}"),
-                            (meta_style, f"{meta} "),
-                        ]
-                    )
+                    return [
+                        (style, f"{prefix}{label}{' ' * gap}"),
+                        (meta_style, f"{meta} "),
+                    ]
                 else:
                     pad = max(1, inner_width - len(prefix) - len(label))
-                    rendered.append([(style, f"{prefix}{label}{' ' * pad}")])
+                    return [(style, f"{prefix}{label}{' ' * pad}")]
+            return []
 
-        cursor_y = max(0, min(selected_row, max(0, len(rendered) - 1)))
+        cursor_y = max(0, min(selected_row, len(rows) - 1))
         return UIContent(
-            get_line=lambda i: rendered[i] if 0 <= i < len(rendered) else [],
-            line_count=max(1, len(rendered)),
+            get_line=render_line,
+            line_count=max(1, len(rows)),
             cursor_position=Point(x=0, y=cursor_y),
             show_cursor=False,
         )
@@ -208,9 +209,11 @@ class PickerDialog:
         custom_option_builder: Callable[[str], PickerOption | None] | None = None,
         max_visible_rows: int = 14,
         initial_value: Any = None,
+        status: str | None = None,
     ) -> None:
         self.title = title
         self.footer_hint = footer_hint
+        self.status = status
         self._all_options: list[PickerOption] = list(options)
         self._on_select = on_select
         self._on_cancel = on_cancel
@@ -267,6 +270,25 @@ class PickerDialog:
                 divider,
                 self.list_window,
                 divider,
+                *(
+                    [
+                        Window(
+                            content=FormattedTextControl(
+                                lambda: [
+                                    (
+                                        "class:dialog.muted",
+                                        f" {sanitize_terminal_text(self.status or '')}",
+                                    )
+                                ]
+                            ),
+                            height=Dimension(min=1, max=3),
+                            wrap_lines=True,
+                            style="class:dialog.body",
+                        )
+                    ]
+                    if self.status is not None
+                    else []
+                ),
                 footer,
             ],
             width=Dimension(min=56, preferred=74, max=96),
@@ -276,6 +298,18 @@ class PickerDialog:
 
     def _on_filter_changed(self, _buf: Buffer) -> None:
         self._rebuild_rows(prefer_active=False)
+        self._on_invalidate()
+
+    def replace_options(self, options: Sequence[PickerOption]) -> None:
+        """Refresh results without discarding the user's filter or selection."""
+        selected = self.selected_option
+        self._initial_value = (
+            selected.value
+            if selected is not None and selected in self._all_options
+            else None
+        )
+        self._all_options = list(options)
+        self._rebuild_rows(prefer_active=True)
         self._on_invalidate()
 
     def _selectable_indices(self) -> list[int]:
@@ -729,6 +763,7 @@ def build_model_picker_options(
     recent_models: Sequence[str],
     preferred_provider: str | None = None,
     all_providers: Sequence[str] = tuple(PROVIDER_MODEL_PRESETS.keys()),
+    live_models: Mapping[str, Sequence[str]] | None = None,
 ) -> list[PickerOption]:
     """Build grouped ``(provider, model_id)`` options for the model/provider modal."""
     configured = {p for p in available_providers if p}
@@ -767,9 +802,8 @@ def build_model_picker_options(
             for item in recent_models:
                 if item not in candidates:
                     candidates.append(item)
-        for preset in PROVIDER_MODEL_PRESETS.get(provider, ()):
-            if preset not in candidates:
-                candidates.append(preset)
+        discovered = (live_models or {}).get(provider, ())
+        candidates.extend(discovered or PROVIDER_MODEL_PRESETS.get(provider, ()))
 
         for model_id in candidates:
             key = (provider, model_id)

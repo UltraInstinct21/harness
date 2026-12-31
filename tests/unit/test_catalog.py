@@ -29,6 +29,54 @@ from rath_cli.tools.registry import ToolRegistry
 from rath_cli.types import ModelMetadata, ModelRequest, StreamEvent
 
 
+async def test_live_model_catalogs_use_provider_endpoints_and_filter_ids() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.anthropic.com":
+            assert request.url.path == "/v1/models"
+            assert request.headers["x-api-key"] == "test-key"
+            assert request.headers["anthropic-version"]
+            return httpx.Response(200, json={"data": [{"id": "claude-live"}]})
+        if request.url.host == "opencode.ai":
+            assert request.url.path == "/inference/v1/models"
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"id": "big-pickle", "type": "chat"},
+                        {"id": "chat-paid", "type": "chat"},
+                        {"id": "decision-free", "type": "decision"},
+                    ]
+                },
+            )
+        assert request.url.path == "/custom/v1/models"
+        assert request.headers["authorization"] == "Bearer test-key"
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"id": "org/live-chat"},
+                    {"id": "org/live-chat"},
+                    {"id": None},
+                ]
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    async with AnthropicProvider("test-key", transport=transport) as anthropic:
+        assert await anthropic.list_models() == ("claude-live",)
+    async with OpenAICompatibleProvider(
+        "test-key", base_url="https://provider.example/custom/v1", transport=transport
+    ) as custom:
+        assert await custom.list_models() == ("org/live-chat",)
+    async with OpenAICompatibleProvider(
+        "",
+        base_url="https://opencode.ai/inference/openai/v1",
+        free_model_shaping=True,
+        transport=transport,
+    ) as zen:
+        assert await zen.list_models() == ("big-pickle",)
+
+
 @pytest.mark.parametrize(
     ("payload", "model", "expected"),
     [
