@@ -130,7 +130,7 @@ def test_model_picker_filters_groups_and_custom_entry() -> None:
         current_provider="openrouter",
         current_model="anthropic/claude-sonnet-4",
         available_providers={"openrouter", "openai"},
-        recent_models=["anthropic/claude-sonnet-4"],
+        live_models={"openai": ("provider-model-2026", "provider-model-2026")},
     )
     chosen: list[object] = []
     dialog = PickerDialog(
@@ -151,11 +151,12 @@ def test_model_picker_filters_groups_and_custom_entry() -> None:
     assert dialog.selected_option.value == ("openrouter", "anthropic/claude-sonnet-4")
 
     # Filtering to an OpenAI model selects it and skips disabled providers.
-    dialog.filter_buffer.text = "o3-mini"
+    dialog.filter_buffer.text = "provider-model"
     assert dialog.selected_option is not None
-    assert dialog.selected_option.value == ("openai", "o3-mini")
+    assert dialog.selected_option.value == ("openai", "provider-model-2026")
     assert dialog.confirm() is True
-    assert chosen == [("openai", "o3-mini")]
+    assert chosen == [("openai", "provider-model-2026")]
+    assert len(options) == 2
 
     # Typing a brand-new custom provider/model offers a selectable custom option.
     dialog.filter_buffer.text = "openai/o4-mini-custom"
@@ -262,6 +263,9 @@ def test_tui_model_and_session_modals_tok_per_sec_copy_and_tool_click(
         # Bare /model opens model/provider modal and switches both provider & model
         tui._input_buffer.text = "/model"
         tui._submit_input()
+        assert tui._active_dialog is not None
+        tui._active_dialog.filter_buffer.text = "OpenAI"
+        assert tui._active_dialog.confirm() is True
         assert tui._active_dialog is not None
         tui._active_dialog.filter_buffer.text = "o3-mini"
         assert tui._active_dialog.confirm() is True

@@ -138,6 +138,9 @@ class LlamaCppProvider(OpenAICompatibleProvider):
         extra_headers: dict[str, str] | None = None,
         **kwargs: Any,
     ) -> None:
+        url = httpx.URL(base_url)
+        if url.path in ("", "/"):
+            base_url = str(url.copy_with(path="/v1"))
         headers = dict(extra_headers or {})
         if _is_ngrok_url(base_url):
             headers.setdefault("ngrok-skip-browser-warning", "1")

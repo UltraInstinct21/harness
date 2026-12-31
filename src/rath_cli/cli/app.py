@@ -243,10 +243,7 @@ def cli(
         str | None,
         typer.Option(
             "--provider",
-            help=(
-                "Explicit provider name (openrouter, llama_cpp, opencode_zen, "
-                "opencode_zen_free, openai, anthropic)."
-            ),
+            help="Provider name (openrouter, llama_cpp, opencode_zen, openai, anthropic).",
         ),
     ] = None,
     workspace: Annotated[
@@ -826,6 +823,8 @@ def cli(
 
     factories = {}
     for name in _API_KEY_ENV:
+        if name == "opencode_zen_free" and name != provider_name:
+            continue
         key, _ = resolve_api_key(name, env=os.environ, auth_store=auth_store)
         if key or name in _KEYLESS_PROVIDERS:
             factories[name] = _build_provider_factory(name, key)

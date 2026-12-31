@@ -32,7 +32,7 @@ uv sync
 
 On first run, `rath` opens a setup wizard. Choose a provider, enter its API key or local server URL as needed, and select a model. Rath sends a short test prompt and saves the connection and default model when it succeeds. API keys are masked and stored privately in `~/.config/rath/auth.json`. Press Esc on the first screen to skip setup and run **`/connect`** to return.
 
-Use **`/models`** (`Ctrl+X m`) to browse live catalogs, filter by model ID, or enter a custom ID. Built-in suggestions are available when a catalog cannot be reached. Use **`/connect`** (`Ctrl+X k`) to manage credentials after setup. Shell environment variables such as `OPENAI_API_KEY` and `--env-file` are also supported.
+Use **`/models`** (`Ctrl+X m`) to browse a provider’s live catalog. If multiple providers are available, choose one first and press Esc from its catalog to go back. Type to filter or enter a custom model ID. If a catalog is unavailable, the picker shows the reason and accepts a model ID directly. Use **`/connect`** (`Ctrl+X k`) to manage credentials after setup. Shell environment variables such as `OPENAI_API_KEY` and `--env-file` are also supported.
 
 You can also pass a target workspace directory directly (`rath /path/to/project` or `rath --workspace PATH`), start with a read-only question, or pipe a prompt in headless JSONL mode:
 

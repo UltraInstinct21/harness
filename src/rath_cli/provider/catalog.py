@@ -67,11 +67,25 @@ def parse_context_window_from_error(message: str) -> int | None:
     return None
 
 
-def extract_model_ids(payload: Any) -> tuple[str, ...]:
-    """Read model IDs from a provider catalog, excluding explicit non-chat types."""
+def _has_zero_text_cost(entry: Mapping[str, Any]) -> bool:
+    """Check the input and output prices in OpenCode's catalog entry."""
+    cost = entry.get("cost")
+    text_cost = cost.get("text") if isinstance(cost, dict) else None
+    if not isinstance(text_cost, dict):
+        return False
+    for direction in ("input", "output"):
+        rate = text_cost.get(direction)
+        price = rate.get("price") if isinstance(rate, dict) else None
+        if isinstance(price, bool) or price != 0:
+            return False
+    return True
+
+
+def extract_model_ids(payload: Any, *, zen_free_only: bool = False) -> tuple[str, ...]:
+    """Read chat model IDs, optionally requiring explicit zero pricing from Zen."""
     entries = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(entries, list):
-        return ()
+        raise TypeError("Expected a model catalog with a data array")
     ids: dict[str, None] = {}
     for entry in entries:
         if not isinstance(entry, dict):
@@ -87,6 +101,13 @@ def extract_model_ids(payload: Any) -> tuple[str, ...]:
             "transcription",
             "decision",
         ):
+            continue
+        architecture = entry.get("architecture")
+        if isinstance(architecture, dict):
+            output = architecture.get("output_modalities")
+            if isinstance(output, list) and output and "text" not in output:
+                continue
+        if zen_free_only and not _has_zero_text_cost(entry):
             continue
         ids[model_id.strip()] = None
     return tuple(ids)

@@ -26,7 +26,6 @@ from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 from prompt_toolkit.widgets import Frame
 
 from rath_cli.auth import (
-    KEYLESS_PROVIDERS,
     PROVIDER_API_KEY_ENV,
     AuthStore,
     mask_secret,
@@ -35,53 +34,9 @@ from rath_cli.auth import (
 from rath_cli.cli.theme import sanitize_terminal_text
 from rath_cli.config import McpServerConfig
 from rath_cli.mcp import McpServerInfo
+from rath_cli.provider.llama_cpp import DEFAULT_LLAMA_CPP_BASE_URL
 from rath_cli.session import MessageEntry, SessionError, SessionStore
 from rath_cli.skills import SkillMetadata, SkillRegistry
-
-# Curated defaults per provider so the model picker is immediately useful even offline.
-PROVIDER_MODEL_PRESETS: dict[str, tuple[str, ...]] = {
-    "openrouter": (
-        "anthropic/claude-sonnet-4",
-        "anthropic/claude-opus-4",
-        "openai/gpt-4o",
-        "openai/gpt-4o-mini",
-        "google/gemini-2.5-pro",
-        "deepseek/deepseek-r1",
-    ),
-    "anthropic": (
-        "claude-sonnet-4-20250514",
-        "claude-opus-4-20250514",
-        "claude-3-7-sonnet-20250219",
-        "claude-3-5-haiku-20241022",
-    ),
-    "openai": (
-        "gpt-4o",
-        "gpt-4o-mini",
-        "o3-mini",
-        "o1",
-    ),
-    "opencode_zen": (
-        "claude-sonnet-4",
-        "gpt-4o",
-        "big-pickle",
-    ),
-    "opencode_zen_free": (
-        "big-pickle",
-        "kimi-k2.5-free",
-        "glm-4.7-free",
-        "minimax-m2.1-free",
-    ),
-    "llama_cpp": ("local-model",),
-}
-
-PROVIDER_ENV_HINT: dict[str, str] = {
-    "openrouter": "OPENROUTER_API_KEY",
-    "anthropic": "ANTHROPIC_API_KEY",
-    "openai": "OPENAI_API_KEY",
-    "opencode_zen": "OPENCODE_ZEN_API_KEY",
-    "opencode_zen_free": "keyless",
-    "llama_cpp": "local",
-}
 
 NEW_SESSION_SENTINEL = "__new_session__"
 MCP_ADD_SENTINEL = "__mcp_add__"
@@ -701,7 +656,6 @@ def build_connect_provider_options(
     """Build grouped provider credential status options for ``/connect``."""
     saved = auth_store.load()
     keyed = ("openrouter", "anthropic", "openai", "opencode_zen")
-    keyless = ("llama_cpp", "opencode_zen_free")
 
     options: list[PickerOption] = []
     for name in keyed:
@@ -726,32 +680,23 @@ def build_connect_provider_options(
             )
         )
 
-    for name in keyless:
-        has_saved = name in saved
-        if name == "llama_cpp":
-            effective_url = (
-                env.get("LLAMA_CPP_BASE_URL", "").strip()
-                or (llama_cpp_base_url or "").strip()
-            )
-            url_part = effective_url or "default (127.0.0.1:8080)"
-            key_part = f" · key ({mask_secret(saved[name])})" if has_saved else ""
-            meta = f"{url_part}{key_part}"
-        else:
-            meta = (
-                f"saved ({mask_secret(saved[name])})"
-                if has_saved
-                else ("keyless" if name in KEYLESS_PROVIDERS else "local")
-            )
-        options.append(
-            PickerOption(
-                value=name,
-                label=name,
-                group="Local / Keyless Providers",
-                meta=meta,
-                active=True,
-                search_text=f"{name} local keyless base url",
-            )
+    local_url = (
+        env.get("LLAMA_CPP_BASE_URL", "").strip()
+        or (llama_cpp_base_url or "").strip()
+        or DEFAULT_LLAMA_CPP_BASE_URL
+    )
+    local_key = saved.get("llama_cpp")
+    key_hint = f" · key ({mask_secret(local_key)})" if local_key else ""
+    options.append(
+        PickerOption(
+            value="llama_cpp",
+            label="llama_cpp",
+            group="Local Provider",
+            meta=f"{local_url}{key_hint}",
+            active=True,
+            search_text="llama_cpp local keyless base url",
         )
+    )
     return options
 
 
@@ -760,70 +705,29 @@ def build_model_picker_options(
     current_provider: str,
     current_model: str,
     available_providers: Iterable[str],
-    recent_models: Sequence[str],
-    preferred_provider: str | None = None,
-    all_providers: Sequence[str] = tuple(PROVIDER_MODEL_PRESETS.keys()),
-    live_models: Mapping[str, Sequence[str]] | None = None,
+    live_models: Mapping[str, Sequence[str]],
 ) -> list[PickerOption]:
-    """Build grouped ``(provider, model_id)`` options for the model/provider modal."""
-    configured = {p for p in available_providers if p}
+    """List discovered models and keep the currently configured model selectable."""
+    available = set(available_providers)
     if current_provider:
-        configured.add(current_provider)
-
-    # Order: preferred/active provider first, then other configured providers, then unconfigured.
-    ordered_providers: list[str] = []
-    for name in [
-        *([preferred_provider] if preferred_provider else []),
-        *([current_provider] if current_provider else []),
-        *sorted(configured),
-        *all_providers,
-    ]:
-        if name and name not in ordered_providers:
-            ordered_providers.append(name)
+        available.add(current_provider)
+    ordered_providers = dict.fromkeys((current_provider, *sorted(available)))
 
     options: list[PickerOption] = []
-    seen: set[tuple[str, str]] = set()
-
     for provider in ordered_providers:
-        is_configured = provider in configured
-        env_hint = PROVIDER_ENV_HINT.get(provider, "")
-        group_label = (
-            provider
-            if is_configured
-            else f"{provider} (set {env_hint})"
-            if env_hint
-            else f"{provider} (unavailable)"
-        )
-
-        candidates: list[str] = []
-        if provider == current_provider and current_model:
-            candidates.append(current_model)
-        if provider == current_provider:
-            for item in recent_models:
-                if item not in candidates:
-                    candidates.append(item)
-        discovered = (live_models or {}).get(provider, ())
-        candidates.extend(discovered or PROVIDER_MODEL_PRESETS.get(provider, ()))
-
-        for model_id in candidates:
-            key = (provider, model_id)
-            if key in seen:
-                continue
-            seen.add(key)
-            is_active = provider == current_provider and model_id == current_model
-            meta = (
-                "active"
-                if is_active
-                else ("unconfigured" if not is_configured else provider)
-            )
+        if not provider or provider not in available:
+            continue
+        active_model = current_model if provider == current_provider else ""
+        candidates = dict.fromkeys((active_model, *live_models.get(provider, ())))
+        for model_id in filter(None, candidates):
+            is_active = model_id == active_model
             options.append(
                 PickerOption(
-                    value=key,
+                    value=(provider, model_id),
                     label=model_id,
-                    group=group_label,
-                    meta=meta,
+                    group=provider if len(available) > 1 else "",
+                    meta="active" if is_active else "",
                     active=is_active,
-                    disabled=not is_configured,
                     search_text=f"{provider}/{model_id}",
                 )
             )
