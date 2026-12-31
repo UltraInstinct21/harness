@@ -220,7 +220,7 @@ if [[ "$DRY_RUN" != "true" && "$PROVIDER_NAME" == "llama_cpp" && -z "${LLAMA_CPP
   exit 1
 fi
 
-WHEEL_FILE="$REPO_ROOT/dist/rath_cli-0.1.4-py3-none-any.whl"
+WHEEL_FILE="$REPO_ROOT/dist/rath_cli-0.1.5-py3-none-any.whl"
 # Build a fresh wheel of the local rath-cli repo for fast (~10s) container installs
 if [[ "$AGENT" == "rath" && "$DRY_RUN" != "true" ]]; then
   echo "Building local rath-cli wheel for fast container installs..."

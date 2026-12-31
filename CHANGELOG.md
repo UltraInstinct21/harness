@@ -2,6 +2,13 @@
 
 All notable changes to **Rath** (`rath-cli`) are documented in this file.
 
+## [0.1.5] - 2026-12-31
+
+### Added
+
+- **First-run provider setup.** Rath guides new users through provider selection, credentials or a local server URL, and a test prompt. A successful test saves the connection and default model. Setup can be skipped and reopened with `/connect`.
+- **Live catalogs in `/models`.** The picker loads available models in the background and supports filtering and custom model IDs. Built-in suggestions remain available when a catalog cannot be reached.
+
 ## [0.1.4] - 2026-12-29
 
 ### Added

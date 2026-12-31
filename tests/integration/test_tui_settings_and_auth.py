@@ -17,7 +17,8 @@ from rath_cli.cli.app import app, resolve_provider_and_model
 from rath_cli.cli.sessions import Conversation
 from rath_cli.cli.tui import HarnessTUI
 from rath_cli.cli.tui_dialogs import InputDialog, PickerDialog
-from rath_cli.config import load_config
+from rath_cli.config import ProviderEndpointConfig, load_config
+from rath_cli.provider.base import AuthenticationError
 from rath_cli.runtime import LocalRuntime
 from rath_cli.session import JsonlSessionStore
 from rath_cli.tools import ToolRegistry, register_builtin_tools
@@ -310,13 +311,28 @@ async def test_first_run_tui_setup_connect_to_model_persists_and_anchors_workspa
     tools = register_builtin_tools(ToolRegistry(), runtime)
     store = JsonlSessionStore.for_workspace(ws, base_dir=tmp_path / "sessions")
     conv = Conversation(store, ws)
-    created_provider = ScriptedProvider(
-        [[TextDeltaEvent(text="workspace checked"), MessageEndEvent(finish_reason="stop")]]
+
+    class CatalogProvider(ScriptedProvider):
+        async def list_models(self) -> tuple[str, ...]:
+            return ("live-chat-model", "live-alternate-model")
+
+    test_then_chat = CatalogProvider(
+        [
+            [TextDeltaEvent(text="OK"), MessageEndEvent(finish_reason="stop")],
+            [
+                TextDeltaEvent(text="workspace checked"),
+                MessageEndEvent(finish_reason="stop"),
+            ],
+        ]
     )
 
     def _factory_builder(prov_name: str, prov_key: str) -> Any:
-        def _make() -> ScriptedProvider:
-            return created_provider
+        def _make() -> CatalogProvider:
+            if prov_key == "sk-wrong-key-5678":
+                return CatalogProvider(
+                    [AuthenticationError(f"Invalid credential {prov_key}")]
+                )
+            return test_then_chat
 
         return _make
 
@@ -348,26 +364,56 @@ async def test_first_run_tui_setup_connect_to_model_persists_and_anchors_workspa
     assert isinstance(tui._active_dialog, PickerDialog)
     assert "Connect" in tui._active_dialog.title
 
-    # Connect OpenAI with masked key -> automatically transitions to Model Picker
-    tui._on_connect_provider_selected("openai")
+    # Choose OpenAI and enter a masked key. No credentials are written before the test.
+    tui._active_dialog.filter_buffer.text = "OpenAI"
+    assert tui._active_dialog.confirm()
     assert isinstance(tui._active_dialog, InputDialog)
     assert tui._active_dialog.secret is True
-    tui._active_dialog.input_buffer.text = "sk-first-run-openai-5678"
-    assert tui._active_dialog.confirm() is True
+    tui._active_dialog.input_buffer.text = "sk-wrong-key-5678"
+    assert tui._active_dialog.confirm()
 
     assert isinstance(tui._active_dialog, PickerDialog)
     assert "Select Model" in tui._active_dialog.title
-    tui._active_dialog.filter_buffer.text = "gpt-4o"
-    assert tui._active_dialog.confirm() is True
+    tui._active_dialog.filter_buffer.text = "live-alternate"
+    assert tui._catalog_task is not None
+    await tui._catalog_task
+    assert tui._active_dialog.filter_buffer.text == "live-alternate"
+    assert tui._active_dialog.selected_option is not None
+    assert tui._active_dialog.selected_option.value == (
+        "openai",
+        "live-alternate-model",
+    )
+    assert tui._active_dialog.confirm()
+    for task in tuple(tui._bg_tasks):
+        await task
+    assert isinstance(tui._active_dialog, PickerDialog)
+    assert tui._active_dialog.status == "Test failed. Invalid credential [redacted]"
+    assert auth_store.load() == {}
+    assert not cfg_path.exists()
+    assert not tui._ctx.state.messages
+
+    tui._active_dialog.cancel()
+    assert isinstance(tui._active_dialog, InputDialog)
+    tui._active_dialog.input_buffer.text = "sk-first-run-openai-5678"
+    assert tui._active_dialog.confirm()
+    assert isinstance(tui._active_dialog, PickerDialog)
+    assert tui._catalog_task is not None
+    await tui._catalog_task
+    assert tui._active_dialog.confirm()
+    for task in tuple(tui._bg_tasks):
+        await task
 
     assert tui._is_model_configured() is True
     assert tui._ctx.provider_name == "openai"
-    assert tui._ctx.model_id == "gpt-4o"
+    assert tui._ctx.model_id == "live-chat-model"
+    assert auth_store.get("openai") == "sk-first-run-openai-5678"
+    assert not tui._ctx.state.messages
+    assert test_then_chat.requests[0].messages[0].text == "Reply with OK."
 
     # Saved automatically as defaults in user config.toml
     reloaded = load_config(user_config_path=cfg_path, env={}).config
     assert reloaded.defaults.provider == "openai"
-    assert reloaded.defaults.model == "gpt-4o"
+    assert reloaded.defaults.model == "live-chat-model"
 
     # Agent system prompt anchors this session to the active workspace directory
     effective_system = tui._config().system
@@ -377,11 +423,74 @@ async def test_first_run_tui_setup_connect_to_model_persists_and_anchors_workspa
 
     # Running a turn now works immediately with the newly connected provider
     await tui._run_agent_turn("list workspace files")
-    assert len(created_provider.requests) == 1
-    assert created_provider.requests[0].model == "gpt-4o"
-    assert created_provider.requests[0].system is not None
-    assert str(ws.resolve()) in created_provider.requests[0].system
+    assert len(test_then_chat.requests) == 2
+    assert test_then_chat.requests[1].model == "live-chat-model"
+    assert test_then_chat.requests[1].system is not None
+    assert str(ws.resolve()) in test_then_chat.requests[1].system
+
+    # The slash command also reads the connected provider's catalog.
+    tui._provider_factories.pop("opencode_zen_free")
+    tui._ctx.available_providers = frozenset({"openai"})
+    tui._input_buffer.text = "/models"
+    tui._submit_input()
+    assert isinstance(tui._active_dialog, PickerDialog)
+    assert tui._catalog_task is not None
+    await tui._catalog_task
+    tui._active_dialog.filter_buffer.text = "live-alternate"
+    assert tui._active_dialog.selected_option is not None
+    assert tui._active_dialog.selected_option.value == (
+        "openai",
+        "live-alternate-model",
+    )
     await tui._stack.aclose()
+    tui.close()
+
+
+async def test_onboarding_local_server_persists_tested_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("LLAMA_CPP_BASE_URL", raising=False)
+    monkeypatch.delenv("LLAMA_CPP_API_KEY", raising=False)
+    tui = _make_tui(tmp_path)
+    endpoint_url = "http://127.0.0.1:9999/v1"
+    provider = ScriptedProvider(
+        [[TextDeltaEvent(text="OK"), MessageEndEvent(finish_reason="stop")]]
+    )
+
+    def build(name: str, key: str, endpoint: ProviderEndpointConfig) -> Any:
+        assert name == "llama_cpp"
+        assert key == ""
+        assert endpoint.base_url == endpoint_url
+        return lambda: provider
+
+    tui._setup_endpoint_factory_builder = build
+    tui._open_onboarding()
+    assert isinstance(tui._active_dialog, PickerDialog)
+    tui._active_dialog.filter_buffer.text = "llama.cpp"
+    assert tui._active_dialog.confirm()
+    assert isinstance(tui._active_dialog, InputDialog)
+    tui._active_dialog.input_buffer.text = "http://"
+    assert not tui._active_dialog.confirm()
+    tui._active_dialog.input_buffer.text = endpoint_url
+    assert tui._active_dialog.confirm()
+    assert isinstance(tui._active_dialog, InputDialog)
+    assert tui._active_dialog.confirm()  # Local server accepts anonymous requests.
+    assert isinstance(tui._active_dialog, PickerDialog)
+    assert not tui._user_config_path.exists()
+    assert tui._catalog_task is not None
+    await tui._catalog_task
+    assert "built-in suggestions" in (tui._active_dialog.status or "")
+    tui._active_dialog.filter_buffer.text = "local/custom"
+    assert tui._active_dialog.confirm()
+    for task in tuple(tui._bg_tasks):
+        await task
+    config = load_config(user_config_path=tui._user_config_path, env={}).config
+    assert config.providers["llama_cpp"].base_url == endpoint_url
+    assert config.defaults.model == "local/custom"
+    assert tui._auth_store.load() == {}
+    assert tui._ctx.provider_name == "llama_cpp"
+    await tui._stack.aclose()
+    tui.close()
 
 
 def test_first_run_keyless_provider_opens_model_picker_without_asking_for_key(

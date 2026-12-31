@@ -13,6 +13,7 @@ from contextlib import AsyncExitStack, aclosing
 from pathlib import Path
 from typing import Any, Literal, cast
 
+import httpx
 from prompt_toolkit.application import Application
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.data_structures import Point
@@ -154,7 +155,10 @@ from rath_cli.permissions import (
     PolicyAction,
 )
 from rath_cli.provider import ModelProvider, ProviderError
-from rath_cli.provider.base import ContextWindowProbe
+from rath_cli.provider.base import ContextWindowProbe, ModelCatalogProvider
+from rath_cli.provider.llama_cpp import DEFAULT_LLAMA_CPP_BASE_URL
+from rath_cli.provider.openai import OpenAICompatibleProvider
+from rath_cli.provider.zen.providers import ZEN_BASE_URL
 from rath_cli.runtime import LocalRuntime
 from rath_cli.runtime.base import reviewed_write
 from rath_cli.session import JsonlSessionStore, SessionError
@@ -177,7 +181,15 @@ from rath_cli.tools import (
     make_todo_write_tool,
 )
 from rath_cli.tools.workflow import TodoItem, format_todos
-from rath_cli.types import ToolCallBlock, ToolResultBlock
+from rath_cli.types import (
+    Message,
+    MessageEndEvent,
+    ModelRequest,
+    ProviderErrorEvent,
+    TextDeltaEvent,
+    ToolCallBlock,
+    ToolResultBlock,
+)
 
 MIN_REDRAW_INTERVAL = 1 / 60
 STREAM_RENDER_INTERVAL = 1 / 30
@@ -393,6 +405,10 @@ class HarnessTUI:
             [str, str], Callable[[], ModelProvider]
         ]
         | None = None,
+        setup_endpoint_factory_builder: Callable[
+            [str, str, ProviderEndpointConfig], Callable[[], ModelProvider]
+        ]
+        | None = None,
         history_secrets: tuple[str, ...] = (),
         provider_factories: Mapping[str, Callable[[], ModelProvider]] | None = None,
         max_transcript_lines: int = MAX_TRANSCRIPT_LINES,
@@ -409,6 +425,7 @@ class HarnessTUI:
         self._initial_setup = initial_setup
         self._persist_model_selection = persist_model_selection
         self._provider_factory_builder = provider_factory_builder
+        self._setup_endpoint_factory_builder = setup_endpoint_factory_builder
         self._user_config_path = (
             user_config_path
             if user_config_path is not None
@@ -455,6 +472,7 @@ class HarnessTUI:
         self._mcp_configs: dict[str, McpServerConfig] = dict(mcp_servers or {})
         self._connecting_mcps: set[str] = set()
         self._bg_tasks: set[asyncio.Task[Any]] = set()
+        self._catalog_task: asyncio.Task[Any] | None = None
 
         self._ctx = SessionContext(
             provider_name=provider_name,
@@ -623,7 +641,255 @@ class HarnessTUI:
         if self._has_keyed_provider():
             self._open_model_dialog()
         else:
-            self._open_connect_dialog()
+            self._open_onboarding()
+
+    def _open_onboarding(self) -> None:
+        providers = (
+            ("openrouter", "OpenRouter", "API key · multiple model providers"),
+            ("anthropic", "Anthropic", "API key · Claude models"),
+            ("openai", "OpenAI", "API key · GPT models"),
+            ("opencode_zen", "OpenCode Zen", "API key · paid models"),
+            ("opencode_zen_free", "OpenCode Zen Free", "Free models · key optional"),
+            ("llama_cpp", "llama.cpp", "Local server · key optional"),
+        )
+        self._open_dialog(
+            PickerDialog(
+                title="Connect a provider · Step 1 of 3",
+                options=[
+                    PickerOption(value=name, label=label, meta=hint)
+                    for name, label, hint in providers
+                ],
+                on_select=lambda name: self._onboarding_credentials(name),
+                on_cancel=self._close_dialog,
+                on_invalidate=self._invalidate,
+                footer_hint="↑/↓ move · Enter continue · Esc skip",
+                status="Choose where Rath should send your first prompt.",
+            )
+        )
+
+    def _onboarding_credentials(
+        self, name: str, endpoint: ProviderEndpointConfig | None = None
+    ) -> None:
+        env_url = os.environ.get("LLAMA_CPP_BASE_URL", "").strip()
+        if name == "llama_cpp" and not env_url and endpoint is None:
+            existing = self._provider_endpoints.get(name) or ProviderEndpointConfig()
+
+            def submit_url(raw: str) -> str | None:
+                try:
+                    url = httpx.URL(raw.strip())
+                    if url.scheme not in ("http", "https") or not url.host:
+                        raise ValueError
+                    if url.userinfo or url.query or url.fragment:
+                        raise ValueError
+                except httpx.InvalidURL, ValueError:
+                    return (
+                        "Enter an HTTP(S) server URL such as http://127.0.0.1:8000/v1."
+                    )
+                self._onboarding_credentials(
+                    name, existing.model_copy(update={"base_url": str(url)})
+                )
+                return None
+
+            self._open_dialog(
+                InputDialog(
+                    title="Set up llama.cpp · Step 2 of 3",
+                    prompt_label="Server URL",
+                    description="Start llama-server, then enter its API URL. Include /v1 for llama.cpp.",
+                    initial_value=existing.base_url or DEFAULT_LLAMA_CPP_BASE_URL,
+                    on_submit=submit_url,
+                    on_cancel=self._open_onboarding,
+                    on_invalidate=self._invalidate,
+                    footer_hint="Enter continue · Esc back",
+                )
+            )
+            return
+
+        key, source = resolve_api_key(name, env=os.environ, auth_store=self._auth_store)
+        optional = name in KEYLESS_PROVIDERS
+        back = self._open_onboarding
+        if endpoint is not None:
+            back = lambda: self._onboarding_credentials(name)
+
+        def submit_key(raw: str) -> str | None:
+            entered = raw.strip()
+            if not (entered or key or optional):
+                return "Enter an API key to continue."
+            if any(ch in entered for ch in ("\r", "\n", "\x00")):
+                return "API keys cannot contain line breaks or null characters."
+            self._onboarding_models(name, entered or key, bool(entered), endpoint)
+            return None
+
+        key_pages = {
+            "openrouter": "openrouter.ai/keys",
+            "anthropic": "platform.claude.com/settings/keys",
+            "openai": "platform.openai.com/api-keys",
+            "opencode_zen": "opencode.ai/console",
+        }
+        if source == "env":
+            description = "Rath will use the credential from your environment. Press Enter to continue."
+        elif source == "saved":
+            description = "Press Enter to use your saved key, or enter a replacement."
+        elif optional:
+            description = "Enter an API key if your connection requires one. Press Enter to continue without a key."
+        else:
+            description = f"Get an API key at {key_pages[name]}. Rath saves it privately after the test passes."
+        self._open_dialog(
+            InputDialog(
+                title=f"Set up {name} · Step 2 of 3",
+                description=description,
+                secret=True,
+                on_submit=(lambda _: submit_key("")) if source == "env" else submit_key,
+                on_cancel=back,
+                on_invalidate=self._invalidate,
+                footer_hint="Enter continue · Esc back",
+            )
+        )
+
+    def _onboarding_models(
+        self,
+        name: str,
+        key: str,
+        save_key: bool,
+        endpoint: ProviderEndpointConfig | None,
+    ) -> None:
+        back = lambda: self._onboarding_credentials(name, endpoint)
+        factories = self._provider_factories
+        factory = factories.get(name)
+        if endpoint is not None and self._setup_endpoint_factory_builder is not None:
+            factory = self._setup_endpoint_factory_builder(name, key, endpoint)
+        elif self._provider_factory_builder is not None:
+            factory = self._provider_factory_builder(name, key)
+        if factory is None:
+            self._append_error(f"Provider {name} is unavailable.")
+            self._open_onboarding()
+            return
+
+        def options(live: Mapping[str, Sequence[str]]) -> list[PickerOption]:
+            return build_model_picker_options(
+                current_provider=name,
+                current_model="",
+                available_providers=(name,),
+                recent_models=(),
+                all_providers=(),
+                live_models=live,
+            )
+
+        def test_model(selection: tuple[str, str]) -> None:
+            _, model = selection
+            assert factory is not None
+            status = dialog.status
+
+            def cancel_test() -> None:
+                if task is not None:
+                    task.cancel()
+                self._open_dialog(dialog)
+                dialog.status = "Test canceled. Choose a model to try again."
+
+            testing = PickerDialog(
+                title="Testing provider · Step 3 of 3",
+                options=[PickerOption(value=None, label=model, disabled=True)],
+                status="Waiting for a response to a short test prompt…",
+                footer_hint="Esc cancel test",
+                on_select=lambda _: None,
+                on_cancel=cancel_test,
+                on_invalidate=self._invalidate,
+            )
+
+            async def run_test(factory: Callable[[], ModelProvider]) -> None:
+                failure = "Test failed."
+                try:
+                    async with asyncio.timeout(30):
+                        provider = await asyncio.to_thread(factory)
+                        async with provider:
+                            request = ModelRequest(
+                                model=model,
+                                messages=[Message.user("Reply with OK.")],
+                            )
+                            saw_text = False
+                            completed = False
+                            async with aclosing(provider.stream(request)) as stream:
+                                async for event in stream:
+                                    if isinstance(event, ProviderErrorEvent):
+                                        raise ProviderError(event.message)
+                                    if (
+                                        isinstance(event, TextDeltaEvent)
+                                        and event.text.strip()
+                                    ):
+                                        saw_text = True
+                                    if isinstance(event, MessageEndEvent):
+                                        completed = True
+                                        break
+                            if not (saw_text and completed):
+                                raise ProviderError(
+                                    "The model returned no complete text response."
+                                )
+                    if self._active_dialog is not testing:
+                        return
+                    failure = "Test passed. Could not save settings."
+                    if save_key:
+                        self._auth_store.set(name, key)
+                        self._register_saved_secret(key)
+                    updates: dict[str, Any] = {
+                        "defaults": {"provider": name, "model": model}
+                    }
+                    if endpoint is not None:
+                        updates["providers"] = {name: {"base_url": endpoint.base_url}}
+                    save_user_config_updates(
+                        updates, user_config_path=self._user_config_path
+                    )
+                except (
+                    ProviderError,
+                    httpx.HTTPError,
+                    httpx.InvalidURL,
+                    ValueError,
+                    OSError,
+                    RuntimeError,
+                ) as exc:
+                    if self._active_dialog is testing:
+                        reason = str(exc) or "The request timed out."
+                        dialog.status = (
+                            failure
+                            + " "
+                            + redact_text(
+                                reason, (key, *self._auth_store.all_secrets())
+                            )
+                        )
+                        self._open_dialog(dialog)
+                    return
+
+                if endpoint is not None:
+                    self._provider_endpoints[name] = endpoint
+                factories[name] = factory
+                self._providers.pop(name, None)
+                self._ctx.available_providers |= {name}
+                self._apply_model_selection(name, model, already_saved=True)
+                self._append_info("Connection test passed. Enter a prompt to start.")
+
+            self._open_dialog(testing)
+            task = self._schedule_bg(run_test(factory))
+            if task is None:
+                dialog.status = status
+                self._open_dialog(dialog)
+
+        guidance = " The test sends a short prompt and may use provider credits."
+        dialog = PickerDialog(
+            title="Select Model & Test · Step 3 of 3",
+            options=options({}),
+            status="Loading live models…" + guidance,
+            footer_hint="Type to filter or enter a model ID · Enter test · Esc back",
+            on_select=test_model,
+            on_cancel=back,
+            on_invalidate=self._invalidate,
+            custom_option_builder=lambda q: build_custom_model_option(
+                q,
+                current_provider=name,
+                available_providers=(name,),
+            ),
+        )
+        self._open_dialog(dialog)
+        self._refresh_model_catalog(
+            dialog, {name: factory}, options, status_suffix=guidance
+        )
 
     def _refresh_context_usage(self) -> None:
         if not self._is_model_configured():
@@ -1201,6 +1467,9 @@ class HarnessTUI:
             self._invalidate()
 
     def _open_dialog(self, dialog: ModalDialog) -> None:
+        if self._catalog_task is not None:
+            self._catalog_task.cancel()
+            self._catalog_task = None
         self._cancel_leader(invalidate=False)
         self._active_dialog = dialog
         try:
@@ -1212,6 +1481,9 @@ class HarnessTUI:
     def _close_dialog(self) -> None:
         if self._active_dialog is None:
             return
+        if self._catalog_task is not None:
+            self._catalog_task.cancel()
+            self._catalog_task = None
         self._active_dialog = None
         try:
             self._app.layout.focus(self._input_window)
@@ -1219,7 +1491,9 @@ class HarnessTUI:
             pass
         self._invalidate()
 
-    def _apply_model_selection(self, provider_name: str, model_id: str) -> None:
+    def _apply_model_selection(
+        self, provider_name: str, model_id: str, *, already_saved: bool = False
+    ) -> None:
         self._close_dialog()
         if (
             provider_name != self._ctx.provider_name
@@ -1246,8 +1520,8 @@ class HarnessTUI:
         if model_id in self._ctx.recent_models:
             self._ctx.recent_models.remove(model_id)
         self._ctx.recent_models.insert(0, model_id)
-        saved_note = ""
-        if self._persist_model_selection:
+        saved_note = " (saved as default)" if already_saved else ""
+        if self._persist_model_selection and not already_saved:
             try:
                 save_user_config_updates(
                     {"defaults": {"provider": provider_name, "model": model_id}},
@@ -1298,16 +1572,25 @@ class HarnessTUI:
             self._status_note = "Draft saved · busy"
             self._invalidate()
             return
-        options = build_model_picker_options(
-            current_provider=self._ctx.provider_name,
-            current_model=self._ctx.model_id,
-            available_providers=self._ctx.available_providers,
-            recent_models=self._ctx.recent_models,
-            preferred_provider=preferred_provider,
-        )
+
+        def options(live_models: Mapping[str, Sequence[str]]) -> list[PickerOption]:
+            return build_model_picker_options(
+                current_provider=self._ctx.provider_name,
+                current_model=self._ctx.model_id,
+                available_providers=self._ctx.available_providers,
+                recent_models=self._ctx.recent_models,
+                preferred_provider=preferred_provider,
+                live_models=live_models,
+            )
+
+        factories = {
+            name: factory
+            for name, factory in self._provider_factories.items()
+            if name in self._ctx.available_providers
+        }
         dialog = PickerDialog(
             title="Select Model & Provider",
-            options=options,
+            options=options({}),
             on_select=lambda val: self._apply_model_selection(val[0], val[1]),
             on_cancel=self._close_dialog,
             on_invalidate=self._invalidate,
@@ -1317,8 +1600,75 @@ class HarnessTUI:
                 current_provider=self._ctx.provider_name,
                 available_providers=self._ctx.available_providers,
             ),
+            status="Loading live models…" if factories else None,
         )
         self._open_dialog(dialog)
+        self._refresh_model_catalog(dialog, factories, options)
+
+    def _refresh_model_catalog(
+        self,
+        dialog: PickerDialog,
+        factories: Mapping[str, Callable[[], ModelProvider]],
+        options: Callable[[Mapping[str, Sequence[str]]], list[PickerOption]],
+        *,
+        status_suffix: str = "",
+    ) -> None:
+        if not factories:
+            return
+
+        async def refresh() -> None:
+            live: dict[str, tuple[str, ...]] = {}
+            pending = len(factories)
+
+            async def load(name: str, factory: Callable[[], ModelProvider]) -> None:
+                nonlocal pending
+                try:
+                    async with asyncio.timeout(6):
+                        endpoint = self._provider_endpoints.get(name)
+                        if name in ("opencode_zen", "opencode_zen_free") and (
+                            endpoint is None
+                            or endpoint.base_url in (None, ZEN_BASE_URL)
+                        ):
+                            # The public catalog does not require the Zen inference transport.
+                            provider = OpenAICompatibleProvider(
+                                "",
+                                base_url=ZEN_BASE_URL,
+                                free_model_shaping=name == "opencode_zen_free",
+                            )
+                        else:
+                            provider = factory()
+                        async with provider:
+                            if isinstance(provider, ModelCatalogProvider):
+                                models = await provider.list_models()
+                                if models:
+                                    live[name] = models
+                except (
+                    httpx.HTTPError,
+                    httpx.InvalidURL,
+                    ProviderError,
+                    TimeoutError,
+                    ValueError,
+                    OSError,
+                    RuntimeError,
+                ):
+                    pass
+                pending -= 1
+                if self._active_dialog is dialog:
+                    if pending == 0:
+                        if len(live) == len(factories):
+                            status = "Live models loaded."
+                        elif live:
+                            status = "Showing live models and built-in suggestions."
+                        else:
+                            status = "Live catalog unavailable. Showing built-in suggestions."
+                        dialog.status = status + status_suffix
+                    dialog.replace_options(options(live))
+
+            async with asyncio.TaskGroup() as group:
+                for name, factory in factories.items():
+                    group.create_task(load(name, factory))
+
+        self._catalog_task = self._schedule_bg(refresh())
 
     def _cycle_recent_model(self, delta: int) -> None:
         if self._is_busy() or len(self._ctx.recent_models) < 2:
@@ -1793,6 +2143,13 @@ class HarnessTUI:
         if self._is_busy():
             self._status_note = "Draft saved · busy"
             self._invalidate()
+            return
+        if (
+            focus_provider is None
+            and self._initial_setup == "connect"
+            and not self._is_model_configured()
+        ):
+            self._open_onboarding()
             return
         options = build_connect_provider_options(
             env=os.environ,
@@ -3403,7 +3760,7 @@ class HarnessTUI:
                 self._input_buffer.text = self._ctx.state.messages[max(cancelled)].text
                 self._submit_input()
                 return
-            if cmd_name == "/model" and not cmd_arg:
+            if cmd_name in ("/model", "/models") and not cmd_arg:
                 self._open_model_dialog()
                 return
             if cmd_name == "/settings" and not cmd_arg:
@@ -4097,7 +4454,7 @@ class HarnessTUI:
                         await initial_provider.probe_context_window(self._ctx.model_id)
                         self._refresh_context_usage()
                 if self._initial_setup == "connect" and not self._is_model_configured():
-                    self._open_connect_dialog()
+                    self._open_onboarding()
                 elif self._initial_setup == "model" and not self._is_model_configured():
                     self._open_model_dialog()
                 result = await self._app.run_async()

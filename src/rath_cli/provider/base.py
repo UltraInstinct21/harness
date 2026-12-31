@@ -107,6 +107,13 @@ class ContextWindowProbe(Protocol):
 
 
 @runtime_checkable
+class ModelCatalogProvider(Protocol):
+    """Optional capability for listing model IDs served by a provider."""
+
+    async def list_models(self) -> tuple[str, ...]: ...
+
+
+@runtime_checkable
 class MetadataProvider(Protocol):
     """Optional protocol for providers that can report model capabilities."""
 

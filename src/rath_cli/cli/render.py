@@ -336,7 +336,7 @@ class TerminalRenderer:
             ("/help", "Show commands and keybindings (Ctrl+X h)"),
             (
                 "/model [name]",
-                "Open model/provider dialog or switch directly (Ctrl+X m)",
+                "Browse live models (/models, Ctrl+X m) or switch directly",
             ),
             (
                 "/settings",
