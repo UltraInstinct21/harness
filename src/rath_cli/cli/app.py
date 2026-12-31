@@ -103,6 +103,23 @@ def resolve_provider_and_model(
     if explicit_provider:
         provider_name = explicit_provider
         model_id = raw_model
+        # ``-m provider/model`` combined with an explicit/default provider
+        # must not keep the prefix as part of the model ID (config defaults
+        # inject a provider even when the user only passed -m). A whitelisted
+        # provider prefix wins over the injected default, mirroring the
+        # no-explicit-provider branch below.
+        if "/" in raw_model:
+            prefix, rest = raw_model.split("/", 1)
+            prefix_lower = prefix.strip().lower()
+            if rest.strip() and prefix_lower in (
+                explicit_provider,
+                "openrouter",
+                "llama_cpp",
+                "opencode_zen",
+                "opencode_zen_free",
+            ):
+                provider_name = prefix_lower
+                model_id = rest.strip()
     elif "/" in raw_model:
         prefix, rest = raw_model.split("/", 1)
         prefix_lower = prefix.strip().lower()
