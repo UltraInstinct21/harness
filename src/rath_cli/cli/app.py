@@ -153,6 +153,14 @@ def resolve_provider_and_model(
         )
 
     api_key, _ = resolve_api_key(provider_name, env=env, auth_store=auth_store)
+    if (
+        not api_key
+        and provider_name == "opencode_zen"
+        and (model_id == "big-pickle" or model_id.lower().endswith("-free"))
+    ):
+        # No Zen key configured: a free-tier model needs none, so route it
+        # through the keyless free lane instead of failing on the paid one.
+        provider_name = "opencode_zen_free"
     if not api_key and provider_name not in _KEYLESS_PROVIDERS:
         raise ValueError(
             f"Environment variable {key_var} (or saved key via /connect) is required "

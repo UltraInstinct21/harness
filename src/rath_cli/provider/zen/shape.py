@@ -4,9 +4,10 @@ Console's free tier accepts only *agent-shaped* requests — bodies carrying the
 official OpenCode CLI system prompt and tool set. Verified against the leading
 open-source gateway (jasonxu114514/opencode2api, Dec 2026), whose technique is:
 
-- prepend the official CLI system prompt (``prompt_v2.txt``, the 2.x
-  wording) plus a generated ``<env>`` block and skills listing, unless the
-  client already sent it (marker: "You are opencode, an interactive CLI tool");
+- prepend the official CLI system prompt (``prompt_v2.txt``, the current
+  2.7.x wording with ``{date}`` substituted and env facts left ``unknown``),
+  unless the client already sent it (marker: "You are an AI agent running in
+  OpenCode");
 - rename every client tool to an opaque wire name (``mcp_`` + first 12 hex of
   its sha256) because a client tool name surviving on the wire is refused,
   replace ASCII spaces in top-level tool descriptions with NBSP (U+00A0), and
@@ -24,16 +25,7 @@ from datetime import UTC, datetime
 from importlib.resources import files
 from typing import Any
 
-PROMPT_MARKER = "You are opencode, an interactive CLI tool"
-_SKILLS = """Skills provide specialized instructions and workflows for specific tasks.
-Use the skill tool to load a skill when a task matches its description.
-<available_skills>
-  <skill>
-    <name>customize-opencode</name>
-    <description>Use ONLY when the user is editing or creating opencode's own configuration: opencode.json, opencode.jsonc, files under .opencode/, or files under ~/.config/opencode/. Also use when creating or fixing opencode agents, subagents, skills, plugins, MCP servers, or permission rules. Do not use for the user's own application code, or for any project that is not configuring opencode itself.</description>
-    <location>&lt;built-in&gt;</location>
-  </skill>
-</available_skills>"""
+PROMPT_MARKER = "You are an AI agent running in OpenCode"
 
 _prompt: str | None = None
 _official_tools: list[dict[str, Any]] | None = None
@@ -59,7 +51,7 @@ def official_tools() -> list[dict[str, Any]]:
                     "name": name,
                     "description": spec.get("description", ""),
                     "parameters": spec.get("parameters", {}),
-                    "strict": False,
+                    "strict": spec.get("strict", False),
                 },
             }
             for name, spec in raw.items()
@@ -80,21 +72,9 @@ def wire_tool_name(name: str, used: set[str]) -> str:
     return wired
 
 
-def _env_block(model: str) -> str:
-    api_model = model.removeprefix("opencode/").strip() or "unknown"
+def _official_prompt() -> str:
     today = datetime.now(UTC).strftime("%a %b %d %Y")
-    return (
-        f"You are powered by the model named {api_model}. "
-        f"The exact model ID is opencode/{api_model}\n"
-        "Here is some useful information about the environment you are running in:\n"
-        "<env>\n"
-        "  Working directory: unknown\n"
-        "  Workspace root folder: unknown\n"
-        "  Is directory a git repo: unknown\n"
-        "  Platform: unknown\n"
-        f"  Today's date: {today}\n"
-        "</env>"
-    )
+    return _load_prompt().replace("{date}", today)
 
 
 def shape_chat_body(body: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
@@ -114,8 +94,7 @@ def shape_chat_body(body: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str
         if isinstance(m, dict)
     )
     if not has_official:
-        official = f"{_load_prompt().strip()}\n\n{_env_block(str(shaped.get('model', '')))}\n{_SKILLS}"
-        messages = [{"role": "system", "content": official}, *messages]
+        messages = [{"role": "system", "content": _official_prompt()}, *messages]
         shaped["messages"] = messages
 
     rename_back: dict[str, str] = {}
